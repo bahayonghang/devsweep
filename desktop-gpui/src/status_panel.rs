@@ -599,6 +599,16 @@ fn metric_line<T>(
     }
 }
 
+/// Duration of sustained activity in the published process observation.
+#[must_use]
+pub fn sustained_cpu_label(since: u64, sample_ms: u64, locale: crate::copy::Locale) -> String {
+    let seconds = sample_ms.saturating_sub(since) / 1000;
+    match locale {
+        crate::copy::Locale::En => format!("High CPU for {seconds}s"),
+        crate::copy::Locale::ZhCn => format!("CPU 持续高占用 {seconds} 秒"),
+    }
+}
+
 /// Filtered and sorted process rows shared by the text projection and the
 /// process table. A displayed PID is not a kill request.
 #[must_use]
@@ -1075,6 +1085,35 @@ mod tests {
     }
 
     #[test]
+    fn sustained_cpu_lasts_until_the_last_status_subscriber_closes() {
+        let mut session = Session::unbacked();
+        session.show_mode(Mode::Status);
+        session.status_set_main_visible(true);
+        session.status_set_tray_visible(true);
+        let mut sample = fixture_snapshot();
+        if let AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. } =
+            &mut sample.processes
+        {
+            value.items[0].sustained_cpu_since_unix_ms = Some(1000);
+        }
+        session.status_receive_live(sample);
+        let since = |s: &Session| {
+            sorted_processes(s.status_snapshot().unwrap(), "", ProcessSort::Cpu)
+                .into_iter()
+                .find_map(|p| p.sustained_cpu_since_unix_ms)
+        };
+        session.status_set_main_visible(false);
+        assert_eq!(since(&session), Some(1000));
+        assert_eq!(session.status_subscription_starts(), 1);
+        assert_eq!(session.status_subscription_stops(), 0);
+        session.status_set_tray_visible(false);
+        assert_eq!(since(&session), None);
+        session.status_set_main_visible(true);
+        assert_eq!(session.status_subscription_starts(), 2);
+        assert_eq!(since(&session), None);
+    }
+
+    #[test]
     fn a_paused_status_trend_stays_frozen_while_the_tray_receives_new_readings() {
         let mut session = Session::unbacked();
         session.show_mode(Mode::Status);
@@ -1253,6 +1292,7 @@ mod tests {
                     pid: 20,
                     name: "beta".to_string(),
                     cpu_basis_points_of_one_logical_core: 10,
+                    sustained_cpu_since_unix_ms: None,
                     private_bytes: 2,
                     read_bytes_per_second: 0,
                     write_bytes_per_second: 0,
@@ -1261,6 +1301,7 @@ mod tests {
                     pid: 10,
                     name: "alpha".to_string(),
                     cpu_basis_points_of_one_logical_core: 50,
+                    sustained_cpu_since_unix_ms: None,
                     private_bytes: 9,
                     read_bytes_per_second: 0,
                     write_bytes_per_second: 0,
@@ -1391,6 +1432,7 @@ mod tests {
             pid,
             name: name.to_string(),
             cpu_basis_points_of_one_logical_core: cpu,
+            sustained_cpu_since_unix_ms: None,
             private_bytes: private,
             read_bytes_per_second: 2048,
             write_bytes_per_second: 0,

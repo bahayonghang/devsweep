@@ -594,6 +594,14 @@ fn render_processes(
                     ],
                     None,
                 )?);
+                if let Some(since) = process.sustained_cpu_since_unix_ms {
+                    lines.push(render(
+                        locale,
+                        "status.v1.process.sustained",
+                        &[("since", &since.to_string())],
+                        None,
+                    )?);
+                }
             }
             Ok(lines)
         }
@@ -764,6 +772,7 @@ mod tests {
                         pid: 42,
                         name: "fixture.exe".into(),
                         cpu_basis_points_of_one_logical_core: 12_500,
+                        sustained_cpu_since_unix_ms: None,
                         private_bytes: 1_024,
                         read_bytes_per_second: 0,
                         write_bytes_per_second: 0,

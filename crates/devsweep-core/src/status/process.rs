@@ -7,7 +7,7 @@ use crate::process::CancelObserver;
 
 use super::{
     AvailabilityV1, PROCESS_DETAIL_BUDGET_MS, PROCESS_ENUMERATION_CEILING, ProcessV1, ProcessesV1,
-    clamp_process_limit, unix_now_ms,
+    clamp_process_limit,
 };
 
 /// Counters captured for one PID. No path, command line, user, environment,
@@ -16,6 +16,7 @@ use super::{
 pub(crate) struct ProcessCounters {
     pub pid: u32,
     pub name: String,
+    pub creation_100ns: u64,
     pub cpu_100ns: u64,
     pub private_bytes: u64,
     pub read_bytes: u64,
@@ -105,10 +106,14 @@ pub(crate) fn process_rows_from_pair(
     {
         return Vec::new();
     }
-    let previous: HashMap<u32, &ProcessCounters> = first.iter().map(|row| (row.pid, row)).collect();
+    let previous: HashMap<_, _> = first
+        .iter()
+        .filter(|row| row.creation_100ns != 0)
+        .map(|row| ((row.pid, row.creation_100ns), row))
+        .collect();
     let mut rows = Vec::new();
     for later in second {
-        let Some(earlier) = previous.get(&later.pid) else {
+        let Some(earlier) = previous.get(&(later.pid, later.creation_100ns)) else {
             continue;
         };
         if later.cpu_100ns < earlier.cpu_100ns
@@ -124,6 +129,7 @@ pub(crate) fn process_rows_from_pair(
             pid: later.pid,
             name: later.name.clone(),
             cpu_basis_points_of_one_logical_core,
+            sustained_cpu_since_unix_ms: None,
             private_bytes: later.private_bytes,
             read_bytes_per_second: bytes_per_second(
                 later.read_bytes - earlier.read_bytes,
@@ -176,6 +182,62 @@ pub(crate) fn detail_processes(
     }
 }
 
+/// Wall time labels an observation; elapsed continuity uses the monotonic clock.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProcessTiming {
+    pub elapsed_ms: u32,
+    pub monotonic_ms: u64,
+    pub unix_ms: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct SustainedCpu {
+    config: super::HighCpuWindow,
+    // An entry survives only if the same process was observed above threshold again.
+    active: HashMap<(u32, u64), (u64, u64)>,
+}
+
+impl SustainedCpu {
+    pub(crate) fn new(config: super::HighCpuWindow) -> Self {
+        Self {
+            config,
+            active: HashMap::new(),
+        }
+    }
+    pub(crate) fn reset(&mut self) {
+        self.active.clear();
+    }
+    fn update(
+        &mut self,
+        rows: &mut [ProcessV1],
+        counters: &[ProcessCounters],
+        time: ProcessTiming,
+    ) {
+        let identities: HashMap<_, _> =
+            counters.iter().map(|c| (c.pid, c.creation_100ns)).collect();
+        let mut previous = std::mem::take(&mut self.active);
+        for row in rows {
+            if row.cpu_basis_points_of_one_logical_core <= self.config.percent * 100 {
+                continue;
+            }
+            let Some(&created) = identities.get(&row.pid) else {
+                continue;
+            };
+            if created == 0 {
+                continue;
+            }
+            let key = (row.pid, created);
+            let start = previous
+                .remove(&key)
+                .unwrap_or((time.monotonic_ms, time.unix_ms));
+            if time.monotonic_ms.saturating_sub(start.0) >= u64::from(self.config.seconds) * 1000 {
+                row.sustained_cpu_since_unix_ms = Some(start.1);
+            }
+            self.active.insert(key, start);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ProcessGroupMeta {
     pub enumerated_count: u32,
@@ -189,22 +251,27 @@ pub(crate) fn sample_process_group(
     second: &[ProcessCounters],
     meta: ProcessGroupMeta,
     expected_window_ms: u32,
-    actual_window_ms: u32,
+    timing: ProcessTiming,
+    sustained: Option<&mut SustainedCpu>,
 ) -> AvailabilityV1<ProcessesV1> {
+    let actual_window_ms = timing.elapsed_ms;
+    let mut rows = process_rows_from_pair(first, second, expected_window_ms, actual_window_ms);
+    if let Some(state) = sustained {
+        state.update(&mut rows, second, timing);
+    }
     if actual_window_ms == 0 {
         return AvailabilityV1::unavailable("zero_elapsed");
     }
     if super::system::is_sleep_sized_gap(expected_window_ms, actual_window_ms) {
         return AvailabilityV1::unavailable("sample_gap");
     }
-    let rows = process_rows_from_pair(first, second, expected_window_ms, actual_window_ms);
     finalize_processes(
         rows,
         meta.enumerated_count,
         requested_limit,
         meta.budget_exhausted,
         meta.access_denied,
-        unix_now_ms(),
+        timing.unix_ms,
     )
 }
 
@@ -380,6 +447,7 @@ fn open_counters(identity: &ProcessIdentity) -> Result<ProcessCounters, bool> {
     Ok(ProcessCounters {
         pid: identity.pid,
         name: identity.name.clone(),
+        creation_100ns: filetime_u64(creation),
         cpu_100ns: filetime_u64(kernel).saturating_add(filetime_u64(user)),
         private_bytes: memory.PrivateUsage as u64,
         read_bytes: io.ReadTransferCount,
@@ -428,6 +496,7 @@ mod tests {
             pid,
             name: name.to_string(),
             cpu_basis_points_of_one_logical_core: cpu,
+            sustained_cpu_since_unix_ms: None,
             private_bytes: memory,
             read_bytes_per_second: 0,
             write_bytes_per_second: 0,
@@ -518,6 +587,7 @@ mod tests {
         let first = [ProcessCounters {
             pid: 1,
             name: "a.exe".into(),
+            creation_100ns: 20,
             cpu_100ns: 5_000,
             private_bytes: 10,
             read_bytes: 100,
@@ -527,6 +597,7 @@ mod tests {
         let reset = [ProcessCounters {
             pid: 1,
             name: "a.exe".into(),
+            creation_100ns: 20,
             cpu_100ns: 4_000,
             private_bytes: 10,
             read_bytes: 90,
@@ -537,6 +608,7 @@ mod tests {
         let later = [ProcessCounters {
             pid: 1,
             name: "a.exe".into(),
+            creation_100ns: 20,
             cpu_100ns: 10_000,
             private_bytes: 99,
             read_bytes: 1_100,
@@ -547,7 +619,104 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].private_bytes, 99);
         assert_eq!(rows[0].cpu_basis_points_of_one_logical_core, 10);
+        let mut reused = later.clone();
+        reused[0].creation_100ns = first[0].creation_100ns + 1;
+        assert!(process_rows_from_pair(&first, &reused, 500, 500).is_empty());
         assert!(process_rows_from_pair(&first, &later, 500, 0).is_empty());
+    }
+
+    #[test]
+    fn sustained_cpu_survives_ranking_and_resets_for_missing_low_reused_and_sleeping_processes() {
+        use crate::status::{HighCpuWindow, group_value};
+        let config = HighCpuWindow::new(80, 4).unwrap();
+        let mut tracker = SustainedCpu::new(config);
+        let counters = |pid, created, cpu| ProcessCounters {
+            pid,
+            name: format!("p{pid}"),
+            creation_100ns: created,
+            cpu_100ns: cpu,
+            private_bytes: 1,
+            read_bytes: 0,
+            write_bytes: 0,
+            thread_count: 1,
+        };
+        let meta = ProcessGroupMeta {
+            enumerated_count: 2,
+            budget_exhausted: false,
+            access_denied: false,
+        };
+        let mut pair = |start: &[ProcessCounters],
+                        stop: &[ProcessCounters],
+                        tick: u64,
+                        elapsed_ms: u32,
+                        limit| {
+            sample_process_group(
+                limit,
+                start,
+                stop,
+                meta,
+                2000,
+                ProcessTiming {
+                    elapsed_ms,
+                    monotonic_ms: tick,
+                    unix_ms: 100_000 + tick,
+                },
+                Some(&mut tracker),
+            )
+        };
+        let obs = |a: &AvailabilityV1<ProcessesV1>, pid| {
+            group_value(a)
+                .and_then(|v| v.items.iter().find(|p| p.pid == pid))
+                .and_then(|p| p.sustained_cpu_since_unix_ms)
+        };
+        let p0 = [counters(11, 1, 0), counters(22, 2, 0)];
+        let p1 = [counters(11, 1, 18_000_000), counters(22, 2, 21_000_000)];
+        let p2 = [counters(11, 1, 36_000_000), counters(22, 2, 42_000_000)];
+        let p3 = [counters(11, 1, 55_000_000), counters(22, 2, 59_000_000)];
+        assert_eq!(
+            group_value(&pair(&p0, &p1, 2000, 2000, 1)).unwrap().items[0].pid,
+            22
+        );
+        assert_eq!(obs(&pair(&p1, &p2, 4000, 2000, 1), 11), None);
+        assert_eq!(obs(&pair(&p2, &p3, 6000, 2000, 1), 11), Some(102000));
+        let p4 = [counters(11, 1, 71_000_000), counters(22, 3, 80_000_000)];
+        let reset = pair(&p3, &p4, 8000, 2000, 2);
+        assert_eq!(obs(&reset, 11), None); // Exactly at threshold.
+        assert!(
+            group_value(&reset)
+                .unwrap()
+                .items
+                .iter()
+                .all(|p| p.pid != 22)
+        );
+        let p5 = [counters(11, 1, 90_000_000), counters(22, 3, 100_000_000)];
+        assert_eq!(obs(&pair(&p4, &p5, 10000, 2000, 2), 22), None);
+        pair(&p5, &[], 12000, 2000, 2);
+        assert_eq!(obs(&pair(&p4, &p5, 18000, 2000, 2), 22), None);
+        assert!(!pair(&p4, &p5, 40000, 22000, 2).has_value());
+        assert_eq!(obs(&pair(&p4, &p5, 42000, 2000, 2), 22), None);
+        let snapshot = sample_process_group(
+            2,
+            &p4,
+            &p5,
+            meta,
+            2000,
+            ProcessTiming {
+                elapsed_ms: 2000,
+                monotonic_ms: 44000,
+                unix_ms: 144000,
+            },
+            None,
+        );
+        assert!(
+            group_value(&snapshot)
+                .unwrap()
+                .items
+                .iter()
+                .all(|p| p.sustained_cpu_since_unix_ms.is_none())
+        );
+        let unknown = [counters(22, 0, 101_000_000)];
+        assert!(process_rows_from_pair(&unknown, &unknown, 2000, 2000).is_empty());
     }
 
     #[test]

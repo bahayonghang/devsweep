@@ -20,8 +20,8 @@ use super::{
     network::{InterfaceCounters, network_from_pair, sample_interfaces},
     pdh::{PdhGroups, PdhProbe},
     process::{
-        ProcessCounters, ProcessGroupMeta, ProcessIdentity, detail_processes, enumerate_identities,
-        sample_process_group,
+        ProcessCounters, ProcessGroupMeta, ProcessTiming, SustainedCpu, detail_processes,
+        enumerate_identities, sample_process_group,
     },
     system::{
         CpuTimes, cpu_availability, sample_cpu_times, sample_memory, sample_power, sample_volumes,
@@ -85,10 +85,7 @@ struct SamplerCache {
     cpu: Option<CpuTimes>,
     network: Option<Vec<InterfaceCounters>>,
     processes: Option<Vec<ProcessCounters>>,
-    process_identities: Option<Vec<ProcessIdentity>>,
-    process_enumerated: u32,
-    process_budget_exhausted: bool,
-    process_access_denied: bool,
+    sustained_cpu: Option<SustainedCpu>,
     processes_at_ms: u64,
     volumes: Option<AvailabilityV1<super::VolumesV1>>,
     volumes_at_ms: u64,
@@ -178,6 +175,13 @@ impl StatusSampler {
 pub fn spawn_live(
     request: LiveRequest<'_>,
 ) -> Result<(StatusEventReceiver, LiveControl), StatusError> {
+    spawn_live_with_window(request, super::HighCpuWindow::default())
+}
+
+pub fn spawn_live_with_window(
+    request: LiveRequest<'_>,
+    window: super::HighCpuWindow,
+) -> Result<(StatusEventReceiver, LiveControl), StatusError> {
     let permit = acquire_live()?;
     let interval_ms = clamp_interval_ms(request.interval_ms);
     let process_limit = clamp_process_limit(request.process_limit);
@@ -197,7 +201,14 @@ pub fn spawn_live(
         .name("devsweep-status-live".into())
         .spawn(move || {
             let _permit = permit;
-            run_live_loop(tx, worker_id, interval_ms, process_limit, &worker_cancel);
+            run_live_loop(
+                tx,
+                worker_id,
+                interval_ms,
+                process_limit,
+                window,
+                &worker_cancel,
+            );
         })
         .expect("status live thread starts");
     Ok((
@@ -244,6 +255,7 @@ fn run_live_loop(
     operation_id: String,
     interval_ms: u32,
     process_limit: u32,
+    window: super::HighCpuWindow,
     cancel: &FlagCancelObserver,
 ) {
     let mut sequence = 0_u64;
@@ -267,7 +279,10 @@ fn run_live_loop(
     }
     sequence += 1;
 
-    let mut cache = SamplerCache::default();
+    let mut cache = SamplerCache {
+        sustained_cpu: Some(SustainedCpu::new(window)),
+        ..Default::default()
+    };
     let mut next = Instant::now();
     loop {
         if cancel.is_cancel_requested() {
@@ -438,22 +453,15 @@ fn collect_snapshot(
     };
     let first_net = sample_interfaces().ok();
     let pdh = cache.pdh_probe();
-    let ProcessBaseline {
-        counters: first_proc,
-        identities,
-        enumerated,
-        budget_exhausted: budget,
-        access_denied: denied,
-    } = if need_process_refresh {
-        capture_process_baseline(cancel)?
+    let first_processes = if cache.processes.is_none() {
+        Some(capture_process_baseline(cancel)?)
     } else {
-        ProcessBaseline {
-            counters: cache.processes.clone().unwrap_or_default(),
-            identities: cache.process_identities.clone().unwrap_or_default(),
-            enumerated: cache.process_enumerated,
-            budget_exhausted: cache.process_budget_exhausted,
-            access_denied: cache.process_access_denied,
-        }
+        None
+    };
+    let process_start_ms = if first_processes.is_some() {
+        monotonic_ms()
+    } else {
+        cache.processes_at_ms
     };
 
     let started = Instant::now();
@@ -549,32 +557,39 @@ fn collect_snapshot(
     let host = cache.host(sampled_at);
 
     let processes = if need_process_refresh {
-        let second = detail_processes(
-            &identities,
-            Some(cancel),
-            Duration::from_millis(u64::from(PROCESS_DETAIL_BUDGET_MS)),
-        );
+        let current = capture_process_baseline(cancel)?;
         if cancel.is_cancel_requested() {
             return Err(StatusError::Canceled);
         }
-        cache.processes = Some(second.counters.clone());
-        cache.process_identities = Some(identities);
-        cache.process_enumerated = enumerated;
-        cache.process_budget_exhausted = budget || second.budget_exhausted;
-        cache.process_access_denied = denied || second.access_denied;
-        cache.processes_at_ms = monotonic_ms();
+        let now = monotonic_ms();
+        let elapsed_ms = u32::try_from(now.saturating_sub(process_start_ms)).unwrap_or(u32::MAX);
+        let first = first_processes
+            .as_ref()
+            .map(|p| p.counters.as_slice())
+            .or(cache.processes.as_deref())
+            .unwrap_or_default();
+        let meta = ProcessGroupMeta {
+            enumerated_count: current.enumerated,
+            budget_exhausted: current.budget_exhausted
+                || first_processes.as_ref().is_some_and(|p| p.budget_exhausted),
+            access_denied: current.access_denied
+                || first_processes.as_ref().is_some_and(|p| p.access_denied),
+        };
         let group = sample_process_group(
             process_limit,
-            &first_proc,
-            &second.counters,
-            ProcessGroupMeta {
-                enumerated_count: enumerated,
-                budget_exhausted: cache.process_budget_exhausted,
-                access_denied: cache.process_access_denied,
+            first,
+            &current.counters,
+            meta,
+            expected_window_ms.max(PROCESS_REFRESH_MS),
+            ProcessTiming {
+                elapsed_ms,
+                monotonic_ms: now,
+                unix_ms: sampled_at,
             },
-            expected_window_ms,
-            actual_window_ms,
+            cache.sustained_cpu.as_mut(),
         );
+        cache.processes = Some(current.counters);
+        cache.processes_at_ms = now;
         cache.last_processes = Some(group.clone());
         group
     } else {
@@ -638,6 +653,11 @@ fn compose_without_delta(
         cache.power = Some(sample_power());
         cache.power_at_ms = monotonic_ms();
     }
+    if let Some(state) = cache.sustained_cpu.as_mut() {
+        state.reset();
+    }
+    cache.processes = None;
+    cache.last_processes = None;
     let processes = match enumerate_identities(Some(cancel)) {
         Ok(enumeration) => {
             let detail = detail_processes(
@@ -655,7 +675,12 @@ fn compose_without_delta(
                     access_denied: detail.access_denied,
                 },
                 expected_window_ms,
-                expected_window_ms.max(1),
+                ProcessTiming {
+                    elapsed_ms: expected_window_ms.max(1),
+                    monotonic_ms: monotonic_ms(),
+                    unix_ms: sampled_at,
+                },
+                None,
             )
         }
         Err(super::system::AvailabilityFailure::PermissionDenied) => {
@@ -708,7 +733,6 @@ fn compose_without_delta(
 
 struct ProcessBaseline {
     counters: Vec<ProcessCounters>,
-    identities: Vec<ProcessIdentity>,
     enumerated: u32,
     budget_exhausted: bool,
     access_denied: bool,
@@ -727,7 +751,6 @@ fn capture_process_baseline(cancel: &dyn CancelObserver) -> Result<ProcessBaseli
             );
             Ok(ProcessBaseline {
                 counters: detail.counters,
-                identities: enumeration.identities,
                 enumerated: enumeration.enumerated_count,
                 budget_exhausted: detail.budget_exhausted,
                 access_denied: detail.access_denied,
@@ -735,14 +758,12 @@ fn capture_process_baseline(cancel: &dyn CancelObserver) -> Result<ProcessBaseli
         }
         Err(super::system::AvailabilityFailure::Unsupported) => Ok(ProcessBaseline {
             counters: Vec::new(),
-            identities: Vec::new(),
             enumerated: 0,
             budget_exhausted: false,
             access_denied: false,
         }),
         Err(_) => Ok(ProcessBaseline {
             counters: Vec::new(),
-            identities: Vec::new(),
             enumerated: 0,
             budget_exhausted: false,
             access_denied: true,

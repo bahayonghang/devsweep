@@ -55,6 +55,11 @@ and on native visibility changes. Both views observe one Session, use its
 published snapshot and share its poll generation. Closing the last visible
 surface cancels and joins the producer. A paused main page keeps its trend
 buffer frozen while a visible popup receives the latest shared snapshot.
+Process CPU is measured as a fraction of one logical core. The live producer
+pairs PID and creation FILETIME before ranking and tracks consecutive observed
+samples above the configured threshold. Both views receive the same
+`sustained_cpu_since_unix_ms` value. Closing the final subscription clears its
+markers and joins the worker. A one-shot snapshot has no live window.
 Reopening the popup reads cumulative History once in
 the background.
 

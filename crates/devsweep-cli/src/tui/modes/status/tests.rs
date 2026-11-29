@@ -280,6 +280,7 @@ fn process_sort_and_churn_keep_privacy_and_truncation_flags() {
             pid: 9,
             name: "beta.exe".into(),
             cpu_basis_points_of_one_logical_core: 100,
+            sustained_cpu_since_unix_ms: None,
             private_bytes: 8_192,
             read_bytes_per_second: 0,
             write_bytes_per_second: 0,

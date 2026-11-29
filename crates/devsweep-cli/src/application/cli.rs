@@ -947,6 +947,12 @@ pub(super) struct StatusLiveCommand {
     /// Maximum process rows.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=100), default_value_t = 15)]
     pub(super) process_limit: u32,
+    /// Sustained CPU threshold as a percentage of one logical core.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=6400), default_value_t = 80)]
+    pub(super) high_cpu_percent: u32,
+    /// Continuous seconds above the CPU threshold.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=3600), default_value_t = 12)]
+    pub(super) high_cpu_seconds: u32,
     /// Result stream format.
     #[arg(long, value_enum, default_value_t = StreamFormat::Human)]
     pub(super) format: StreamFormat,
@@ -2157,6 +2163,8 @@ fn chinese_argument_description(id: &str) -> &'static str {
         "largest_limit" => "最多返回的文件数",
         "child_limit" => "最大子节点行数",
         "operation" => "稳定优化操作 ID",
+        "high_cpu_percent" => "持续高占用阈值，以单个逻辑核心的百分比计",
+        "high_cpu_seconds" => "连续高于 CPU 阈值的秒数",
         "process_limit" => "最大进程行数",
         "interval" => "采样间隔秒数",
         "pid" => "计划绑定的进程 ID",
@@ -2191,6 +2199,8 @@ fn chinese_argument_description(id: &str) -> &'static str {
 
 fn chinese_numeric_range(id: &str) -> Option<&'static str> {
     match id {
+        "high_cpu_percent" => Some("1..6400"),
+        "high_cpu_seconds" => Some("1..3600"),
         "process_limit" => Some("1..100"),
         "interval" => Some("1..60"),
         "duration_ms" => Some("1..43200000"),

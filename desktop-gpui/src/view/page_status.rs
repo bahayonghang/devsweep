@@ -1121,7 +1121,11 @@ impl ShellView {
                 sort == ProcessSort::Memory,
                 Some(6.5),
             ))
-            .child(header_cell("CPU", sort == ProcessSort::Cpu, Some(5.0)))
+            .child(header_cell(
+                copy::pick(locale, "CPU / CORE", "CPU / 单核"),
+                sort == ProcessSort::Cpu,
+                Some(5.0),
+            ))
             .child(header_cell("PID", sort == ProcessSort::Pid, Some(5.0)))
             .child(header_cell(
                 copy::pick(locale, "DISK READ", "磁盘读取"),
@@ -1204,6 +1208,15 @@ impl ShellView {
                                 .text_size(ui::TYPE_BODY)
                                 .child(row.name.clone()),
                         )
+                        .when_some(row.sustained_cpu_since_unix_ms, |cell, since| {
+                            cell.child(div().text_size(ui::TYPE_META).text_color(rgb(t.ink)).child(
+                                crate::status_panel::sustained_cpu_label(
+                                    since,
+                                    snapshot.sampled_at_unix_ms,
+                                    locale,
+                                ),
+                            ))
+                        })
                         .child(ui::meter(
                             t,
                             row.cpu_basis_points_of_one_logical_core as f32 / max_cpu as f32,

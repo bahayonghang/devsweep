@@ -463,6 +463,7 @@ fn fixture_snapshot() -> StatusSnapshotV1 {
                     pid: 42,
                     name: "fixture.exe".into(),
                     cpu_basis_points_of_one_logical_core: 12_500,
+                    sustained_cpu_since_unix_ms: None,
                     private_bytes: 1_048_576,
                     read_bytes_per_second: 2_048,
                     write_bytes_per_second: 1_024,

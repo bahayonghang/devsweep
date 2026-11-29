@@ -13,8 +13,8 @@ use devsweep_core::status::{
     HostProcessControl, KeepAwakeError, KeepAwakeService, KeepAwakeSession, KeepAwakeStatusV1,
     KeepAwakeVerb, LiveRequest, ProcessActionAudit, ProcessActionError, ProcessTerminationPlanV1,
     StatusError, StatusEventV1, StatusSnapshotV1, TerminalReason, bind_process_termination_plan,
-    capture_snapshot, explain_health, preview_bound_process, query_keep_awake, spawn_live,
-    terminate_bound_process_audited,
+    capture_snapshot, explain_health, preview_bound_process, query_keep_awake,
+    spawn_live_with_window, terminate_bound_process_audited,
 };
 #[cfg(test)]
 use devsweep_core::status::{RecordingBackend, SystemClock};
@@ -131,12 +131,25 @@ fn run_live(
     install_ctrl_c_handler();
     CTRL_C.store(false, Ordering::SeqCst);
     let interval_ms = command.interval.saturating_mul(1_000);
-    let (rx, mut control) = spawn_live(LiveRequest {
-        interval_ms,
-        process_limit: command.process_limit,
-        operation_id: format!("op-{}", unix_now_ms()),
-        cancel: None,
-    })
+    let window = devsweep_core::status::HighCpuWindow::new(
+        command.high_cpu_percent,
+        command.high_cpu_seconds,
+    )
+    .ok_or_else(|| {
+        ApplicationError::usage(
+            "invalid_high_cpu_window",
+            "CPU threshold or duration outside the supported range",
+        )
+    })?;
+    let (rx, mut control) = spawn_live_with_window(
+        LiveRequest {
+            interval_ms,
+            process_limit: command.process_limit,
+            operation_id: format!("op-{}", unix_now_ms()),
+            cancel: None,
+        },
+        window,
+    )
     .map_err(map_status_error)?;
 
     let mut sink = OutputSink::open(cli.output_path())?;

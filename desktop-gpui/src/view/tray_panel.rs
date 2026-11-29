@@ -289,8 +289,8 @@ impl Render for Panel {
                 .gap(rems(0.15))
                 .child(caption(copy::pick(
                     locale,
-                    "Top processes by CPU",
-                    "CPU 占用最高的进程",
+                    "Top processes by CPU (% of one core)",
+                    "CPU 占用最高的进程（按单核计）",
                 )));
             if processes.is_empty() {
                 list = list.child(ui::muted(
@@ -300,7 +300,18 @@ impl Render for Panel {
             }
             for process in processes.into_iter().take(5) {
                 list = list.child(row(
-                    process.name.clone(),
+                    match process.sustained_cpu_since_unix_ms {
+                        Some(since) => format!(
+                            "{} · {}",
+                            process.name,
+                            crate::status_panel::sustained_cpu_label(
+                                since,
+                                snapshot.sampled_at_unix_ms,
+                                locale
+                            )
+                        ),
+                        None => process.name.clone(),
+                    },
                     format!(
                         "{:.1}%",
                         process.cpu_basis_points_of_one_logical_core as f32 / 100.
