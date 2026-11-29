@@ -3998,10 +3998,11 @@ impl Session {
 
     /// Cycles the closed provider set the next explicit scan will use.
     pub fn clean_ai_cycle_provider(&mut self) -> bool {
-        if !self.clean_ai.open() {
+        if !self.clean_ai.open() || self.shell.operation_id().is_some() {
             return false;
         }
         self.clean_ai.cycle_provider();
+        self.reload_clean_ai_rows();
         true
     }
 
@@ -7266,6 +7267,10 @@ mod tests {
         assert_eq!(session.clean_ai().provider(), AiProvider::ClaudeCode);
         assert!(session.clean_ai_cycle_provider());
         assert_eq!(session.clean_ai().provider(), AiProvider::Cursor);
+        assert!(session.clean_ai_cycle_provider());
+        assert_eq!(session.clean_ai().provider(), AiProvider::GithubCopilotCli);
+        assert!(session.clean_ai_cycle_provider());
+        assert_eq!(session.clean_ai().provider(), AiProvider::CursorAgent);
         assert!(session.clean_ai_cycle_provider());
         assert_eq!(session.clean_ai().provider(), AiProvider::Codex);
 

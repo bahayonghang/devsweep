@@ -23,6 +23,15 @@ fn native_host_review_receipt() {
         "dark" => DesktopTheme::Dark,
         _ => panic!("unknown theme"),
     };
+    if *action == "clean-versions" {
+        assert_eq!(*stage, "interactive");
+        let mut session = Session::unbacked();
+        session.set_locale(locale);
+        session.set_theme(theme);
+        session.show_mode(Mode::Clean);
+        crate::view::run_clean_receipt(session);
+        return;
+    }
     if *action == "msi" && *stage == "waiting" {
         let (mut session, _fixture, worker) = super::msix::waiting_session(locale);
         session.set_theme(theme);

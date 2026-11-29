@@ -131,7 +131,7 @@ pub struct AiPreviewDigest {
 
 /// One provider home from the shared core resolver.
 ///
-/// This wraps `devsweep_core::ai::default_home_path`; it never invents a path
+/// This wraps the shared core default-home resolver; it never invents a path
 /// and it never reads the environment itself. `userprofile` stands in for
 /// `USERPROFILE` (or `HOME`) and `appdata` for `APPDATA`, so an isolated test
 /// environment resolves the same way the production environment does.
@@ -139,8 +139,9 @@ pub fn ai_provider_home(
     provider: AiProvider,
     userprofile: Option<&Path>,
     appdata: Option<&Path>,
+    local: Option<&Path>,
 ) -> Option<PathBuf> {
-    devsweep_core::ai::default_home_path(provider, userprofile, appdata)
+    devsweep_core::ai::default_home_path_with_local(provider, userprofile, appdata, local)
 }
 
 /// Production path the window must not scan.
@@ -154,7 +155,13 @@ pub fn ai_provider_home_from_env(provider: AiProvider) -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from);
     let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
-    ai_provider_home(provider, userprofile.as_deref(), appdata.as_deref())
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    ai_provider_home(
+        provider,
+        userprofile.as_deref(),
+        appdata.as_deref(),
+        local.as_deref(),
+    )
 }
 
 /// Why an explicit AI review home was refused. A refusal never falls back to

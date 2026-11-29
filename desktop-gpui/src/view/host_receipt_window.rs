@@ -5,16 +5,17 @@ use super::*;
 struct HostReceipt {
     shell: Entity<ShellView>,
     theme: Theme,
-    optimize_page: bool,
+    page: ReceiptPage,
 }
 
 impl Render for HostReceipt {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(16.));
-        if self.optimize_page {
-            let page = self
-                .shell
-                .update(cx, |shell, cx| shell.optimize_page(&self.theme, cx));
+        if !matches!(self.page, ReceiptPage::HostReview) {
+            let page = self.shell.update(cx, |shell, cx| match self.page {
+                ReceiptPage::Clean => shell.clean_page(&self.theme, window, cx),
+                _ => shell.optimize_page(&self.theme, cx),
+            });
             return div()
                 .size_full()
                 .p(ui::SPACE_4)
@@ -41,14 +42,25 @@ impl Render for HostReceipt {
 }
 
 pub(crate) fn run_host_receipt(session: Session) {
-    run_receipt(session, false);
+    run_receipt(session, ReceiptPage::HostReview);
 }
 
 pub(crate) fn run_update_receipt(session: Session) {
-    run_receipt(session, true);
+    run_receipt(session, ReceiptPage::Optimize);
 }
 
-fn run_receipt(session: Session, optimize_page: bool) {
+#[derive(Clone, Copy)]
+enum ReceiptPage {
+    HostReview,
+    Optimize,
+    Clean,
+}
+
+pub(crate) fn run_clean_receipt(session: Session) {
+    run_receipt(session, ReceiptPage::Clean);
+}
+
+fn run_receipt(session: Session, page: ReceiptPage) {
     application().with_assets(PackagedAssets).run(move |cx| {
         cx.text_system()
             .add_fonts(vec![Cow::Borrowed(ui::FONT_BYTES)])
@@ -64,10 +76,10 @@ fn run_receipt(session: Session, optimize_page: bool) {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    if optimize_page {
-                        size(px(860.), px(620.))
-                    } else {
-                        size(px(860.), px(340.))
+                    match page {
+                        ReceiptPage::Clean => size(px(980.), px(800.)),
+                        ReceiptPage::Optimize => size(px(860.), px(620.)),
+                        ReceiptPage::HostReview => size(px(860.), px(340.)),
                     },
                     cx,
                 ))),
@@ -102,11 +114,7 @@ fn run_receipt(session: Session, optimize_page: bool) {
                 });
                 cx.new(|cx| {
                     cx.observe(&shell, |_, _, cx| cx.notify()).detach();
-                    HostReceipt {
-                        shell,
-                        theme,
-                        optimize_page,
-                    }
+                    HostReceipt { shell, theme, page }
                 })
             },
         )
