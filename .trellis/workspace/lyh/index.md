@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 78
-- **Last Active**: 2026-11-20
+- **Total Sessions**: 79
+- **Last Active**: 2026-11-29
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~342 | Active |
+| `journal-2.md` | ~382 | Active |
 | `journal-1.md` | ~1970 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 79 | 2026-11-29 | 归档材质画廊与 Clean 毛玻璃任务 | `7696867`, `021579f` | `dev` |
 | 78 | 2026-11-20 | 完成 Mole GPUI 整树集成验收与归档 | - | `integration/mole-parity-1120` |
 | 77 | 2026-11-20 | R8 批量维护授权与结果验收归档 | - | `integration/mole-parity-1120` |
 | 76 | 2026-11-20 | R9 托盘与累计统计验收归档 | - | `integration/mole-parity-1120` |

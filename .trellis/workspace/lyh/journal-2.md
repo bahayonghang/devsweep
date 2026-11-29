@@ -340,3 +340,43 @@
 ### Status
 
 [OK] **Completed**
+
+
+## Session 79: 归档材质画廊与 Clean 毛玻璃任务
+<!-- trellis-session: v=2 fp=f3b159837f6e8a4d -->
+
+**Date**: 2026-11-29
+**Task**: 归档材质画廊与 Clean 毛玻璃任务
+**Branch**: `dev`
+
+### Summary
+
+核对 dev 上剩余的两个活动任务：bahayonghang/devsweep#5、#6 均以 completed 关闭，PR #7 已合并到 dev（324e72b）。依据 issue 与 PR 补写 task.json 后归档到 archive/2026-11，完成日期记为 2026-11-19。原 PRD 与截图仍只在本地分支 feat/airy-glass-material。
+
+### Main Changes
+
+- 11-16-gpui-material-recipe-spike：补写 task.json（分支 feat/airy-glass-material-public → dev，提交 a3e0466，PR #7，issue #5），归档到 archive/2026-11。
+- 11-18-gpui-clean-airy-glass-material：补写 task.json（同一分支与 PR，issue #6），归档到 archive/2026-11。
+- 分支清理：远端除 main、dev 外只有 claude/trusting-hopper-hsnffo，已完全并入 dev；本地已删除，远端删除被会话代理拒绝（HTTP 403），留待仓库所有者删除。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7696867` | chore(task): archive 11-16-gpui-material-recipe-spike |
+| `021579f` | chore(task): archive 11-18-gpui-clean-airy-glass-material |
+
+### Testing
+
+- [OK] task.py list：0 个活动任务；task.py list-archive 2026-11 包含两个任务。
+- [OK] git grep：仓库内没有指向两个旧任务路径的引用。只改 .trellis 元数据，未运行 just ci。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 在 GitHub 或本机删除远端分支 claude/trusting-hopper-hsnffo。
+- 如需补齐证据，把本地 feat/airy-glass-material 上两个任务的 prd.md、capture/measurements、shots/ 与 just-gpui-rerun.log 复制到对应归档目录。
+- 真实 Shift+Tab、Windows 系统级辅助功能切换与 macOS/Linux 原生界面仍未验证。
