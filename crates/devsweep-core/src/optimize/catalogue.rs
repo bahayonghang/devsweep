@@ -92,7 +92,7 @@ pub struct MaintenanceCatalogueEntryV1 {
 const V1_LEN: usize = 8;
 
 /// V1 rows first, then the C06 rows, in catalogue-table order.
-static PUBLISHED: [MaintenanceCatalogueEntryV1; 19] = [
+static PUBLISHED: [MaintenanceCatalogueEntryV1; 20] = [
     MaintenanceCatalogueEntryV1 {
         id: DNS_FLUSH_ID,
         action_class: MaintenanceActionClass::Execute,
@@ -186,6 +186,11 @@ static PUBLISHED: [MaintenanceCatalogueEntryV1; 19] = [
     MaintenanceCatalogueEntryV1 {
         id: MAINTENANCE_WINGET_REPAIR_ID,
         action_class: MaintenanceActionClass::Guidance,
+        build_floor: None,
+    },
+    MaintenanceCatalogueEntryV1 {
+        id: "maintenance.windows_updates",
+        action_class: MaintenanceActionClass::Observe,
         build_floor: None,
     },
 ];

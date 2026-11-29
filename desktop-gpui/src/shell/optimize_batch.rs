@@ -196,6 +196,25 @@ impl BatchJob {
 }
 
 impl Session {
+    /// A second activation dismisses the result. Refreshing requires a new read.
+    pub(crate) fn toggle_update_observation(
+        &mut self,
+    ) -> Option<fn() -> devsweep_core::optimize::WindowsUpdateObservation> {
+        if self.reading_updates || self.update_observation.take().is_some() {
+            return None;
+        }
+        self.reading_updates = true;
+        Some(self.update_probe)
+    }
+
+    pub(crate) fn finish_update_observation(
+        &mut self,
+        report: devsweep_core::optimize::WindowsUpdateObservation,
+    ) {
+        self.update_observation = Some(report);
+        self.reading_updates = false;
+    }
+
     pub(crate) fn batch(&self) -> &BatchState {
         &self.optimize_batch
     }

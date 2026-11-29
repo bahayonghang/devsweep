@@ -244,6 +244,7 @@ pub fn group_of(id: &str) -> Option<OptimizeGroup> {
         | "maintenance.clock_sync"
         | "maintenance.image_scan"
         | "maintenance.image_repair"
+        | "maintenance.windows_updates"
         | "maintenance.disk_health"
         | "maintenance.update_cache"
         | "maintenance.icon_cache"

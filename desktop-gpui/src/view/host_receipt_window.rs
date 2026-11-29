@@ -1,15 +1,30 @@
-//! Test-only native projection of the production host-action bar.
+//! Native acceptance windows mounting the production review surfaces.
 //! The ShellView itself is never mounted, so it cannot start its render workers.
 use super::*;
 
 struct HostReceipt {
     shell: Entity<ShellView>,
     theme: Theme,
+    optimize_page: bool,
 }
 
 impl Render for HostReceipt {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(16.));
+        if self.optimize_page {
+            let page = self
+                .shell
+                .update(cx, |shell, cx| shell.optimize_page(&self.theme, cx));
+            return div()
+                .size_full()
+                .p(ui::SPACE_4)
+                .bg(self.theme.sheet_solid.color())
+                .text_color(rgb(self.theme.ink))
+                .font_family(ui::FONT_FAMILY)
+                .text_size(ui::TYPE_BODY)
+                .child(page)
+                .into_any_element();
+        }
         let bar = self
             .shell
             .update(cx, |shell, cx| shell.host_review_bar(&self.theme, cx));
@@ -21,10 +36,19 @@ impl Render for HostReceipt {
             .font_family(ui::FONT_FAMILY)
             .text_size(ui::TYPE_BODY)
             .children(bar)
+            .into_any_element()
     }
 }
 
 pub(crate) fn run_host_receipt(session: Session) {
+    run_receipt(session, false);
+}
+
+pub(crate) fn run_update_receipt(session: Session) {
+    run_receipt(session, true);
+}
+
+fn run_receipt(session: Session, optimize_page: bool) {
     application().with_assets(PackagedAssets).run(move |cx| {
         cx.text_system()
             .add_fonts(vec![Cow::Borrowed(ui::FONT_BYTES)])
@@ -40,7 +64,11 @@ pub(crate) fn run_host_receipt(session: Session) {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(860.), px(340.)),
+                    if optimize_page {
+                        size(px(860.), px(620.))
+                    } else {
+                        size(px(860.), px(340.))
+                    },
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
@@ -74,7 +102,11 @@ pub(crate) fn run_host_receipt(session: Session) {
                 });
                 cx.new(|cx| {
                     cx.observe(&shell, |_, _, cx| cx.notify()).detach();
-                    HostReceipt { shell, theme }
+                    HostReceipt {
+                        shell,
+                        theme,
+                        optimize_page,
+                    }
                 })
             },
         )
