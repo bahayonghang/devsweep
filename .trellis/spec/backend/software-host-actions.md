@@ -120,6 +120,18 @@ execution permission.
   gets a Refused/canceled_before_start terminal. After commit the installer and
   observation use no-op user cancellation so remaining-item cancellation cannot
   kill an installer or erase its actual result; no rollback is promised.
+- Ordered V2 update plans accept 1–128 distinct exact package selectors and one
+  native provider fingerprint. The CLI writes V1 for one explicit triple and V2
+  for repeated ID/source/version triples. Preview binds the entire order plus
+  installed and desired versions. An entry mismatch starts no operation. After
+  that gate, bind each row and source independently before its targeted command.
+- Record the ordered Software support members before starting installers, with
+  a shared batch ID and a distinct operation ID per package. Changed packages
+  and unstarted canceled members have skipped results. Keep a dispatched
+  installer's real result through cancellation. Stop dispatch on audit failure.
+  A start without a terminal, or a durable unknown operation for the same
+  package and versions, prevents automatic re-dispatch. History exposes the
+  batch and its members. Only uninstall receipts feed the uninstall total.
 - Post-update observation must reject truncated/error output, conflicting source
   or duplicate matching IDs. An otherwise successful process plus unverifiable
   observation is Unknown with its real reason, not Updated.

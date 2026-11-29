@@ -1,4 +1,4 @@
-//! Software update check and one-package plan, preview, and execute.
+//! Software update check and saved single-package or batch plan, preview and execution.
 
 use std::{fs, path::Path};
 
@@ -38,11 +38,40 @@ pub(super) fn run_check(
 }
 
 pub(super) fn run_plan(command: &SoftwareUpdatesPlanCommand) -> Result<(), ApplicationError> {
-    let plan = plan_software_update(
+    if command.package_id.len() != command.source.len()
+        || command.package_id.len() != command.version.len()
+    {
+        return Err(ApplicationError::usage(
+            "invalid_plan",
+            "each package requires an explicit source and available version",
+        ));
+    }
+    if command.package_id.len() == 1 {
+        let plan = plan_software_update(
+            command.provider.as_os_str(),
+            &command.package_id[0],
+            &command.source[0],
+            &command.version[0],
+        )
+        .map_err(map_update)?;
+        return write_plan(&command.output, &plan);
+    }
+    let selections = command
+        .package_id
+        .iter()
+        .zip(&command.source)
+        .zip(&command.version)
+        .map(
+            |((id, source), version)| devsweep_core::software::UpdateSelection {
+                package_id: id.clone(),
+                source: source.clone(),
+                available_version: version.clone(),
+            },
+        )
+        .collect::<Vec<_>>();
+    let plan = devsweep_core::software::plan_software_update_batch(
         command.provider.as_os_str(),
-        &command.package_id,
-        &command.source,
-        &command.version,
+        &selections,
     )
     .map_err(map_update)?;
     write_plan(&command.output, &plan)
@@ -54,9 +83,40 @@ pub(super) fn run_preview(
     cli: &Cli,
 ) -> Result<(), ApplicationError> {
     let plan = load_plan(&command.plan)?;
-    let preview =
-        preview_software_update(command.provider.as_os_str(), &plan).map_err(map_update)?;
-    emit_preview(cli, locale, &preview)
+    let program = command.provider.as_os_str();
+    match plan {
+        SavedPlan::Single(plan) => {
+            let preview = preview_software_update(program, &plan).map_err(map_update)?;
+            emit_preview(cli, locale, &preview)
+        }
+        SavedPlan::Batch(plan) => {
+            let preview = devsweep_core::software::preview_software_update_batch(program, &plan)
+                .map_err(map_update)?;
+            match cli.result_format() {
+                ResultFormat::Human => {
+                    let heading = match locale {
+                        Locale::En => "Review updates",
+                        Locale::ZhCn => "审阅更新",
+                    };
+                    let mut lines = vec![format!("{heading} ({})", preview.packages.len())];
+                    for p in preview.packages {
+                        lines.push(format!(
+                            "{} · {} · {} → {}",
+                            p.package_id, p.source, p.installed_version, p.available_version
+                        ));
+                    }
+                    lines.push(preview.digest);
+                    write_human(cli, &lines.join("\n"))
+                }
+                _ => write_envelope(
+                    cli,
+                    "software.updates.preview",
+                    "succeeded",
+                    serde_json::json!(preview),
+                ),
+            }
+        }
+    }
 }
 
 pub(super) fn run_execute(
@@ -72,6 +132,10 @@ pub(super) fn run_execute(
     }
     let plan = load_plan(&command.plan)?;
     ensure_output_absent(cli.output_path())?;
+    let plan = match plan {
+        SavedPlan::Single(p) => p,
+        SavedPlan::Batch(p) => return run_batch(command, cli, locale, &p),
+    };
     let report = execute_software_update(
         command.provider.as_os_str(),
         &plan,
@@ -95,7 +159,127 @@ pub(super) fn run_execute(
     }
 }
 
-fn load_plan(path: &Path) -> Result<SoftwareUpdatePlanV1, ApplicationError> {
+fn run_batch(
+    command: &SoftwareUpdatesExecuteCommand,
+    cli: &Cli,
+    locale: Locale,
+    plan: &devsweep_core::software::SoftwareUpdatePlanV2,
+) -> Result<(), ApplicationError> {
+    use devsweep_core::software::UpdateBatchState;
+    #[cfg(windows)]
+    let mut console = super::msi_console::WaitCancellation::default();
+    #[cfg(windows)]
+    let cancel = {
+        console.install();
+        console.flag.as_ref()
+    };
+    #[cfg(not(windows))]
+    let cancel = &devsweep_core::process::FlagCancelObserver::default();
+    let report = devsweep_core::software::execute_software_update_batch(
+        command.provider.as_os_str(),
+        plan,
+        &command.preview_digest,
+        command.confirm,
+        cancel,
+    )
+    .map_err(map_update)?;
+    let failed = report.items.iter().any(|r| {
+        matches!(
+            r.state,
+            UpdateBatchState::Unknown | UpdateBatchState::Failed
+        )
+    });
+    let skipped = report
+        .items
+        .iter()
+        .any(|r| r.state == UpdateBatchState::Skipped);
+    let canceled = report
+        .items
+        .iter()
+        .any(|r| r.error_code.as_deref() == Some("canceled_before_start"));
+    let outcome = if failed {
+        "failed"
+    } else if skipped {
+        "partial"
+    } else {
+        "succeeded"
+    };
+    match cli.result_format() {
+        ResultFormat::Human => {
+            let mut lines = vec![format!(
+                "{} {}",
+                match locale {
+                    Locale::En => "Update batch",
+                    Locale::ZhCn => "更新批次",
+                },
+                report.batch_id
+            )];
+            for item in &report.items {
+                let state = match (locale, item.state) {
+                    (Locale::En, UpdateBatchState::Updated) => "Updated",
+                    (Locale::ZhCn, UpdateBatchState::Updated) => "已更新",
+                    (Locale::En, UpdateBatchState::Failed) => "Failed",
+                    (Locale::ZhCn, UpdateBatchState::Failed) => "失败",
+                    (Locale::En, UpdateBatchState::Skipped) => "Skipped",
+                    (Locale::ZhCn, UpdateBatchState::Skipped) => "已跳过",
+                    (Locale::En, UpdateBatchState::RestartRequired) => "Restart required",
+                    (Locale::ZhCn, UpdateBatchState::RestartRequired) => "需要重启",
+                    (Locale::En, _) => "Unknown after dispatch",
+                    (Locale::ZhCn, _) => "派发后结果未知",
+                };
+                let reason = item
+                    .error_code
+                    .as_deref()
+                    .map(|r| format!(" · {r}"))
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "{} · {} → {} · {state}{reason} · {}",
+                    item.package.package_id,
+                    item.package.installed_version,
+                    item.package.available_version,
+                    item.operation_id
+                ));
+            }
+            write_human(cli, &lines.join("\n"))?;
+        }
+        _ => write_envelope(
+            cli,
+            "software.updates.execute",
+            outcome,
+            serde_json::json!(report),
+        )?,
+    }
+    if failed {
+        Err(ApplicationError::after_output(
+            ExitClass::Failed,
+            "update_failed",
+            "one or more updates failed or have an unknown result",
+        ))
+    } else if canceled {
+        Err(ApplicationError::after_output(
+            ExitClass::CanceledBeforeDispatch,
+            "canceled_before_start",
+            "remaining updates were canceled",
+        ))
+    } else if skipped {
+        Err(ApplicationError::after_output(
+            ExitClass::Partial,
+            "update_skipped",
+            "one or more updates were skipped",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum SavedPlan {
+    Single(SoftwareUpdatePlanV1),
+    Batch(devsweep_core::software::SoftwareUpdatePlanV2),
+}
+
+fn load_plan(path: &Path) -> Result<SavedPlan, ApplicationError> {
     let bytes = fs::read(path).map_err(|error| {
         ApplicationError::failed(
             "plan_read_failed",
@@ -117,7 +301,7 @@ fn map_update(error: SoftwareUpdateError) -> ApplicationError {
     }
 }
 
-fn write_plan(path: &Path, plan: &SoftwareUpdatePlanV1) -> Result<(), ApplicationError> {
+fn write_plan(path: &Path, plan: &impl serde::Serialize) -> Result<(), ApplicationError> {
     let mut sink = OutputSink::open(Some(path))?;
     let mut bytes = serde_json::to_vec_pretty(plan)
         .map_err(|error| ApplicationError::failed("output_serialize_failed", error.to_string()))?;
