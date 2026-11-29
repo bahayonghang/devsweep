@@ -99,20 +99,21 @@ impl Roots {
                 .any(|name| env::var_os(name).is_some()),
         }
     }
-    fn root(&self, family: &WindowsCacheProfile) -> Check<PathBuf> {
-        let base = match family.base {
+    fn app_data(&self, location: AppData) -> Check<&Path> {
+        let base = match location {
             AppData::Local => &self.local,
             AppData::LocalLow => &self.local_low,
             AppData::Roaming => &self.roaming,
         };
-        let base = base
-            .as_ref()
+        base.as_deref()
             .filter(|path| path.is_absolute())
             .ok_or(Failure(
                 ScanCoverageStatus::OwnershipUnknown,
                 "current-user application-data root unavailable",
-            ))?;
-        let path = base.join(family.relative);
+            ))
+    }
+    fn root(&self, family: &WindowsCacheProfile) -> Check<PathBuf> {
+        let path = self.app_data(family.base)?.join(family.relative);
         if matches!(
             family.layout,
             CacheLayout::Launcher { .. } | CacheLayout::ShaderLeaf
@@ -195,6 +196,42 @@ pub(crate) fn validate_windows_cache(
         anyhow::bail!("path is not a recognized current-user cache child; rescan required")
     }
     Ok(())
+}
+
+/// The selected profile's registration is part of its live confirmation. A
+/// change in a different profile does not invalidate this one.
+pub(crate) fn stable_browser_registration(
+    family: &WindowsCacheProfile,
+    path: &Path,
+) -> anyhow::Result<Option<String>> {
+    if !matches!(
+        family.layout,
+        CacheLayout::Chromium {
+            stable_product: Some(_),
+            ..
+        }
+    ) {
+        return Ok(None);
+    }
+    let name = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| anyhow::anyhow!("browser profile name unavailable"))?;
+    let root = Roots::current()
+        .root(family)
+        .map_err(|failure| anyhow::anyhow!(failure.1))?;
+    let metadata =
+        json_metadata(&root.join("Local State")).map_err(|failure| anyhow::anyhow!(failure.1))?;
+    let registration = metadata
+        .pointer("/profile/info_cache")
+        .and_then(|profiles| profiles.get(name))
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| anyhow::anyhow!("browser profile registration unavailable"))?;
+    use sha2::{Digest, Sha256};
+    Ok(Some(crate::digest_encoding::hex_digest(Sha256::digest(
+        serde_json::to_vec(registration)?,
+    ))))
 }
 
 /// Reconstruct only the closed footprint. Dynamic activity remains a preview/live
@@ -577,6 +614,7 @@ fn resolve(
             }
         }
         CacheLayout::Chromium {
+            stable_product,
             require_object,
             leaves,
         } => {
@@ -604,6 +642,17 @@ fn resolve(
                 }
                 let profile = root.join(name);
                 let checked = (|| {
+                    if stable_product.is_some()
+                        && name != "Default"
+                        && !name.strip_prefix("Profile ").is_some_and(|number| {
+                            !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())
+                        })
+                    {
+                        return Err(Failure(
+                            ScanCoverageStatus::OwnershipUnknown,
+                            "unrecognized stable browser profile directory",
+                        ));
+                    }
                     if require_object && !registration.is_object() {
                         return Err(Failure(
                             ScanCoverageStatus::OwnershipUnknown,
@@ -617,7 +666,24 @@ fn resolve(
                             "profile preferences are invalid",
                         ));
                     }
-                    cache_children(&profile, leaves, &family.retained, &mut paths)
+                    cache_children(&profile, leaves, &family.retained, &mut paths)?;
+                    if matches!(family.base, AppData::Roaming) {
+                        let local_profile = roots
+                            .app_data(AppData::Local)?
+                            .join(family.relative)
+                            .join(name);
+                        match directory(&local_profile) {
+                            Ok(()) => cache_children(
+                                &local_profile,
+                                &["Cache"],
+                                &family.retained,
+                                &mut paths,
+                            )?,
+                            Err(Failure(ScanCoverageStatus::Absent, _)) => (),
+                            Err(error) => issue(result, local_profile, error),
+                        }
+                    }
+                    Ok(())
                 })();
                 if let Err(error) = checked {
                     issue(result, profile, error);
@@ -854,6 +920,12 @@ fn retained_name(path: &Path, retained: &Retention) -> bool {
         .to_string_lossy()
         .to_ascii_lowercase();
     retained.names.contains(&name.as_str())
+        || retained.browser_data.is_some_and(|product| {
+            product
+                .iter()
+                .chain(retained.siblings)
+                .any(|protected| protected.eq_ignore_ascii_case(&name))
+        })
         || retained
             .prefixes
             .iter()
@@ -1422,6 +1494,135 @@ mod tests {
             assert_eq!(
                 fs::read_to_string(root.join("Default/Service Worker/db")).unwrap(),
                 "keep"
+            );
+        }
+    }
+
+    #[test]
+    fn stable_browser_profiles_require_the_product_registration_and_exact_cache_leaves() {
+        for (id, relative, exe, roaming) in [
+            (
+                "windows.brave.cache",
+                "BraveSoftware/Brave-Browser/User Data",
+                "brave.exe",
+                false,
+            ),
+            (
+                "windows.vivaldi.cache",
+                "Vivaldi/User Data",
+                "vivaldi.exe",
+                false,
+            ),
+            (
+                "windows.opera.cache",
+                "Opera Software/Opera Stable",
+                "opera.exe",
+                true,
+            ),
+            (
+                "windows.opera_gx.cache",
+                "Opera Software/Opera GX Stable",
+                "opera.exe",
+                true,
+            ),
+        ] {
+            let (_temp, roots) = fixture();
+            let family = profile(id);
+            let cache = roots.local.as_ref().unwrap().join(relative);
+            let data = if roaming {
+                roots.roaming.as_ref().unwrap().join(relative)
+            } else {
+                cache.clone()
+            };
+            assert_eq!(roots.root(family).unwrap(), data);
+            assert_eq!(owner_names(family), &[exe]);
+            assert!(!family.selected_by_default);
+            for root in [&cache, &data, &cache.with_file_name("Portable")] {
+                for name in ["Default", "Unregistered"] {
+                    for dir in ["Cache", "Code Cache", "GPUCache", "Session Storage"] {
+                        file(&root.join(name).join(dir).join("data"), "bytes");
+                    }
+                }
+            }
+            file(&data.join("Default/Preferences"), "{}");
+            file(
+                &data.join("Local State"),
+                r#"{"profile":{"info_cache":{"Default":{}}}}"#,
+            );
+            let idle = discover(&roots, family, OwnerState::Idle, None);
+            let mut expected = vec![cache.join("Default/Cache"), data.join("Default/Code Cache")];
+            let mut candidates = idle.candidates;
+            candidates.sort();
+            expected.sort();
+            assert_eq!(candidates, expected);
+            for (state, status) in [
+                (OwnerState::Busy, ScanCoverageStatus::Busy),
+                (OwnerState::Unknown, ScanCoverageStatus::OwnershipUnknown),
+            ] {
+                let refused = discover(&roots, family, state, None);
+                assert!(refused.candidates.is_empty());
+                assert_eq!(refused.unavailable[0].status, status);
+            }
+            file(
+                &data.join("Local State"),
+                r#"{"profile":{"info_cache":{"Default":false}}}"#,
+            );
+            assert!(
+                discover(&roots, family, OwnerState::Idle, None)
+                    .candidates
+                    .is_empty()
+            );
+            file(
+                &data.join("Local State"),
+                r#"{"profile":{"info_cache":{"Default":{}}}}"#,
+            );
+            let product_file = match id {
+                "windows.brave.cache" => "BraveWallet",
+                "windows.vivaldi.cache" => "Contacts",
+                "windows.opera.cache" => "BookmarksExtras",
+                _ => "GX Settings",
+            };
+            for protected in [
+                product_file,
+                "Sessions",
+                "Session Storage",
+                "Secure Preferences",
+            ] {
+                let nested = cache.join("Default/Cache/inner").join(protected);
+                file(&nested, "retained");
+                let guarded = discover(&roots, family, OwnerState::Idle, None);
+                assert!(
+                    guarded
+                        .unavailable
+                        .iter()
+                        .any(|issue| issue.path == cache.join("Default/Cache")
+                            && issue.status == ScanCoverageStatus::Protected),
+                    "{id} {protected}"
+                );
+                std::fs::remove_file(nested).unwrap();
+            }
+            for fake in ["Sessions", "../Default", "Default.", "D:/outside"] {
+                let fake_state = serde_json::json!({"profile": {"info_cache": {fake: {}}}});
+                file(&data.join("Local State"), &fake_state.to_string());
+                // A protected profile sibling with convincing metadata still cannot be a profile.
+                file(&data.join("Sessions/Preferences"), "{}");
+                file(&cache.join("Sessions/Cache/payload"), "must survive");
+                assert!(
+                    discover(&roots, family, OwnerState::Idle, None)
+                        .candidates
+                        .is_empty(),
+                    "{id} {fake}"
+                );
+            }
+            file(
+                &data.join("Local State"),
+                r#"{"profile":{"info_cache":{"Default":{}}}}"#,
+            );
+            file(&data.join("Default/Preferences"), "null");
+            assert!(
+                discover(&roots, family, OwnerState::Idle, None)
+                    .candidates
+                    .is_empty()
             );
         }
     }

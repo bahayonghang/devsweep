@@ -197,14 +197,36 @@ fn developer_cache_rules_explain_coverage_and_rebuild_cost_in_both_languages() {
 }
 
 #[test]
-fn chromium_preview_channel_rules_are_listed_and_explained_in_both_languages() {
+fn registered_chromium_rules_are_listed_and_explained_in_both_languages() {
     let channels = [
         ("windows.chrome_beta.cache", "Chrome Beta"),
         ("windows.chrome_canary.cache", "Chrome Canary"),
         ("windows.edge_beta.cache", "Edge Beta"),
         ("windows.edge_dev.cache", "Edge Dev"),
+        ("windows.brave.cache", "Brave"),
+        ("windows.vivaldi.cache", "Vivaldi"),
+        ("windows.opera.cache", "Opera"),
+        ("windows.opera_gx.cache", "Opera GX"),
     ];
     let machine = devsweep(&["clean", "rules", "list", "--format", "json"]);
+    let settings = TempDir::new().unwrap();
+    let store = settings
+        .path()
+        .join("DevSweep/settings/presentation-v1.json");
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    fs::write(&store, br#"{"schema_version":1,"language":"zh-CN"}"#).unwrap();
+    let chinese = Command::new(env!("CARGO_BIN_EXE_devsweep"))
+        .args(["clean", "rules", "list", "--format", "json"])
+        .env("APPDATA", settings.path())
+        .env("XDG_CONFIG_HOME", settings.path())
+        .env("LOCALAPPDATA", settings.path())
+        .output()
+        .unwrap();
+    assert_eq!(chinese.status.code(), Some(0));
+    assert_eq!(
+        machine.stdout, chinese.stdout,
+        "rule JSON ignores saved presentation language"
+    );
     assert!(machine.status.success(), "{}", stderr(&machine));
     let json: serde_json::Value = serde_json::from_slice(&machine.stdout).unwrap();
     assert_eq!(json["schema_version"], 1);

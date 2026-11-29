@@ -6323,6 +6323,129 @@ mod tests {
         cleanup(&root);
     }
 
+    #[cfg(windows)]
+    mod stable_browsers {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../crates/devsweep-core/tests/support/stable_browsers.rs"
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "compares an isolated CLI fixture and opens the native Clean review"]
+    fn native_stable_browser_review() {
+        let root = PathBuf::from(env::var_os("DEVSWEEP_BROWSER_REVIEW_ROOT").unwrap());
+        assert!(
+            root.is_absolute()
+                && root
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("devsweep-browsers-")
+        );
+        for (key, subdir) in [
+            ("LOCALAPPDATA", "Local"),
+            ("APPDATA", "Roaming"),
+            ("USERPROFILE", "Home"),
+            ("TEMP", "Temp"),
+        ] {
+            assert_eq!(PathBuf::from(env::var_os(key).unwrap()), root.join(subdir));
+        }
+        let (expected, _) = stable_browsers::plant(&root);
+        let cli = std::process::Command::new(env::var_os("DEVSWEEP_BROWSER_REVIEW_CLI").unwrap())
+            .args(["clean", "scan", "--scope", "global", "--format", "json"])
+            .output()
+            .unwrap();
+        // The registered but malformed Profile 2 is a partial coverage result.
+        assert_eq!(
+            cli.status.code(),
+            Some(5),
+            "{}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
+        let targets = json["data"]["plan"]["targets"].as_array().unwrap();
+        let mut cli_rows: Vec<_> = targets
+            .iter()
+            .map(|row| {
+                assert_eq!(row["selected_by_default"], false);
+                (
+                    row["rule_id"].as_str().unwrap().to_string(),
+                    PathBuf::from(row["path"].as_str().unwrap()),
+                )
+            })
+            .collect();
+        cli_rows.sort();
+        assert_eq!(cli_rows, expected);
+        let mut session = Session::unbacked();
+        session.clean_choose_scope(CleanScope::Global);
+        assert!(!session.clean_start_selected_scope());
+        assert!(session.clean_confirm_global_scan());
+        drain_until_idle(&mut session);
+        session.clean_begin_review();
+        let mut desktop: Vec<_> = session
+            .clean
+            .rows()
+            .iter()
+            .map(|row| {
+                assert!(row.selectable() && !row.selected_by_default);
+                (
+                    row.rule_id.clone(),
+                    PathBuf::from(row.path.as_ref().unwrap()),
+                )
+            })
+            .collect();
+        desktop.sort();
+        assert_eq!(desktop, cli_rows);
+        for (id, name) in [
+            ("brave", "Brave"),
+            ("vivaldi", "Vivaldi"),
+            ("opera", "Opera"),
+            ("opera_gx", "Opera GX"),
+        ] {
+            let group_id = format!("windows.{id}.cache");
+            let group = session
+                .clean
+                .groups()
+                .iter()
+                .find(|g| g.id == group_id)
+                .unwrap();
+            assert_eq!(group.title(Locale::En), format!("{name} · Browser cache"));
+            assert_eq!(group.title(Locale::ZhCn), format!("{name} · 浏览器缓存"));
+            assert_eq!(group.selectable_ids.len(), 2);
+        }
+        let mut dispatch = Vec::new();
+        assert!(!session.clean_confirm_execute_with(|_, _| panic!("no selection")));
+        session.clean_toggle_group("windows.brave.cache");
+        assert!(session.clean_preview_selection());
+        assert!(session.clean_confirm_execute_with(|_, start| {
+            dispatch.extend(start.selected);
+            true
+        }));
+        assert_eq!(dispatch.len(), 2);
+        let mut session = Session::unbacked();
+        session.clean_choose_scope(CleanScope::Global);
+        assert!(!session.clean_start_selected_scope());
+        assert!(session.clean_confirm_global_scan());
+        drain_until_idle(&mut session);
+        session.clean_begin_review();
+        assert_eq!(session.clean.selected_count(), 0);
+        let scene = env::var("DEVSWEEP_BROWSER_REVIEW_SCENE").unwrap();
+        let (lang, theme) = scene.split_once(':').unwrap();
+        session.set_locale(match lang {
+            "en" => Locale::En,
+            "zh" => Locale::ZhCn,
+            _ => unreachable!(),
+        });
+        session.set_theme(match theme {
+            "light" => DesktopTheme::Light,
+            "dark" => DesktopTheme::Dark,
+            _ => unreachable!(),
+        });
+        crate::view::run(session);
+    }
+
     #[test]
     fn clean_session_keyboard_flow_previews_and_refuses_a_stale_digest() {
         let root = isolated_multi_cache_project();

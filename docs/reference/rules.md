@@ -44,6 +44,21 @@ Unless the table gives a different base, these paths are under the current user'
 
 Close the corresponding launcher and its web helper before selecting an HTTP or code cache. Its pages download content again. Each shader leaf requires a complete idle-file observation at scan, preview and immediately before moving. A deep holder marks the leaf busy. An incomplete query or exhausted budget marks the entire leaf unknown. A separate idle leaf can still be selected. Games recompile shaders on their next launch, which may take several minutes.
 
+### Stable Windows browser caches
+
+The following rules start unchecked. DevSweep reads `Local State` at the registration root and requires an object in `profile.info_cache` and object-valued `Preferences` in the matching `Default` or numbered `Profile N` directory. Only the two named, direct children qualify. A running browser or an unknown owner produces coverage with zero targets. Preview and execution repeat the checks.
+
+| Rule | Registration root | Cache leaves and process |
+| --- | --- | --- |
+| `windows.brave.cache` | `%LOCALAPPDATA%/BraveSoftware/Brave-Browser/User Data` | `Cache` and `Code Cache` in the registered profile. Close `brave.exe`. [Brave Windows paths](https://github.com/brave/brave-browser/issues/46202) |
+| `windows.vivaldi.cache` | `%LOCALAPPDATA%/Vivaldi/User Data` | Both leaves in the registered profile. Close `vivaldi.exe`. [Windows layout](https://help.vivaldi.com/desktop/troubleshoot/reporting-crashes-on-windows/) · [Executable](https://help.vivaldi.com/desktop/privacy/private-windows/) |
+| `windows.opera.cache` | `%APPDATA%/Opera Software/Opera Stable` | `Code Cache` in the registered profile, `Cache` in its `%LOCALAPPDATA%` counterpart. Close `opera.exe`. [Opera profile migration](https://blogs.opera.com/desktop/2023/08/resolving-profile-loss-issues-in-opera-version-102-0-4880-16/) |
+| `windows.opera_gx.cache` | `%APPDATA%/Opera Software/Opera GX Stable` | Same split as Opera. Either edition running `opera.exe` blocks both rules. [GX registration and executable](https://forums.opera.com/topic/73687/compilation-discussions-on-the-new-opera-gx-ui-layout/92) |
+
+Opera documents the per-install paths in `opera://about` and the profile migration introduced in 102. The split above is the measured registered layout. A Windows 11 ARM64 test of GX 136.0.6008.76 recorded Local HTTP cache and Roaming Code Cache. Legacy flat layouts are excluded. [Opera 102 Windows observations](https://forums.opera.com/topic/66572/is-102-0-4880-70-safe-to-install-in-terms-of-losing-user-data/3) · [GX 136 Windows measurement](https://mole.fit/windows/tested-apps/opera-gx)
+
+Every rule keeps logins, extensions, bookmarks, history, sessions and website storage (Local Storage, IndexedDB and Service Worker). Brave keeps Wallet, Rewards and AI preferences. Vivaldi keeps Notes, Mail, contacts and panels. Opera keeps Speed Dial and sidebar data, including GX settings. Portable installs, custom data roots and legacy flat Opera profiles are outside these rules. Opera documents how to look up the live paths in `opera://about`. [Opera Help](https://help.opera.com/en/faq/) · [Vivaldi standalone installs](https://help.vivaldi.com/desktop/install-update/standalone-version-of-vivaldi/)
+
 ### Windows developer caches
 
 Global scans check the following default directories under `%LOCALAPPDATA%`.

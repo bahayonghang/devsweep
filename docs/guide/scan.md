@@ -50,7 +50,7 @@ verdict. Other artifacts under the same root remain available for review. Clean
 checks the selection again when previewing and immediately before each move.
 Linux and macOS retain explicit project cleanup without this Windows probe.
 
-On Windows, global scanning also checks supported default Chrome, Edge, Firefox,
+On Windows, global scanning also checks supported default Chrome, Edge, Firefox, Brave, Vivaldi, Opera, Opera GX,
 VS Code and Cursor cache locations, plus individual stale current-user temporary
 entries. These new candidates start unselected. Busy applications or uncertain
 ownership leave a visible refusal; profile data, editor state and entire temporary

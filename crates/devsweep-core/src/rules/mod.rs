@@ -39,6 +39,14 @@ pub(crate) fn windows_cache_family(
     WINDOWS_CACHE_RULES.iter().find(|profile| profile.id == id)
 }
 
+/// Product name shared by the CLI rule catalogue and desktop browser groups.
+pub fn windows_stable_browser_product(id: &str) -> Option<&'static str> {
+    match windows_cache_family(id)?.layout {
+        definitions::cache_profiles::CacheLayout::Chromium { stable_product, .. } => stable_product,
+        _ => None,
+    }
+}
+
 /// Rebuild cost declared by a shipped Windows cache profile, for review surfaces.
 pub fn windows_cache_rebuild_cost(
     id: &str,

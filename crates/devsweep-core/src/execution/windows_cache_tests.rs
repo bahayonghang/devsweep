@@ -1461,6 +1461,126 @@ mod windows_cache_pipeline {
         });
     }
 
+    mod stable_browsers {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/stable_browsers.rs"
+        ));
+    }
+
+    #[test]
+    fn stable_browser_preview_and_dispatch_recheck_registration_and_owner() {
+        const KEY: &str = "DEVSWEEP_STABLE_BROWSER_TEST";
+        if std::env::var_os(KEY).is_none() {
+            spawn_isolated(
+                concat!(
+                    module_path!(),
+                    "::stable_browser_preview_and_dispatch_recheck_registration_and_owner"
+                )
+                .trim_start_matches("devsweep_core::"),
+                KEY,
+                "browser",
+            );
+            return;
+        }
+        let root = PathBuf::from(std::env::var_os("DEVSWEEP_WINDOWS_CACHE_FIXTURE_ROOT").unwrap());
+        let (expected, kept) = stable_browsers::plant(&root);
+        let before = file_hashes(&kept);
+        with_owner_state_for_test(OwnerState::Idle, || {
+            let report = global_scan();
+            let mut paths: Vec<_> = report
+                .plan
+                .targets
+                .iter()
+                .map(|row| {
+                    assert!(!row.selected_by_default);
+                    (row.rule_id.clone(), row.path.clone().unwrap())
+                })
+                .collect();
+            paths.sort();
+            assert_eq!(paths, expected);
+            let saved = root.join("browser-plan.json");
+            fs::write(&saved, serde_json::to_vec(&report.plan).unwrap()).unwrap();
+            let stored = serde_json::from_slice(&fs::read(saved).unwrap()).unwrap();
+            let plan = validate_plan(&stored).unwrap();
+            let trash = IsolatedRenameTrashRunner::default();
+            let command = RecordingCommandRunner::default();
+            let executor = test_executor(command.clone(), trash.clone());
+            for (id, relative) in [
+                (
+                    "windows.brave.cache",
+                    "Local/BraveSoftware/Brave-Browser/User Data",
+                ),
+                ("windows.vivaldi.cache", "Local/Vivaldi/User Data"),
+                ("windows.opera.cache", "Roaming/Opera Software/Opera Stable"),
+                (
+                    "windows.opera_gx.cache",
+                    "Roaming/Opera Software/Opera GX Stable",
+                ),
+            ] {
+                let selected: Vec<_> = stored
+                    .targets
+                    .iter()
+                    .filter(|t| t.rule_id == id)
+                    .map(|t| t.id.clone())
+                    .collect();
+                assert_eq!(selected.len(), 2);
+                let preview =
+                    || executor.run_plan(&plan, request(selected.clone(), false, None, &root));
+                let digest = preview().unwrap().confirmation_digest;
+                let execute = || {
+                    executor.run_plan(
+                        &plan,
+                        request(selected.clone(), true, Some(digest.clone()), &root),
+                    )
+                };
+                let count = trash.destinations().len();
+                for state in [OwnerState::Busy, OwnerState::Unknown] {
+                    with_owner_state_for_test(state, || {
+                        assert!(preview().is_err(), "{id} {state:?} preview");
+                        assert!(execute().is_err(), "{id} {state:?} execute");
+                    });
+                }
+                let state = root.join(relative).join("Local State");
+                let registration = fs::read(&state).unwrap();
+                write(&state, r#"{"profile":{"info_cache":{}}}"#);
+                assert!(preview().is_err(), "{id} unregistered preview");
+                assert!(execute().is_err(), "{id} unregistered execute");
+                assert_eq!(trash.destinations().len(), count);
+                write(
+                    &state,
+                    r#"{"profile":{"info_cache":{"Default":{"name":"replacement"}}}}"#,
+                );
+                assert_ne!(
+                    preview().unwrap().confirmation_digest,
+                    digest,
+                    "{id} replaced registration"
+                );
+                assert!(execute().is_err(), "{id} old preview after replacement");
+                assert_eq!(trash.destinations().len(), count);
+                fs::write(&state, &registration).unwrap();
+                let recording = RecordingTrashRunner::default();
+                let mid_batch = test_executor(command.clone(), recording.clone()).run_plan_with_progress(
+                    &plan, request(selected.clone(), true, Some(digest.clone()), &root),
+                    |progress| {
+                        if progress.completed == 1 {
+                            write(&state, r#"{"profile":{"info_cache":{"Default":{"name":"swapped after first move"}}}}"#);
+                        }
+                    }).unwrap();
+                assert_eq!(mid_batch.succeeded, 1, "{id} first dispatch");
+                assert_eq!(recording.paths().len(), 1, "{id} second dispatch refused");
+                fs::write(&state, &registration).unwrap();
+                assert_eq!(execute().unwrap().succeeded, 2, "{id}");
+            }
+            assert!(command.requests().is_empty());
+            assert_eq!(trash.destinations().len(), 8);
+            for (_, path) in expected {
+                assert!(!path.exists());
+            }
+            assert_eq!(before, file_hashes(&kept));
+        });
+    }
+
     const FREED: &str =
         "execution::tests::windows_cache_pipeline::verified_freed_bytes_after_isolated_rename";
     const FREED_ENV: &str = "DEVSWEEP_WINDOWS_CACHE_FREED";

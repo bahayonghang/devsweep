@@ -38,7 +38,7 @@ devsweep clean scan --root C:\code\my-project --scope all
 遇到重解析点、无法检查的文件或目录，或者超过每个产物 256 个条目、5 秒的上限，整个产物仅供查看。
 同一根目录下的其他产物仍可单独审阅。预览时和每项移动前都会重新检查。Linux 和 macOS 仍支持显式选择项目产物，沿用各自原有的清理行为。
 
-Windows 全局扫描还会检查受支持默认位置中的 Chrome、Edge、Firefox、VS Code、Cursor
+Windows 全局扫描还会检查受支持默认位置中的 Chrome、Edge、Firefox、Brave、Vivaldi、Opera、Opera GX、VS Code、Cursor
 缓存，以及当前用户临时目录内符合条件的独立旧条目。新增候选项默认不勾选。应用正在
 使用缓存或无法确认归属时，会显示不可清理的原因；浏览器档案数据、编辑器状态和整个
 临时目录不属于清理目标。此范围不代表支持任意自定义应用数据目录。
