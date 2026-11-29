@@ -2,6 +2,8 @@
 
 mod containment;
 mod identity;
+mod local_path;
+pub(crate) use local_path::hold_local_path;
 pub mod occupancy;
 mod reparse;
 mod sizing;

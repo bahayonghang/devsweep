@@ -14,6 +14,9 @@ use std::{
 mod cancel;
 mod capture;
 mod executable;
+#[cfg(feature = "provider-fixtures")]
+#[doc(hidden)]
+pub mod native_owner_fixture;
 mod provider_dispatch;
 mod tree;
 mod windows_action;
@@ -21,7 +24,9 @@ mod windows_action;
 pub(crate) use windows_action::{FAULT_ENV, GATE_ENV, HelperRun, run_helper};
 
 pub(crate) use executable::resolve_executable;
-pub(crate) use provider_dispatch::{provider_file_digest, resolve_provider_dispatch};
+pub(crate) use provider_dispatch::{
+    provider_file_digest, resolve_provider_dispatch, retain_native_owner,
+};
 
 pub(crate) use cancel::NoopCancelObserver;
 pub use cancel::{CancelObserver, FlagCancelObserver};

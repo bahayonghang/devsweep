@@ -10,6 +10,7 @@ publish = false
 
 [features]
 optimize-fixtures = []
+provider-fixtures = []
 
 [dependencies]
 anyhow = "1.0.104"

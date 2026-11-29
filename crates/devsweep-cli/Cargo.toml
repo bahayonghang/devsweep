@@ -27,7 +27,7 @@ unicode-width = "0.2.2"
 tempfile = "3.27.0"
 
 [dev-dependencies]
-devsweep-core = { path = "../devsweep-core", features = ["optimize-fixtures"] }
+devsweep-core = { path = "../devsweep-core", features = ["optimize-fixtures", "provider-fixtures"] }
 sha2 = "0.11.1"
 
 [[bin]]

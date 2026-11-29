@@ -1,17 +1,14 @@
 //! Shared read-only physical-file binding for Software host commands.
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 use crate::filesystem::local_disk_root;
 use crate::{
     digest_encoding::hex_digest,
-    filesystem::{
-        PathIdentity, PathReparseProbe, PathSafety, SystemPathReparseProbe, capture_path_identity,
-        inspect_entry_no_follow,
-    },
+    filesystem::{PathIdentity, PathReparseProbe, SystemPathReparseProbe, capture_path_identity},
 };
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::{Read, Seek},
     path::{Path, PathBuf},
 };
@@ -29,64 +26,14 @@ impl BoundFile {
     }
 
     fn open_with_probe(path: &Path, probe: &dyn PathReparseProbe) -> Result<Self, ()> {
-        let (path, held) = Self::hold_local_path(path, probe)?;
+        let (path, held) = crate::filesystem::hold_local_path(path, probe)?;
         Self::fingerprint(path, held)
-    }
-
-    fn hold_local_path(
-        path: &Path,
-        probe: &dyn PathReparseProbe,
-    ) -> Result<(PathBuf, Vec<File>), ()> {
-        if !path.is_absolute() {
-            return Err(());
-        }
-        #[cfg(windows)]
-        {
-            let root = local_disk_root(path).ok_or(())?;
-            // Reject UNC, device namespaces and mapped network drives before any
-            // path/file probe. Only fixed local disks are command authority.
-            if unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) } != 3
-            {
-                return Err(());
-            }
-        }
-        let held = Vec::new();
-        #[cfg(windows)]
-        let mut held = held;
-        for ancestor in path.ancestors().filter(|path| !path.as_os_str().is_empty()) {
-            let entry = inspect_entry_no_follow(ancestor, probe).map_err(|_| ())?;
-            if entry.safety != PathSafety::Safe || (ancestor != path && !entry.is_dir) {
-                return Err(());
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::OpenOptionsExt;
-                // Retain every name: deny deletion/rename; the leaf also denies writes.
-                let file = OpenOptions::new()
-                    .read(true)
-                    .access_mode(if ancestor == path { 0x8000_0000 } else { 0 })
-                    .share_mode(1)
-                    .custom_flags(0x0020_0000 | 0x0200_0000)
-                    .open(ancestor)
-                    .map_err(|_| ())?;
-                held.push(file);
-            }
-        }
-        // Recheck after retaining every Windows name. A reparse introduced
-        // between an earlier probe and its open must not become authority.
-        for ancestor in path.ancestors().filter(|path| !path.as_os_str().is_empty()) {
-            let entry = inspect_entry_no_follow(ancestor, probe).map_err(|_| ())?;
-            if entry.safety != PathSafety::Safe || (ancestor != path && !entry.is_dir) {
-                return Err(());
-            }
-        }
-        let path = path.canonicalize().map_err(|_| ())?;
-        Ok((path, held))
     }
 
     #[cfg(windows)]
     pub(super) fn read_bounded(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
-        let (_path, held) = Self::hold_local_path(path, &SystemPathReparseProbe).ok()?;
+        let (_path, held) =
+            crate::filesystem::hold_local_path(path, &SystemPathReparseProbe).ok()?;
         let file = held.first()?;
         let metadata = file.metadata().ok()?;
         if !metadata.is_file() || metadata.len() > max_bytes {
@@ -101,7 +48,10 @@ impl BoundFile {
         #[cfg(windows)]
         let mut file = held.first().ok_or(())?.try_clone().map_err(|_| ())?;
         #[cfg(not(windows))]
-        let mut file = OpenOptions::new().read(true).open(&path).map_err(|_| ())?;
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .open(&path)
+            .map_err(|_| ())?;
         let metadata = file.metadata().map_err(|_| ())?;
         if !metadata.is_file() || metadata.len() > 512 * 1024 * 1024 {
             return Err(());

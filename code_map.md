@@ -52,6 +52,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-core/src/clean_advisories/` - pure project capacity advice, confidence-aware subtotals and the separate whole-GiB threshold store.
 - `crates/devsweep-core/src/filesystem/mod.rs` - shared filesystem safety and sizing interface.
 - `crates/devsweep-core/src/filesystem/identity.rs` - lexical normalization and live file identity.
+- `crates/devsweep-core/src/filesystem/local_path.rs` - retained physical path components for verified Software and native provider commands.
 - `crates/devsweep-core/src/filesystem/containment.rs` - containment and current-executable checks.
 - `crates/devsweep-core/src/filesystem/occupancy.rs` - bounded per-file occupancy facts.
   Windows cross-checks Restart Manager owners against the exact file handle's PID list to

@@ -429,6 +429,7 @@ fn is_shader_leaf(target: &ValidatedTarget) -> bool {
 }
 
 struct LiveBindings {
+    _native_provider_handles: Vec<std::fs::File>,
     providers: Vec<(String, provider::ProviderBinding)>,
     browser_registrations: BTreeMap<String, String>,
 }
@@ -491,15 +492,19 @@ fn live_bindings(targets: &[&ValidatedTarget], preview: bool) -> Result<LiveBind
             crate::rules::validate_generated_artifact(root, rule)?;
         }
     }
+    let mut native_provider_handles = Vec::new();
     let providers = targets
         .iter()
-        .filter_map(|target| match provider::resolve(target) {
-            Ok(Some(binding)) => Some(Ok((target.target().id.as_str().to_string(), binding))),
-            Ok(None) => None,
-            Err(error) => Some(Err(error)),
-        })
+        .filter_map(
+            |target| match provider::resolve(target, &mut native_provider_handles) {
+                Ok(Some(binding)) => Some(Ok((target.target().id.as_str().to_string(), binding))),
+                Ok(None) => None,
+                Err(error) => Some(Err(error)),
+            },
+        )
         .collect::<Result<_>>()?;
     Ok(LiveBindings {
+        _native_provider_handles: native_provider_handles,
         providers,
         browser_registrations,
     })
@@ -805,7 +810,7 @@ where
                     }
                 }
                 if let Some((_, binding)) = bindings.providers.iter().find(|(id, _)| id == target.id.as_str()) {
-                    let live = provider::resolve(validated_target)?;
+                    let live = provider::resolve(validated_target, &mut Vec::new())?;
                     if live.as_ref() != Some(binding) { bail!("provider identity changed immediately before dispatch; preview again") }
                     authorized.bind_provider_program(&binding.program, &binding.prefix_args);
                 }

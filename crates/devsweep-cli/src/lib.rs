@@ -10,5 +10,10 @@ mod tui;
 
 /// Runs the command-line application using process arguments.
 pub fn run() -> anyhow::Result<()> {
-    application::run()
+    run_with_args(std::env::args_os().collect())
+}
+
+/// Runs the same CLI dispatcher with an explicit argument vector, including argv[0].
+pub fn run_with_args(args: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
+    application::run(args)
 }

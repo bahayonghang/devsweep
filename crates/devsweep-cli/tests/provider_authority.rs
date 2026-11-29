@@ -13,6 +13,7 @@ struct Fixture {
     bin: PathBuf,
     home: PathBuf,
     environment: Vec<(String, std::ffi::OsString)>,
+    recorded_native_owner: bool,
 }
 
 #[cfg(windows)]
@@ -130,14 +131,35 @@ impl Fixture {
             bin,
             home,
             environment: vec![],
+            recorded_native_owner: false,
         }
     }
     fn run(&self, args: &[&str]) -> Output {
         self.run_with_env(args, &[])
     }
     fn run_with_env(&self, args: &[&str], environment: &[(&str, &str)]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_devsweep"))
-            .args(args)
+        let mut command = if self.recorded_native_owner {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "recorded_native_owner_cli",
+                    "--ignored",
+                    "--quiet",
+                    "--nocapture",
+                ])
+                .env(
+                    "DEVSWEEP_TEST_OWNER_ARGS",
+                    serde_json::to_string(args).unwrap(),
+                )
+                .env("DEVSWEEP_TEST_OWNER_ROOT", &self.root);
+            command
+        } else {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_devsweep"));
+            command.args(args);
+            command
+        };
+        let mut output = command
             .env("PATH", &self.bin)
             .env("USERPROFILE", &self.home)
             .env("HOME", &self.home)
@@ -167,7 +189,17 @@ impl Fixture {
             .envs(environment.iter().copied())
             .current_dir(&self.home)
             .output()
-            .expect("CLI process")
+            .expect("CLI process");
+        if self.recorded_native_owner {
+            let end = output
+                .stdout
+                .windows(CLI_START.len())
+                .position(|b| b == CLI_START)
+                .expect("fixture dispatcher started")
+                + CLI_START.len();
+            output.stdout.drain(..end);
+        }
+        output
     }
     fn json(&self, args: &[&str]) -> Value {
         let result = self.run(args);
@@ -618,3 +650,27 @@ fn all_provider_config_sources_bind_nonsecret_content_without_binding_credential
 
 #[path = "provider_authority/owner_cache.rs"]
 mod owner_cache;
+
+const CLI_START: &[u8] = b"BEGIN-DEVSWEEP-FIXTURE-STDOUT\n";
+
+/// Runs only in a separate libtest process. Cargo supplies the recorder path
+/// independently of the temporary provider installation under test.
+#[test]
+#[ignore = "subprocess entry for the recorded native provider fixture"]
+fn recorded_native_owner_cli() {
+    use std::io::Write;
+    let root = PathBuf::from(std::env::var_os("DEVSWEEP_TEST_OWNER_ROOT").expect("isolated root"));
+    assert_eq!(std::env::current_dir().unwrap(), root.join("home"));
+    devsweep_core::process::native_owner_fixture::initialize(&root).unwrap();
+    let args: Vec<String> =
+        serde_json::from_str(&std::env::var("DEVSWEEP_TEST_OWNER_ARGS").unwrap()).unwrap();
+    std::io::stdout().write_all(CLI_START).unwrap();
+    std::io::stdout().flush().unwrap();
+    devsweep::run_with_args(
+        std::iter::once("devsweep".into())
+            .chain(args.into_iter().map(Into::into))
+            .collect(),
+    )
+    .unwrap();
+    std::process::exit(0);
+}
