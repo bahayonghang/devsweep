@@ -21,7 +21,7 @@ The scanner does not follow symlinked cleanup directories. On Windows, reparse-p
 
 ## Usage
 
-Shipped roots are `clean`, `software`, `optimize`, `analyze`, `status`, and `history`. Old `tui`, `scan`, `inventory`, `protect`, and `rules` roots are unknown commands, not aliases.
+Shipped roots are `clean`, `software`, `optimize`, `analyze`, `status`, `history`, and `completion`. Old `tui`, `scan`, `inventory`, `protect`, and `rules` roots are unknown commands, not aliases.
 
 Open the TUI from an interactive stdin/stdout TTY (no `tui` subcommand):
 

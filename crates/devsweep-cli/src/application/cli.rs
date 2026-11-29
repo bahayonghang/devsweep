@@ -51,6 +51,32 @@ pub(super) enum Command {
     Status(CommandGroup<StatusCommand>),
     /// Read the fixed DevSweep audit stores.
     History(CommandGroup<HistoryCommand>),
+    /// Print a shell completion script to standard output.
+    Completion {
+        /// Shell that will load the generated script.
+        #[arg(value_enum, value_name = "SHELL")]
+        shell: CompletionShell,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(super) enum CompletionShell {
+    #[value(name = "powershell")]
+    PowerShell,
+    Bash,
+    Zsh,
+    Fish,
+}
+
+impl From<CompletionShell> for clap_complete::Shell {
+    fn from(shell: CompletionShell) -> Self {
+        match shell {
+            CompletionShell::PowerShell => Self::PowerShell,
+            CompletionShell::Bash => Self::Bash,
+            CompletionShell::Zsh => Self::Zsh,
+            CompletionShell::Fish => Self::Fish,
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -1238,7 +1264,7 @@ impl Cli {
                 AnalyzeCommand::TrashPreview(command) => validate_plan_output(command)?,
                 AnalyzeCommand::TrashExecute(command) => validate_execution_output(command)?,
             },
-            Some(Command::History(_)) | None => {}
+            Some(Command::History(_) | Command::Completion { .. }) | None => {}
         }
 
         Ok(())
@@ -1266,6 +1292,7 @@ impl Cli {
 
     pub(super) fn command_name(&self) -> Option<&'static str> {
         match self.command.as_ref()? {
+            Command::Completion { .. } => Some("completion"),
             Command::Clean(group) => Some(match &group.command {
                 CleanCommand::Scan(_) => "clean.scan",
                 CleanCommand::Plan(_) => "clean.plan",
@@ -1378,7 +1405,7 @@ impl Cli {
 
     pub(super) fn result_format(&self) -> ResultFormat {
         match self.command.as_ref() {
-            None => ResultFormat::Human,
+            None | Some(Command::Completion { .. }) => ResultFormat::Human,
             Some(Command::Clean(group)) => match &group.command {
                 CleanCommand::Scan(command) => command.output.format.into(),
                 CleanCommand::Plan(_) => ResultFormat::PlanJson,
@@ -1494,6 +1521,7 @@ impl Cli {
 
     pub(super) fn output_path(&self) -> Option<&Path> {
         match self.command.as_ref()? {
+            Command::Completion { .. } => None,
             Command::Clean(group) => match &group.command {
                 CleanCommand::Scan(command) => command.output.output.as_deref(),
                 CleanCommand::Plan(command) => Some(command.output.as_path()),
@@ -1618,6 +1646,7 @@ impl Cli {
     fn accepts_language(&self) -> bool {
         match self.command.as_ref() {
             None => true,
+            Some(Command::Completion { .. }) => false,
             Some(Command::Clean(group)) => match &group.command {
                 CleanCommand::Scan(command) => command.output.format == SnapshotFormat::Human,
                 CleanCommand::Preview(command) => command.output.format == SnapshotFormat::Human,
@@ -1898,8 +1927,12 @@ pub(super) fn chinese_help_for(args: &[std::ffi::OsString]) -> Option<String> {
     }
 
     help.push_str("\n约束：\n");
-    help.push_str("  --language 仅适用于 human；JSON/NDJSON 与计划输出不本地化。\n");
-    help.push_str("  --output 使用排他 create-new；'-' 不是文件或标准输出哨兵。\n");
+    if command.get_name() == "completion" {
+        help.push_str("  脚本只写入标准输出，生成时不接受 --language。\n");
+    } else {
+        help.push_str("  --language 仅适用于 human；JSON/NDJSON 与计划输出不本地化。\n");
+        help.push_str("  --output 使用排他 create-new；'-' 不是文件或标准输出哨兵。\n");
+    }
     for constraint in chinese_context_constraints(&path) {
         help.push_str("  ");
         help.push_str(constraint);
@@ -1936,6 +1969,7 @@ fn frozen_subcommands(command: &clap::Command) -> impl Iterator<Item = &clap::Co
 fn chinese_command_description(path: &[String]) -> &'static str {
     match path.join(" ").as_str() {
         "" => "检查、规划并仅在明确授权后执行开发环境维护。",
+        "completion" => "将指定 Shell 的补全脚本写到标准输出。",
         "clean" => "检查和规划文件系统清理。",
         "clean scan" => "扫描项目与全局清理目标。",
         "clean plan" => "根据观察文档创建保存的清理计划。",
@@ -2028,6 +2062,7 @@ fn chinese_command_description(path: &[String]) -> &'static str {
 fn chinese_argument_description(id: &str) -> &'static str {
     match id {
         "language" => "人类可读输出语言",
+        "shell" => "加载补全脚本的 Shell",
         "roots" | "root" => "输入根目录",
         "scope" => "扫描范围",
         "rescan_target" => "重新测量的稳定目标 ID",
@@ -3099,7 +3134,13 @@ mod tests {
             let mut arguments = command
                 .get_arguments()
                 .filter_map(|argument| {
-                    let long = argument.get_long()?;
+                    let spelling = if let Some(long) = argument.get_long() {
+                        format!("--{long}")
+                    } else if argument.is_positional() {
+                        format!("<{}>", argument.get_id())
+                    } else {
+                        return None;
+                    };
                     let takes_values = argument.get_action().takes_values();
                     let names = if takes_values {
                         argument
@@ -3138,7 +3179,7 @@ mod tests {
                         Vec::new()
                     };
                     Some(format!(
-                        "--{long}[action={};names={};required={};default={};values={};range={}]",
+                        "{spelling}[action={};names={};required={};default={};values={};range={}]",
                         action_tag(argument.get_action()),
                         names,
                         argument.is_required_set(),
@@ -3178,6 +3219,7 @@ mod tests {
 
         fn context_constraint_codes(path: &str) -> &'static str {
             match path.strip_prefix("devsweep ").unwrap_or("") {
+                "completion" => "script_stdout,no_language",
                 "clean scan" => "language_human,create_new,rescan_single_project_root",
                 "clean plan"
                 | "software plan"

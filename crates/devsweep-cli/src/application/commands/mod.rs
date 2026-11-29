@@ -4,7 +4,13 @@
 //! handler is wired, dispatch fails explicitly and cannot fall through to one
 //! of the removed legacy commands.
 
-use super::{cli::Cli, output::ApplicationError};
+use clap::CommandFactory;
+use clap_complete::Generator;
+
+use super::{
+    cli::{Cli, Command},
+    output::{ApplicationError, classify_write_error},
+};
 use crate::i18n::{Locale, catalogue};
 
 mod analyze;
@@ -25,6 +31,13 @@ pub(super) fn lock_process_env() -> std::sync::MutexGuard<'static, ()> {
 }
 
 pub(super) fn dispatch(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
+    if let Some(Command::Completion { shell }) = &cli.command {
+        let mut tree = Cli::command().bin_name("devsweep");
+        tree.build();
+        return clap_complete::Shell::from(*shell)
+            .try_generate(&tree, &mut std::io::stdout().lock())
+            .map_err(classify_write_error);
+    }
     let command = cli
         .command_name()
         .expect("bare invocation is routed before command dispatch");

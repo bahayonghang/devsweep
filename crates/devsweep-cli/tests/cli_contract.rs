@@ -492,6 +492,45 @@ fn software_plan_reads_incremental_evidence_without_adding_it_to_execution_autho
 }
 
 #[test]
+fn shell_completions_cover_the_commands_advertised_by_clap() {
+    let help = stdout(&devsweep(&["--help"]));
+    let commands = help
+        .split_once("Commands:\n")
+        .unwrap()
+        .1
+        .split("\n\n")
+        .next()
+        .unwrap();
+    let roots: Vec<_> = commands
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert!(roots.contains(&"clean") && roots.contains(&"history"));
+    for (shell, signature) in [
+        ("powershell", "Register-ArgumentCompleter"),
+        ("bash", "COMPREPLY"),
+        ("zsh", "#compdef devsweep"),
+        ("fish", "complete -c devsweep"),
+    ] {
+        let output = devsweep(&["completion", shell]);
+        assert!(output.status.success(), "{shell}: {}", stderr(&output));
+        let script = stdout(&output);
+        assert!(script.contains(signature), "{shell} syntax");
+        for root in &roots {
+            let completion = match shell {
+                "powershell" => format!("[CompletionResult]::new('{root}', '{root}',"),
+                "bash" => format!("devsweep,{root})"),
+                "zsh" => format!("'{root}:"),
+                "fish" => format!("__fish_devsweep_needs_command\" -f -a \"{root}\""),
+                _ => unreachable!(),
+            };
+            assert!(script.contains(&completion), "{shell} omits {root}");
+        }
+    }
+    assert_eq!(devsweep(&["completion", "elvish"]).status.code(), Some(2));
+}
+
+#[test]
 fn help_exposes_only_the_frozen_roots_in_english_and_chinese() {
     let english = devsweep(&["--help"]);
     assert_eq!(english.status.code(), Some(0));

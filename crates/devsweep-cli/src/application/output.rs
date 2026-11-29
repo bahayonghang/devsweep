@@ -338,7 +338,7 @@ pub(super) fn write_json(
     sink.write_all(&bytes).map_err(classify_write_error)
 }
 
-fn classify_write_error(error: io::Error) -> ApplicationError {
+pub(super) fn classify_write_error(error: io::Error) -> ApplicationError {
     if error.kind() == io::ErrorKind::BrokenPipe {
         ApplicationError::new(ExitClass::Success, "broken_pipe", "output pipe closed")
     } else {
