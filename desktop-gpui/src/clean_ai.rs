@@ -328,12 +328,28 @@ impl CleanAiView {
 
     /// Cycles the closed provider set. The next scan uses the new provider.
     pub fn cycle_provider(&mut self) -> AiProvider {
-        self.provider = match self.provider {
+        let provider = match self.provider {
             AiProvider::Codex => AiProvider::ClaudeCode,
             AiProvider::ClaudeCode => AiProvider::Cursor,
-            AiProvider::Cursor => AiProvider::Codex,
+            AiProvider::Cursor => AiProvider::GithubCopilotCli,
+            AiProvider::GithubCopilotCli => AiProvider::CursorAgent,
+            AiProvider::CursorAgent => AiProvider::Codex,
         };
-        self.provider
+        *self = Self {
+            open: self.open,
+            observation_epoch: self.observation_epoch,
+            provider,
+            category: if matches!(
+                provider,
+                AiProvider::GithubCopilotCli | AiProvider::CursorAgent
+            ) {
+                AiCategory::Versions
+            } else {
+                AiCategory::Cache
+            },
+            ..Self::default()
+        };
+        provider
     }
 
     /// The explicit home of the last scan, when one started.

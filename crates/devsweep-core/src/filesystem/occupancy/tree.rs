@@ -33,7 +33,10 @@ pub(crate) fn require_idle(path: &Path) -> Result<(), ProjectOccupancyRefusal> {
     inspect_tree(path, OccupancyBudget::default())
 }
 
-fn inspect_tree(path: &Path, budget: OccupancyBudget) -> Result<(), ProjectOccupancyRefusal> {
+pub(crate) fn inspect_tree(
+    path: &Path,
+    budget: OccupancyBudget,
+) -> Result<(), ProjectOccupancyRefusal> {
     let start = Instant::now();
     let unknown = |reason| ProjectOccupancyRefusal::OwnershipUnknown { reason };
     // A rule such as .next/cache has an intermediate component outside the

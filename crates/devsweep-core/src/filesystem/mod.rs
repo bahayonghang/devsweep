@@ -5,6 +5,8 @@ mod identity;
 pub mod occupancy;
 mod reparse;
 mod sizing;
+#[cfg(windows)]
+pub(crate) mod windows_version;
 
 pub(crate) use containment::path_contains_path;
 pub(crate) use identity::{PathIdentity, capture_path_identity};

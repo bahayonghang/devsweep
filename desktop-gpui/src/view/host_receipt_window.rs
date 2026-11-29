@@ -13,6 +13,7 @@ enum ReceiptSurface {
     Host,
     Optimize,
     Software,
+    Clean,
 }
 
 impl Render for HostReceipt {
@@ -27,6 +28,8 @@ impl Render for HostReceipt {
                         shell.session.apply_job(job.run());
                     }
                     shell.software_page(&self.theme, window, cx)
+                } else if self.surface == ReceiptSurface::Clean {
+                    shell.clean_page(&self.theme, window, cx)
                 } else {
                     shell.optimize_page(&self.theme, cx)
                 }
@@ -71,6 +74,10 @@ pub(crate) fn run_software_batch_receipt(session: Session) {
     run_receipt(session, ReceiptSurface::Software);
 }
 
+pub(crate) fn run_clean_receipt(session: Session) {
+    run_receipt(session, ReceiptSurface::Clean);
+}
+
 fn run_receipt(session: Session, surface: ReceiptSurface) {
     application().with_assets(PackagedAssets).run(move |cx| {
         cx.text_system()
@@ -87,12 +94,11 @@ fn run_receipt(session: Session, surface: ReceiptSurface) {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    if surface == ReceiptSurface::Software {
-                        size(px(980.), px(830.))
-                    } else if surface == ReceiptSurface::Optimize {
-                        size(px(860.), px(620.))
-                    } else {
-                        size(px(860.), px(340.))
+                    match surface {
+                        ReceiptSurface::Software => size(px(980.), px(830.)),
+                        ReceiptSurface::Clean => size(px(980.), px(800.)),
+                        ReceiptSurface::Optimize => size(px(860.), px(620.)),
+                        ReceiptSurface::Host => size(px(860.), px(340.)),
                     },
                     cx,
                 ))),

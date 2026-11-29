@@ -850,3 +850,7 @@ fn git_stdout(cwd: &Path, args: &[&str]) -> String {
     );
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
+
+#[cfg(windows)]
+#[path = "version_tests.rs"]
+mod version_tests;
