@@ -37,6 +37,7 @@ pub(super) fn evidence_summary(evidence: &Evidence) -> String {
             format!("official command {}", display_path_text(command))
         }
         Evidence::RuleMatched { rule_id } => format!("rule {rule_id}"),
+        Evidence::ProjectOccupancy { observation } => observation.code().to_string(),
         Evidence::UserConfigured => "user configured".to_string(),
     }
 }

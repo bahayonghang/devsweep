@@ -200,6 +200,19 @@ impl ProjectScanner {
                 cancel,
                 on_target,
             );
+            for target in &targets[count_before..] {
+                for evidence in &target.evidence {
+                    if let Evidence::ProjectOccupancy { observation } = evidence {
+                        incomplete_status.get_or_insert(observation.status());
+                        diagnostics.push(scan_diagnostic(
+                            ScanDiagnosticStage::Discovery,
+                            target.path.clone().expect("project artifact path"),
+                            ScanDiagnosticOutcome::Skipped,
+                            observation.code(),
+                        ));
+                    }
+                }
+            }
             let count = targets.len() - count_before;
             let status = if let Some(status) = incomplete_status {
                 status
@@ -910,6 +923,20 @@ fn push_observed_target(
     target: CleanTarget,
     on_target: TargetObserver<'_>,
 ) {
+    #[cfg(windows)]
+    let target = {
+        let mut target = target;
+        if let CleanAction::MoveToTrash { path } = &target.action
+            && let Err(observation) = crate::filesystem::occupancy::tree::require_idle(path)
+        {
+            target.action = CleanAction::NoopInspectOnly;
+            target.selected_by_default = false;
+            target
+                .evidence
+                .push(Evidence::ProjectOccupancy { observation });
+        }
+        target
+    };
     targets.push(target.clone());
     on_target(target);
 }

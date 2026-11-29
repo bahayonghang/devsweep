@@ -9,7 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileOwner {
     pub pid: u32,
     /// Windows FILETIME, in 100 ns ticks since 1601-01-01 UTC.
@@ -19,7 +20,7 @@ pub struct FileOwner {
 }
 
 /// Stable reasons why a path has no complete observation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnknownReason {
     UnsupportedPlatform,
@@ -129,3 +130,29 @@ fn query_bound_path(
 
 #[cfg(windows)]
 mod native;
+#[cfg(windows)]
+pub(crate) mod tree;
+
+/// A non-executable project observation. One verified holder proves the target busy.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProjectOccupancyRefusal {
+    Busy { owner: FileOwner },
+    OwnershipUnknown { reason: UnknownReason },
+}
+
+impl ProjectOccupancyRefusal {
+    pub fn status(&self) -> crate::model::ScanCoverageStatus {
+        match self {
+            Self::Busy { .. } => crate::model::ScanCoverageStatus::Busy,
+            Self::OwnershipUnknown { .. } => crate::model::ScanCoverageStatus::OwnershipUnknown,
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Busy { .. } => "project_artifact_busy",
+            Self::OwnershipUnknown { .. } => "project_occupancy_unknown",
+        }
+    }
+}

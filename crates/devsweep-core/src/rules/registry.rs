@@ -456,20 +456,12 @@ impl RuleRegistry {
             )?;
             return Ok(inspect_path_spec(path, &target.rule_id, &RiskLevel::Medium));
         }
-        if let Some(rule) = super::GENERATED_PROJECT_RULES
-            .iter()
-            .find(|rule| rule.id == target.rule_id)
-        {
-            let (root, path) = project_target_path(target)?;
-            require_same_path(&path, &root.join(rule.relative), "generated artifact path")?;
-            require_target_facts(
-                target,
-                &rule.ecosystem,
-                &TargetKind::BuildArtifacts,
-                &RiskLevel::Medium,
-                true,
-            )?;
-            return Ok(inspect_path_spec(path, rule.id, &RiskLevel::Medium));
+        if matches!(target.scope, Scope::Project { .. }) {
+            let spec = self.resolve_trash(target)?;
+            let CleanAction::MoveToTrash { path } = spec.action else {
+                bail!("invalid project artifact footprint")
+            };
+            return Ok(inspect_path_spec(path, &target.rule_id, &spec.risk));
         }
         require_global_scope(target)?;
         if target.rule_id == CARGO_HOME_RULE_DOC.id {

@@ -4263,13 +4263,20 @@ impl Session {
 
     /// Executes only when the stored preview still matches the selection.
     pub fn clean_confirm_execute(&mut self) -> bool {
+        self.clean_confirm_execute_with(Self::spawn_clean_execute)
+    }
+
+    fn clean_confirm_execute_with(
+        &mut self,
+        dispatch: impl FnOnce(&mut Self, CleanExecutionStart) -> bool,
+    ) -> bool {
         if self.shell.operation_id().is_some() {
             return false;
         }
         let Some(start) = self.clean.begin_execute() else {
             return false;
         };
-        self.spawn_clean_execute(start)
+        dispatch(self, start)
     }
 
     /// Retries the accepted scope. A failed global scan asks again first.
@@ -6092,6 +6099,98 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens the native Clean review on an isolated Windows desktop"]
+    fn native_project_occupancy_review() {
+        let root = PathBuf::from(
+            std::env::var_os("DEVSWEEP_OCCUPANCY_REVIEW_ROOT").expect("isolated project root"),
+        );
+        assert!(root.starts_with(std::env::temp_dir()));
+        assert!(
+            root.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("devsweep-occupancy-")
+        );
+        let scene = std::env::var("DEVSWEEP_OCCUPANCY_REVIEW").unwrap();
+        let (language, theme) = scene.split_once(':').unwrap();
+        let mut source = Session::unbacked();
+        source.set_scan_roots(vec![root.display().to_string()]);
+        assert!(source.request_project_rows());
+        drain_until_idle(&mut source);
+        let rows = source.clean.rows().to_vec();
+        assert!(
+            rows.iter()
+                .any(|r| r.rule_id == "node.node_modules" && !r.selectable())
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.rule_id == "node.next_cache" && r.selectable())
+        );
+        source.clean_begin_review();
+        source.set_locale(match language {
+            "en" => Locale::En,
+            "zh" => Locale::ZhCn,
+            _ => panic!("unknown test language"),
+        });
+        source.set_theme(match theme {
+            "light" => DesktopTheme::Light,
+            "dark" => DesktopTheme::Dark,
+            _ => panic!("unknown test theme"),
+        });
+        crate::view::run(source);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn project_occupancy_session_excludes_busy_row_and_names_holder() {
+        let root = isolated_multi_cache_project();
+        let held = fs::File::open(root.join(".venv/payload")).unwrap();
+        let mut session = Session::unbacked();
+        session.set_scan_roots(vec![root.display().to_string()]);
+        assert!(session.request_project_rows());
+        drain_until_idle(&mut session);
+        session.clean_begin_review();
+        let id = session
+            .clean
+            .rows()
+            .iter()
+            .find(|row| row.rule_id == "python.venv_dot")
+            .unwrap()
+            .id
+            .clone();
+        assert!(!session.clean_click_row(&id));
+        assert!(!session.clean_toggle_focused_row());
+        assert!(!session.clean_preview_selection());
+        let mut dispatched = Vec::new();
+        let mut record = |_: &mut Session, start: CleanExecutionStart| {
+            dispatched.extend(start.selected);
+            true
+        };
+        assert!(!session.clean_confirm_execute_with(&mut record));
+        let lines = crate::view::panel_lines(&session, None).join("\n");
+        assert!(
+            lines.contains(&format!("PID {}", std::process::id())),
+            "{lines}"
+        );
+        let sibling = session
+            .clean
+            .rows()
+            .iter()
+            .find(|row| row.rule_id == "python.pytest_cache")
+            .unwrap()
+            .id
+            .clone();
+        assert!(session.clean_click_row(&sibling));
+        assert!(session.clean_preview_selection());
+        assert!(session.clean_confirm_execute_with(record));
+        assert_eq!(dispatched.len(), 1);
+        assert_eq!(dispatched[0].as_str(), sibling);
+        drop(held);
+        cleanup(&root);
+    }
+
     #[test]
     fn clean_session_keyboard_flow_previews_and_refuses_a_stale_digest() {
         let root = isolated_multi_cache_project();
@@ -6400,6 +6499,7 @@ mod tests {
                 bytes,
                 size_complete: true,
                 inspect_only: false,
+                occupancy: None,
                 ecosystem: devsweep_core::model::Ecosystem::Python,
                 kind: devsweep_core::model::TargetKind::ToolCache,
                 recycle_eligible: true,
@@ -6468,6 +6568,7 @@ mod tests {
                 bytes: 4,
                 size_complete: true,
                 inspect_only: false,
+                occupancy: None,
                 ecosystem: devsweep_core::model::Ecosystem::Python,
                 kind: devsweep_core::model::TargetKind::ToolCache,
                 recycle_eligible: true,
@@ -6585,6 +6686,7 @@ mod tests {
                 bytes: 1,
                 size_complete: true,
                 inspect_only: false,
+                occupancy: None,
                 ecosystem: devsweep_core::model::Ecosystem::Python,
                 kind: devsweep_core::model::TargetKind::ToolCache,
                 recycle_eligible: true,

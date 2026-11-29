@@ -303,8 +303,23 @@ pub enum Evidence {
         /// Matched rule identifier.
         rule_id: String,
     },
+    /// A Windows project artifact was observed but could not be offered for cleanup.
+    ProjectOccupancy {
+        observation: crate::filesystem::occupancy::ProjectOccupancyRefusal,
+    },
     /// Explicit user configuration contributed the observation.
     UserConfigured,
+}
+
+impl Evidence {
+    pub fn project_occupancy(
+        &self,
+    ) -> Option<&crate::filesystem::occupancy::ProjectOccupancyRefusal> {
+        match self {
+            Self::ProjectOccupancy { observation } => Some(observation),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

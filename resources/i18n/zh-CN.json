@@ -133,6 +133,8 @@
     "clean.v1.coverage.output_truncated": {"forms": {"other": "探测输出被截断"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "clean.v1.coverage.budget_limited": {"forms": {"other": "已达到检查上限"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "clean.v1.coverage.protected": {"forms": {"other": "受保护"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
+    "clean.v1.project.busy": {"forms": {"other": "{name}（PID {pid}）正在占用"}, "placeholders": ["name", "pid"], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
+    "clean.v1.project.unknown": {"forms": {"other": "无法确认目录内所有文件均未被占用。"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "clean.v1.coverage.busy": {"forms": {"other": "正在使用"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "clean.v1.coverage.ownership_unknown": {"forms": {"other": "归属未确认"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "preferences.v1.title": {"forms": {"other": "设置"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
