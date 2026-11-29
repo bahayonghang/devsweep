@@ -14,14 +14,13 @@ mod commands;
 mod output;
 pub(crate) mod presentation;
 
-pub(crate) fn run() -> Result<()> {
+pub(crate) fn run(args: Vec<std::ffi::OsString>) -> Result<()> {
     init_tracing();
     if let Err(error) = validate_embedded_catalogues() {
         eprintln!("catalogue_invalid: {error}");
         std::process::exit(ExitClass::Failed.code());
     }
 
-    let args = std::env::args_os().collect::<Vec<_>>();
     if let Some(help) = chinese_help_for(&args) {
         std::io::stdout().write_all(help.as_bytes())?;
         return Ok(());

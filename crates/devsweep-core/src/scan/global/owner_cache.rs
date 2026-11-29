@@ -20,6 +20,7 @@ pub(super) fn scan(
             continue;
         };
         let proof = (|| {
+            let _held = crate::process::retain_native_owner(&entry, rule.program)?;
             let (program, prefix, _) = crate::process::resolve_provider_dispatch(&entry, id)?;
             crate::rules::owner_cache::inspect(rule, &program, &mut |args| {
                 let args = prefix

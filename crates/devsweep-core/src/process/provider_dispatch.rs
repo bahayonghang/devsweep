@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::digest_encoding::hex_digest;
 
 mod owner;
+pub(crate) use owner::retain_native_owner;
 
 pub(crate) type ProviderDispatch = (PathBuf, Vec<String>, Vec<(PathBuf, String)>);
 

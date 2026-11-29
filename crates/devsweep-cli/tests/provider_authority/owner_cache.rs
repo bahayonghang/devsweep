@@ -96,6 +96,7 @@ fn case(name: &str, escaped: bool) -> Case {
         _ => unreachable!(),
     };
     let mut cli = Fixture::new("unused", "1", None);
+    cli.recorded_native_owner = matches!(program, "deno" | "dotnet" | "mise");
     let home = cli.home.clone();
     let outside = home.join("Documents");
     fs::create_dir_all(&outside).unwrap();
@@ -598,6 +599,8 @@ fn stale_entry_interpreter_support_file_configuration_or_footprint_never_dispatc
         ("conda", "module"),
         ("poetry", "interpreter"),
         ("http", "assembly"),
+        ("http", "native_image"),
+        ("mise", "native_image"),
         ("mise", "cache_path"),
         ("corepack", "script"),
         ("corepack", "bundle"),
@@ -645,7 +648,7 @@ fn stale_entry_interpreter_support_file_configuration_or_footprint_never_dispatc
                         .cli
                         .bin
                         .join("node_modules/corepack/dist/lib/corepack.cjs"),
-                    "interpreter" => c.owner.clone(),
+                    "interpreter" | "native_image" => c.owner.clone(),
                     _ => unreachable!(),
                 };
                 fs::OpenOptions::new()
@@ -656,7 +659,12 @@ fn stale_entry_interpreter_support_file_configuration_or_footprint_never_dispatc
                     .unwrap();
             }
         }
+        let log = c.owner.parent().unwrap().join("provider-calls.jsonl");
+        let calls_before = (change == "native_image").then(|| fs::read(&log).unwrap());
         let out = c.cli.execute(&plan, &digest);
+        if let Some(calls) = calls_before {
+            assert_eq!(fs::read(log).unwrap(), calls);
+        }
         assert!(!out.status.success(), "{name} {change}");
         assert!(!c.owner.parent().unwrap().join("dispatch.json").exists());
         for keep in c.retained {
@@ -715,6 +723,37 @@ fn conda_refuses_extra_roots_and_mise_checks_each_reviewed_state_leaf() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
+}
+
+#[test]
+fn unknown_native_owners_receive_no_version_or_cache_queries() {
+    for name in ["deno", "mise", "http"] {
+        let mut c = case(name, false);
+        c.cli.recorded_native_owner = false;
+        let out = c
+            .cli
+            .run(&["clean", "scan", "--scope", "global", "--format", "json"]);
+        let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let unit = data["data"]["health"]["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|u| u["id"] == c.rule)
+            .unwrap();
+        assert!(
+            !c.owner
+                .parent()
+                .unwrap()
+                .join("provider-calls.jsonl")
+                .exists(),
+            "{name} ran before identity was established"
+        );
+        assert_eq!(unit["status"], "unsupported", "{name}");
+        assert_eq!(unit["target_count"], 0, "{name}");
+        for path in &c.retained {
+            assert_eq!(fs::read(path).unwrap(), b"keep");
+        }
+    }
 }
 
 #[test]

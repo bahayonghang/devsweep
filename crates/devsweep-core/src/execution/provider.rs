@@ -37,7 +37,10 @@ pub(super) struct ProviderBinding {
     configuration_sha256: String,
 }
 
-pub(super) fn resolve(target: &ValidatedTarget) -> Result<Option<ProviderBinding>> {
+pub(super) fn resolve(
+    target: &ValidatedTarget,
+    held: &mut Vec<std::fs::File>,
+) -> Result<Option<ProviderBinding>> {
     if !matches!(target.target().scope, Scope::Global) {
         return Ok(None);
     }
@@ -52,6 +55,10 @@ pub(super) fn resolve(target: &ValidatedTarget) -> Result<Option<ProviderBinding
             .context("owner cache requires an observed path")?;
         let resolved =
             crate::process::resolve_executable(rule.program).context("owner unavailable")?;
+        held.extend(crate::process::retain_native_owner(
+            &resolved,
+            rule.program,
+        )?);
         let (program, prefix_args, support_files) = resolve_dispatch(&resolved, rule.doc.id)?;
         let proof = crate::rules::owner_cache::inspect(rule, &program, &mut |args| {
             query(&program, &prefix_args, args)

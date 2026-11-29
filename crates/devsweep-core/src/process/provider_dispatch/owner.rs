@@ -168,6 +168,7 @@ pub(super) fn resolve(entry: &Path, name: &str) -> Result<ProviderDispatch> {
                 .is_some_and(|s| s.eq_ignore_ascii_case(name)),
         "custom provider wrapper is unsupported"
     );
+    verify_native_owner(entry, name)?;
     if name == "dotnet" {
         ensure!(
             [
@@ -184,6 +185,68 @@ pub(super) fn resolve(entry: &Path, name: &str) -> Result<ProviderDispatch> {
     Ok((entry.to_owned(), vec![], support))
 }
 
+/// Keep the verified Windows image and every parent name stable throughout
+/// discovery, and throughout the final preview-digest check and dispatch.
+pub(crate) fn retain_native_owner(entry: &Path, name: &str) -> Result<Vec<File>> {
+    #[cfg(windows)]
+    if matches!(name, "deno" | "mise" | "dotnet") {
+        return crate::filesystem::hold_local_path(
+            entry,
+            &crate::filesystem::SystemPathReparseProbe,
+        )
+        .map(|(_, held)| held)
+        .map_err(|_| anyhow::anyhow!("unverified {name} native provider path"));
+    }
+    let _ = (entry, name);
+    Ok(Vec::new())
+}
+
+fn verify_native_owner(entry: &Path, name: &str) -> Result<()> {
+    #[cfg(windows)]
+    anyhow::ensure!(
+        entry
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
+        "unverified {name} native provider identity"
+    );
+    #[cfg(feature = "provider-fixtures")]
+    if super::super::native_owner_fixture::matches(entry)? {
+        return Ok(());
+    }
+
+    #[cfg(windows)]
+    {
+        use crate::filesystem::windows_version::{signed_by, version_field};
+        use std::os::windows::ffi::OsStrExt;
+        let trusted = match name {
+            "dotnet" => {
+                let wide: Vec<_> = entry.as_os_str().encode_wide().chain([0]).collect();
+                version_field(&wide, "OriginalFilename").as_deref() == Some(".NET Host")
+                    && version_field(&wide, "ProductName").as_deref() == Some(".NET")
+                    && signed_by(&wide, "Microsoft Corporation")
+            }
+            "deno" => {
+                entry.metadata()?.len() == 98_081_568
+                    && provider_file_digest(entry)?
+                        == "924397800533d3eb0ed0c889b20ad70e18b970d93acd8135bc043f425e528266"
+            }
+            "mise" => {
+                entry.metadata()?.len() == 262_699_640
+                    && provider_file_digest(entry)?
+                        == "d190f5d00fd79d4c7bff1f3f5f4e41aa0b4a2a1a9002e6fca1977367be36413e"
+            }
+            _ => false,
+        };
+        anyhow::ensure!(trusted, "unverified {name} native provider identity");
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = entry;
+        bail!("unverified {name} native provider identity on this platform")
+    }
+}
+
 fn bind(files: &mut Vec<(PathBuf, String)>, path: &Path) -> Result<()> {
     let path = path
         .canonicalize()
@@ -191,4 +254,28 @@ fn bind(files: &mut Vec<(PathBuf, String)>, path: &Path) -> Result<()> {
     let bytes = provider_file_digest(&path)?;
     files.push((path, bytes));
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn native_provider_is_retained_against_replacement_during_queries() {
+    let temp = crate::test_support::tempdir().unwrap();
+    let dir = temp.path().join("tools");
+    std::fs::create_dir(&dir).unwrap();
+    let entry = dir.join("mise.exe");
+    std::fs::write(&entry, b"fixture").unwrap();
+    let handles = retain_native_owner(&entry, "mise").unwrap();
+    assert!(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&entry)
+            .is_err()
+    );
+    assert!(std::fs::rename(&dir, temp.path().join("replacement")).is_err());
+    drop(handles);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&entry)
+        .unwrap();
+    std::fs::rename(&dir, temp.path().join("replacement")).unwrap();
 }

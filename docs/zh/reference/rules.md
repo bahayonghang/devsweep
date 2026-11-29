@@ -117,6 +117,8 @@ Opera 官方说明可在 `opera://about` 查到各安装实例的实际路径，
 | `mise.cache.clear` · mise 2026.11.14，Windows x64 | `cache path` 和 `settings get task.cache_dir` 须指向独立缓存及其任务子目录。`~/.local/state/mise` 中已有的 `env-cache` 和 `task-artifacts` 分别写入目标证据，执行保护同时覆盖这两处。 | `mise cache clear` 保留已安装工具、历史、数据和配置。须显式设置缓存、状态、数据和配置根，已完成启动迁移，并核实任务缓存设置。查询和清理均关闭自动修剪、钩子、联网和文件配置加载。证据不足时仅记录覆盖。[mise cache clear](https://github.com/jdx/mise/blob/v2026.11.14/src/cli/cache/clear.rs) |
 | `corepack.cache.clean` · Corepack 0.36.0 | 使用 Windows 启动包装时须核实其原版内容，同时核对固定包入口、实现文件、原生 Node 和实际的 `node/corepack/v1`。已支持的布局只含单文件 Yarn 下载，其 Corepack 标记和文件 SHA-512 必须吻合。 | `corepack cache clean` 保留 `lastKnownGood.json`、配置和工具安装。遇到额外文件、未核实的下载布局或包管理器代理包装时仅记录覆盖。[Corepack cache 命令](https://github.com/nodejs/corepack/blob/v0.36.0/sources/commands/Cache.ts) |
 
+首次查询前，DevSweep 校验 Windows .NET 主机的 Microsoft Authenticode 签名，以及签名覆盖的产品名和原始文件名。Deno 和 mise 按已审阅的 Windows x64 发行文件核对可执行程序内容。未识别的 Deno、mise 构建和身份无法确认的主机只生成覆盖记录，连版本查询也不会运行。通过身份校验的 .NET 主机还须报告已审阅的 SDK 版本。这三种原生入口目前仅有 Windows 验证依据。[Deno 2.9.8 发行记录](https://github.com/denoland/deno/releases/tag/v2.9.8) · [mise 2026.11.14 发行记录](https://github.com/jdx/mise/releases/tag/v2026.11.14) · [.NET 8 发行元数据](https://builds.dotnet.microsoft.com/dotnet/release-metadata/8.0/releases.json)
+
 ### Windows 开发工具缓存
 
 全局扫描会检查下表中 `%LOCALAPPDATA%` 下的默认目录。直接子目录名称符合布局时，覆盖记录显示
