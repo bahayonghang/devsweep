@@ -200,6 +200,15 @@ pub(crate) struct WindowsCacheProfile {
 }
 
 impl WindowsCacheProfile {
+    pub(crate) fn has_registered_profile_cache(&self) -> bool {
+        matches!(
+            self.layout,
+            CacheLayout::Chromium { .. }
+                | CacheLayout::Firefox { .. }
+                | CacheLayout::Communication { .. }
+        )
+    }
+
     pub(crate) fn uses_file_occupancy(&self) -> bool {
         matches!(self.owner, OwnerProof::FileOccupancy)
     }

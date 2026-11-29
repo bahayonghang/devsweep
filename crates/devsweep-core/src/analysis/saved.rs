@@ -328,7 +328,7 @@ fn plan_saved_for(
         operation_id: next_operation_id(),
         snapshot: snapshot.clone(),
         selected_node_ids: node_ids.to_vec(),
-        refused: select(environment, snapshot, node_ids)
+        refused: select(environment, snapshot, node_ids, &[])
             .map_err(map_action)?
             .1,
         root_identity_sha256,
@@ -500,8 +500,13 @@ fn observe_plan(
             }
         }
     }
-    let (accepted, mut refused) =
-        select(environment, &plan.snapshot, &plan.selected_node_ids).map_err(map_action)?;
+    let (accepted, mut refused) = select(
+        environment,
+        &plan.snapshot,
+        &plan.selected_node_ids,
+        &plan.refused,
+    )
+    .map_err(map_action)?;
     refused.sort_by_key(|refusal| refusal.node_id);
     let accepted_ids = accepted
         .iter()

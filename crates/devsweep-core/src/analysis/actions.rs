@@ -503,15 +503,68 @@ pub(super) struct Accepted<'a> {
     pub(super) path: PathBuf,
 }
 
+fn registered_profile_rule(id: &str) -> Option<&'static str> {
+    let family = crate::rules::windows_cache_family(id)?;
+    family.has_registered_profile_cache().then_some(family.id)
+}
+
+/// Registration can disappear between observations. A recorded cache vetoes
+/// its own subtree and the enclosing selections, even when live metadata is gone.
+fn recorded_cache_vetoes(
+    index: &NodeIndex<'_>,
+    snapshot: &AnalyzeSnapshotV1,
+    previous: &[AnalyzeTrashRefusalV1],
+) -> HashMap<u32, &'static str> {
+    let mut vetoes = HashMap::new();
+    for node in &snapshot.nodes {
+        let Some(id) = node.clean_rule_id.as_deref() else {
+            continue;
+        };
+        // An inherited tag adds no new footprint. Keep one entry per cache
+        // root and ancestor rather than indexing every file inside the cache.
+        if node
+            .parent_id
+            .and_then(|parent| index.node(parent))
+            .and_then(|parent| parent.clean_rule_id.as_deref())
+            == Some(id)
+        {
+            continue;
+        }
+        let Some(rule) = registered_profile_rule(id) else {
+            continue;
+        };
+        let mut cursor = Some(node.id);
+        while let Some(id) = cursor {
+            let std::collections::hash_map::Entry::Vacant(slot) = vetoes.entry(id) else {
+                break;
+            };
+            slot.insert(rule);
+            cursor = index.node(id).and_then(|n| n.parent_id);
+        }
+    }
+    // An older or bounded snapshot may first encounter the rule at plan time.
+    // A refusal for an enclosing selection alone says nothing about its siblings.
+    for refusal in previous {
+        if refusal.reason_code == AnalyzeTrashRefusalCode::CleanManaged
+            && let Some(rule) = refusal.rule_id.as_deref().and_then(registered_profile_rule)
+        {
+            vetoes.entry(refusal.node_id).or_insert(rule);
+        }
+    }
+    vetoes
+}
+
 pub(super) fn select<'a>(
     environment: &TrashEnvironment,
     snapshot: &'a AnalyzeSnapshotV1,
     node_ids: &[u32],
+    previous: &[AnalyzeTrashRefusalV1],
 ) -> Result<(Vec<Accepted<'a>>, Vec<AnalyzeTrashRefusalV1>), AnalyzeActionError> {
     if node_ids.is_empty() {
         return Err(AnalyzeActionError::EmptySelection);
     }
     let index = NodeIndex::new(snapshot)?;
+    let cache_vetoes = recorded_cache_vetoes(&index, snapshot, previous);
     let mut seen = HashSet::new();
     let mut accepted = Vec::new();
     let mut refused = Vec::new();
@@ -536,20 +589,30 @@ pub(super) fn select<'a>(
             }
             (_, Err(error)) => return Err(error),
         };
-        match environment
+        if let Some(code) = environment
             .refusal(&path, node)
             .or_else(|| live_refusal(&path, node))
         {
-            Some(code) => refused.push(refuse(code)),
-            None => match coverage.overlapping(&path, node.kind == AnalyzeNodeKind::Directory) {
-                Ok(Some(rule)) => refused.push(AnalyzeTrashRefusalV1 {
-                    node_id,
-                    reason_code: AnalyzeTrashRefusalCode::CleanManaged,
-                    rule_id: Some(rule.into()),
-                }),
-                Ok(None) => accepted.push(Accepted { node, path }),
-                Err(()) => refused.push(refuse(AnalyzeTrashRefusalCode::CoverageUnknown)),
-            },
+            refused.push(refuse(code));
+            continue;
+        }
+        let recorded = cache_vetoes.get(&node_id).copied().or_else(|| {
+            // A bounded snapshot may have tagged the cache but not all its children.
+            std::iter::successors(Some(node), |n| n.parent_id.and_then(|id| index.node(id)))
+                .find_map(|n| n.clean_rule_id.as_deref().and_then(registered_profile_rule))
+        });
+        let owner = match recorded {
+            Some(rule) => Ok(Some(rule)),
+            None => coverage.overlapping(&path, node.kind == AnalyzeNodeKind::Directory),
+        };
+        match owner {
+            Ok(Some(rule)) => refused.push(AnalyzeTrashRefusalV1 {
+                node_id,
+                reason_code: AnalyzeTrashRefusalCode::CleanManaged,
+                rule_id: Some(rule.into()),
+            }),
+            Ok(None) => accepted.push(Accepted { node, path }),
+            Err(()) => refused.push(refuse(AnalyzeTrashRefusalCode::CoverageUnknown)),
         }
     }
     let accepted_ids = accepted
@@ -608,7 +671,7 @@ fn preview_with(
     snapshot: &AnalyzeSnapshotV1,
     node_ids: &[u32],
 ) -> Result<AnalyzeTrashPreviewV1, AnalyzeActionError> {
-    let (accepted, refused) = select(environment, snapshot, node_ids)?;
+    let (accepted, refused) = select(environment, snapshot, node_ids, &[])?;
     let (plan, selected) = build_plan(operation_id, &accepted)?;
     let digest = confirmation_digest(&plan, &selected).map_err(AnalyzeActionError::Plan)?;
     Ok(AnalyzeTrashPreviewV1 {
@@ -643,7 +706,7 @@ where
     if !request.confirmed {
         return Err(AnalyzeActionError::ConfirmationRequired);
     }
-    let (accepted, _) = select(environment, request.snapshot, request.node_ids)?;
+    let (accepted, _) = select(environment, request.snapshot, request.node_ids, &[])?;
     if accepted.is_empty() {
         return Err(AnalyzeActionError::NothingToMove);
     }
@@ -1002,7 +1065,7 @@ mod tests {
                 .all(|value| value.is_ascii_hexdigit())
         );
 
-        let (accepted, _) = select(&fixture.environment, &snapshot, &[keep]).unwrap();
+        let (accepted, _) = select(&fixture.environment, &snapshot, &[keep], &[]).unwrap();
         let (plan, selected) = build_plan("op", &accepted).unwrap();
         assert_eq!(selected, vec![target_id("op", keep)]);
         let target = plan.targets()[0].target();

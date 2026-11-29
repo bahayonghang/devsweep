@@ -867,7 +867,7 @@ mod windows_cache_pipeline {
                 child.env(key, value);
             }
         }
-        if scenario == "browser" {
+        if matches!(scenario, "browser" | "catalogue") {
             // Local and Roaming belong to this account when checking Analyze's profile guard.
             child.env("USERPROFILE", root).env("HOME", root);
         }
@@ -1792,6 +1792,156 @@ mod windows_cache_pipeline {
         ));
     }
 
+    fn fixture_node_id(snapshot: &crate::analysis::AnalyzeSnapshotV1, path: &Path) -> u32 {
+        snapshot
+            .nodes
+            .iter()
+            .find(|node| {
+                crate::analysis::analyze_node_path(snapshot, node.id)
+                    .is_ok_and(|actual| crate::filesystem::paths_equal(path, &actual))
+            })
+            .unwrap_or_else(|| panic!("missing {}", path.display()))
+            .id
+    }
+
+    #[test]
+    fn analyze_retains_registered_cache_ownership_across_activity_and_registration_changes() {
+        use crate::analysis::{
+            AnalyzeSnapshotV1, AnalyzeTrashRefusalCode, analyze_path, execute_analyze_trash_plan,
+            plan_analyze_trash, preview_analyze_trash_plan,
+        };
+        const KEY: &str = "DEVSWEEP_COMMUNICATION_PIPELINE_FIXTURE";
+        if std::env::var_os(KEY).is_none() {
+            spawn_isolated(
+                concat!(module_path!(), "::analyze_retains_registered_cache_ownership_across_activity_and_registration_changes")
+                    .trim_start_matches("devsweep_core::"),
+                KEY,
+                "catalogue",
+            );
+            return;
+        }
+        let root = PathBuf::from(std::env::var_os("DEVSWEEP_WINDOWS_CACHE_FIXTURE_ROOT").unwrap());
+        let registrations = [
+            root.join("Roaming/Opera Software/Opera Stable/Local State"),
+            root.join("Local/Google/Chrome Beta/User Data/Local State"),
+            root.join("Local/test-catalogue/Discord"),
+        ];
+        for file in &registrations[..2] {
+            write(file, r#"{"profile":{"info_cache":{"Default":{}}}}"#);
+            write(&file.parent().unwrap().join("Default/Preferences"), "{}");
+        }
+        write(&registrations[2], "registered");
+        write(&root.join("Roaming/discord/Preferences"), "{}");
+        let profiles = [
+            (
+                "windows.opera.cache",
+                "Local/Opera Software/Opera Stable/Default",
+            ),
+            (
+                "windows.chrome_beta.cache",
+                "Local/Google/Chrome Beta/User Data/Default",
+            ),
+            ("windows.discord.webcache", "Roaming/discord"),
+        ];
+        for (_, relative) in profiles {
+            let profile = root.join(relative);
+            write(&profile.join("Cache/payload"), "protected");
+            write(&profile.join("personal/Cache/payload"), "independent");
+        }
+        let unregistered = root.join("Local/Google/Chrome Beta/User Data/Profile 1");
+        write(&unregistered.join("Preferences"), "{}");
+        write(&unregistered.join("Cache/payload"), "handmade");
+        let observe = || analyze_path(&root, None, None).unwrap().snapshot().clone();
+        let check = |snapshot: &AnalyzeSnapshotV1| {
+            let mut managed = Vec::new();
+            let mut ordinary = Vec::new();
+            for (rule, relative) in profiles {
+                let id = |name: &str| fixture_node_id(snapshot, &root.join(relative).join(name));
+                for node in [id("Cache"), id("Cache/payload"), id("")] {
+                    managed.push((node, rule));
+                }
+                ordinary.push(id("personal/Cache"));
+            }
+            ordinary.push(fixture_node_id(snapshot, &unregistered.join("Cache")));
+            let mut ids: Vec<_> = managed.iter().map(|(node, _)| *node).collect();
+            let only_managed = plan_analyze_trash(snapshot, &ids).unwrap();
+            ids.extend(&ordinary);
+            let mixed = plan_analyze_trash(snapshot, &ids).unwrap();
+            let preview = preview_analyze_trash_plan(&mixed).unwrap();
+            for (node_id, rule) in &managed {
+                for refusals in [&mixed.refused, &preview.refused] {
+                    assert!(
+                        refusals.iter().any(|r| r.node_id == *node_id
+                            && r.reason_code == AnalyzeTrashRefusalCode::CleanManaged
+                            && r.rule_id.as_deref() == Some(rule)),
+                        "{rule} node {node_id}: {refusals:?}"
+                    );
+                }
+            }
+            assert_eq!(
+                preview.items.iter().map(|i| i.node_id).collect::<Vec<_>>(),
+                ordinary
+            );
+            only_managed
+        };
+        let original = with_owner_state_for_test(OwnerState::Idle, observe);
+        let reviewed = with_owner_state_for_test(OwnerState::Idle, || check(&original));
+        let mut legacy = original.clone();
+        for node in &mut legacy.nodes {
+            node.clean_rule_id = None;
+        }
+        let first_seen_at_plan = with_owner_state_for_test(OwnerState::Idle, || check(&legacy));
+        for state in [OwnerState::Busy, OwnerState::Unknown] {
+            with_owner_state_for_test(state, || {
+                let fresh = observe();
+                for (rule, relative) in profiles {
+                    let cache = root.join(relative).join("Cache");
+                    let id = fixture_node_id(&fresh, &cache);
+                    assert_eq!(
+                        fresh.nodes[id as usize].clean_rule_id.as_deref(),
+                        Some(rule)
+                    );
+                }
+                check(&original);
+                check(&fresh);
+                let scan = global_scan();
+                assert!(
+                    scan.plan
+                        .targets
+                        .iter()
+                        .all(|target| !profiles.iter().any(|(rule, _)| *rule == target.rule_id))
+                );
+            });
+        }
+        let before_drift = preview_analyze_trash_plan(&reviewed).unwrap();
+        for file in &registrations[..2] {
+            write(file, r#"{"profile":{"info_cache":{}}}"#);
+        }
+        write(&registrations[2], "removed");
+        let mut sparse = original;
+        for node in &mut sparse.nodes {
+            if node.name == "payload" {
+                node.clean_rule_id = None;
+            }
+        }
+        check(&sparse);
+        let from_plan = preview_analyze_trash_plan(&first_seen_at_plan).unwrap();
+        assert!(from_plan.items.is_empty());
+        assert_eq!(from_plan.refused.len(), profiles.len() * 3);
+        let after_drift = preview_analyze_trash_plan(&reviewed).unwrap();
+        assert!(after_drift.items.is_empty());
+        assert_eq!(after_drift.digest, before_drift.digest);
+        let report =
+            execute_analyze_trash_plan(&reviewed, &before_drift.digest, true, None).unwrap();
+        assert!(report.report.is_none() && report.moved_node_ids.is_empty());
+        for (_, relative) in profiles {
+            assert_eq!(
+                fs::read(root.join(relative).join("Cache/payload")).unwrap(),
+                b"protected"
+            );
+        }
+    }
+
     #[test]
     fn stable_browser_preview_and_dispatch_recheck_registration_and_owner() {
         const KEY: &str = "DEVSWEEP_STABLE_BROWSER_TEST";
@@ -1822,12 +1972,7 @@ mod windows_cache_pipeline {
             ] {
                 let parent = local_root.join(name);
                 let cache = parent.join("Default/Cache");
-                let id = |path: &Path| {
-                    snapshot.nodes.iter().find(|node| {
-                        crate::analysis::analyze_node_path(snapshot, node.id)
-                            .is_ok_and(|p| crate::filesystem::paths_equal(path, &p))
-                    }).unwrap().id
-                };
+                let id = |path: &Path| fixture_node_id(snapshot, path);
                 let selection = [id(&cache), id(&parent), id(&ordinary)];
                 assert_eq!(snapshot.nodes[selection[0] as usize].clean_rule_id.as_deref(), Some(rule));
                 let plan = crate::analysis::plan_analyze_trash(snapshot, &selection).unwrap();
