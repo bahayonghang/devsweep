@@ -113,7 +113,7 @@ fn analyze_overview_reports_disjoint_totals_old_downloads_and_review_destination
         .unwrap()
         .set_modified(SystemTime::now() - Duration::from_secs(91 * 86_400))
         .unwrap();
-    let run = |args: &[&str]| {
+    let run_locale = |args: &[&str], locale: &str| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_devsweep"));
         for (key, _) in std::env::vars_os() {
             if !["SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT"]
@@ -133,24 +133,19 @@ fn analyze_overview_reports_disjoint_totals_old_downloads_and_review_destination
             .env("TEMP", &temp)
             .env("TMP", &temp)
             .env("TMPDIR", &temp)
+            .env("LC_ALL", locale)
             .env("PATH", fixture.path().join("no-tools"))
             .stdin(Stdio::null())
             .output()
             .unwrap()
     };
+    let run = |args: &[&str]| run_locale(args, "en_US.UTF-8");
     let json = run(&["analyze", "overview", "--format", "json"]);
     assert!(json.status.success(), "{}", stderr(&json));
     let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(value["command"], "analyze.overview");
     let rows = value["data"]["rows"].as_array().unwrap();
-    let zh = run(&[
-        "--language",
-        "zh-CN",
-        "analyze",
-        "overview",
-        "--format",
-        "json",
-    ]);
+    let zh = run_locale(&["analyze", "overview", "--format", "json"], "zh_CN.UTF-8");
     assert!(zh.status.success(), "{}", stderr(&zh));
     let zh: serde_json::Value = serde_json::from_slice(&zh.stdout).unwrap();
     let stable = |data: &serde_json::Value| {
