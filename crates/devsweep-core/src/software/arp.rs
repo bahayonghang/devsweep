@@ -160,6 +160,50 @@ struct EnumeratedArp {
     records: Vec<ArpRecord>,
 }
 
+/// An exact, single registered installation. Callers separately validate its default
+/// location, the installed executable and the data profile before trusting a cache.
+#[cfg(windows)]
+pub(crate) fn registered_cache_install(
+    names: &[&str],
+    publishers: &[&str],
+) -> Option<(std::path::PathBuf, String)> {
+    let mut found = std::collections::BTreeSet::new();
+    for hive in [RegistryHive::CurrentUser, RegistryHive::LocalMachine] {
+        for view in [RegistryView::Registry32, RegistryView::Registry64] {
+            let source = enumerate_source(hive, view);
+            if source.state != SoftwareSourceState::Available {
+                return None;
+            }
+            for record in source.records {
+                if !record
+                    .display_name
+                    .as_deref()
+                    .is_some_and(|n| names.iter().any(|v| v.eq_ignore_ascii_case(n)))
+                    || !record
+                        .publisher
+                        .as_deref()
+                        .is_some_and(|p| publishers.iter().any(|v| v.eq_ignore_ascii_case(p)))
+                {
+                    continue;
+                }
+                let version = record.display_version?;
+                if !version.split('.').all(|v| {
+                    !v.is_empty() && v.len() <= 10 && v.bytes().all(|b| b.is_ascii_digit())
+                }) {
+                    return None;
+                }
+                let install = install_location(hive, view, &record.subkey)?;
+                found.insert((install, version));
+            }
+        }
+    }
+    if found.len() == 1 {
+        found.into_iter().next()
+    } else {
+        None
+    }
+}
+
 #[cfg(windows)]
 #[derive(Default)]
 struct ArpRecord {

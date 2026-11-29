@@ -10,6 +10,10 @@ pub(crate) enum AppData {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum CacheLayout {
+    Communication {
+        product: CommunicationProduct,
+        leaves: &'static [&'static str],
+    },
     Chromium {
         stable_product: Option<&'static str>,
         require_object: bool,
@@ -33,6 +37,27 @@ pub(crate) enum CacheLayout {
     TempEntries,
     /// Recognizable leaf names with no closed set of owning processes.
     CoverageOnly(DevelopmentLeaf),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommunicationProduct {
+    Discord,
+    Slack,
+    Teams,
+    Zoom,
+    Vesktop,
+}
+
+impl CommunicationProduct {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Discord => "Discord",
+            Self::Slack => "Slack",
+            Self::Teams => "Microsoft Teams",
+            Self::Zoom => "Zoom Workplace",
+            Self::Vesktop => "Vesktop",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -335,6 +360,56 @@ const fn development(
     }
 }
 
+const fn communication(
+    id: &'static str,
+    product: CommunicationProduct,
+    base: AppData,
+    relative: &'static str,
+    owners: &'static [&'static str],
+) -> WindowsCacheProfile {
+    WindowsCacheProfile {
+        id,
+        base,
+        relative,
+        layout: CacheLayout::Communication {
+            product,
+            leaves: &["Cache", "Code Cache", "GPUCache"],
+        },
+        owner: OwnerProof::Processes {
+            names: owners,
+            coverage_only_when_unavailable: true,
+        },
+        retained: Retention {
+            browser_data: Some(&[
+                "Chat",
+                "Settings",
+                "settings.json",
+                "state.json",
+                "Session Storage",
+                "Network",
+                "webstorage",
+                "storage",
+                "offline",
+                "Local State",
+                "Preferences",
+            ]),
+            ..retain(&[
+                "Cookies",
+                "Login Data",
+                "IndexedDB",
+                "Local Storage",
+                "Service Worker",
+            ])
+        },
+        selected_by_default: false,
+        rebuild_cost: BilingualText {
+            en: "The app downloads web resources and recompiles cached code when reopened.",
+            zh_cn: "重新打开应用后会下载网页资源并重新编译缓存代码。",
+        },
+        rule_summary: "Web caches in a registered communication app's default profile. Close the app before reviewing.",
+    }
+}
+
 const fn launcher(
     id: &'static str,
     relative: &'static str,
@@ -387,6 +462,41 @@ const fn shader(id: &'static str, relative: &'static str) -> WindowsCacheProfile
 }
 
 pub(crate) const WINDOWS_CACHE_RULES: &[WindowsCacheProfile] = &[
+    communication(
+        "windows.discord.webcache",
+        CommunicationProduct::Discord,
+        AppData::Roaming,
+        "discord",
+        &["Discord.exe"],
+    ),
+    communication(
+        "windows.slack.webcache",
+        CommunicationProduct::Slack,
+        AppData::Roaming,
+        "Slack",
+        &["slack.exe"],
+    ),
+    communication(
+        "windows.teams.webcache",
+        CommunicationProduct::Teams,
+        AppData::Local,
+        "Packages/MSTeams_8wekyb3d8bbwe/LocalCache/Microsoft/MSTeams/EBWebView/WV2Profile_tfw",
+        &["ms-teams.exe", "ms-teamsupdate.exe"],
+    ),
+    communication(
+        "windows.zoom.webcache",
+        CommunicationProduct::Zoom,
+        AppData::Roaming,
+        "Zoom/data/WebviewCacheX64/EBWebView/Default",
+        &["Zoom.exe", "CptHost.exe", "zWebview2Agent.exe"],
+    ),
+    communication(
+        "windows.vesktop.webcache",
+        CommunicationProduct::Vesktop,
+        AppData::Roaming,
+        "vesktop/sessionData",
+        &["Vesktop.exe"],
+    ),
     launcher(
         "windows.steam.webcache",
         "Steam",
@@ -635,6 +745,7 @@ mod tests {
             );
             let leaves = match profile.layout {
                 CacheLayout::Chromium { leaves, .. }
+                | CacheLayout::Communication { leaves, .. }
                 | CacheLayout::Firefox { leaves }
                 | CacheLayout::Launcher { leaves, .. } => leaves,
                 CacheLayout::ShaderLeaf => {

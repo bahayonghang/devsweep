@@ -796,6 +796,7 @@
     "rules.v1.empty": { "forms": { "other": "没有可用的内置规则。" }, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never" },
     "rules.v1.inspect_only": { "forms": { "other": "仅供检查。此处不能编辑、导入或执行规则。" }, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never" },
     "rules.v1.list.entry": { "forms": { "other": "{id} | {safety} | {risk} | {summary}" }, "placeholders": ["id", "risk", "safety", "summary"], "count": "none", "accelerator": null, "group": null, "truncation": "never" },
+    "rules.v1.communication_webcache": { "forms": { "other": "关闭 {product} 后，可审阅其默认配置中的网页、代码和图形缓存。聊天、登录状态和设置会保留。" }, "placeholders": ["product"], "count": "none", "accelerator": null, "group": null, "truncation": "never" },
     "rules.v1.chromium_channel": { "forms": { "other": "{channel} 会重建已登记配置文件的 HTTP 缓存和代码缓存。请关闭此浏览器的所有通道后重新扫描。" }, "placeholders": ["channel"], "count": "none", "accelerator": null, "group": null, "truncation": "never" },
     "rules.v1.list.summary": { "forms": { "other": "内置规则：{count}。仅供检查。" }, "placeholders": ["count"], "count": "none", "accelerator": null, "group": null, "truncation": "never" },
     "rules.v1.show.header": { "forms": { "other": "{id} | {safety} | {scope} | {platform}" }, "placeholders": ["id", "platform", "safety", "scope"], "count": "none", "accelerator": null, "group": null, "truncation": "never" },

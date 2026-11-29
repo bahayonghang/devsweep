@@ -74,6 +74,14 @@ fn rationale(locale: Locale, rule: &RuleProjectionV1) -> Result<String, Catalogu
     if let Some(note) = devsweep_core::rules::windows_game_cache_note(&rule.id, locale.into()) {
         return Ok(note);
     }
+    if let Some(product) = devsweep_core::rules::windows_communication_product(&rule.id) {
+        return render(
+            locale,
+            "rules.v1.communication_webcache",
+            &[("product", product)],
+            None,
+        );
+    }
     let channel = match rule.id.as_str() {
         "windows.chrome_beta.cache" => "Chrome Beta",
         "windows.chrome_canary.cache" => "Chrome Canary",

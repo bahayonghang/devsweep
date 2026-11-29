@@ -6533,6 +6533,92 @@ mod tests {
         crate::view::run(session);
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens the native Clean review with disposable application registrations"]
+    fn native_communication_review() {
+        mod registry {
+            include!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../crates/devsweep-core/tests/support/communication_hives.rs"
+            ));
+        }
+        registry::use_fixture_hives();
+        let mut session = Session::unbacked();
+        session.clean_choose_scope(CleanScope::Global);
+        assert!(!session.clean_start_selected_scope());
+        assert!(session.clean_confirm_global_scan());
+        drain_until_idle(&mut session);
+        session.clean_begin_review();
+        let mut desktop: Vec<_> = session
+            .clean
+            .rows()
+            .iter()
+            .filter(|r| r.rule_id.ends_with(".webcache") && r.selectable())
+            .map(|r| {
+                assert!(!r.selected_by_default);
+                (r.rule_id.clone(), PathBuf::from(r.path.as_ref().unwrap()))
+            })
+            .collect();
+        desktop.sort();
+        let input = std::fs::read(env::var_os("DEVSWEEP_COMMUNICATION_SCAN").unwrap()).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&input).unwrap();
+        let mut cli: Vec<_> = report["data"]["plan"]["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["rule_id"].as_str().unwrap().ends_with(".webcache"))
+            .map(|r| {
+                (
+                    r["rule_id"].as_str().unwrap().to_owned(),
+                    PathBuf::from(r["path"].as_str().unwrap()),
+                )
+            })
+            .collect();
+        cli.sort();
+        assert_eq!(desktop, cli);
+        assert_eq!(desktop.len(), 12);
+        for (rule, name) in [
+            ("discord", "Discord"),
+            ("slack", "Slack"),
+            ("zoom", "Zoom Workplace"),
+            ("vesktop", "Vesktop"),
+        ] {
+            let id = format!("windows.{rule}.webcache");
+            let group = session.clean.groups().iter().find(|g| g.id == id).unwrap();
+            assert_eq!(group.title(Locale::En), format!("{name} · Web cache"));
+            assert_eq!(group.title(Locale::ZhCn), format!("{name} · 网页缓存"));
+            assert_eq!(group.selectable_ids.len(), 3);
+        }
+        assert_eq!(session.clean.selected_count(), 0);
+        session.clean_toggle_group("windows.discord.webcache");
+        assert!(session.clean_preview_selection());
+        assert!(session.clean_confirm_execute_with(|_, start| {
+            assert_eq!(start.selected.len(), 3);
+            true
+        }));
+        let mut session = Session::unbacked();
+        session.clean_choose_scope(CleanScope::Global);
+        assert!(!session.clean_start_selected_scope());
+        assert!(session.clean_confirm_global_scan());
+        drain_until_idle(&mut session);
+        session.clean_begin_review();
+        registry::restore_hives();
+        let scene = env::var("DEVSWEEP_COMMUNICATION_SCENE").unwrap();
+        let (language, theme) = scene.split_once(':').unwrap();
+        session.set_locale(if language == "zh" {
+            Locale::ZhCn
+        } else {
+            Locale::En
+        });
+        session.set_theme(if theme == "dark" {
+            DesktopTheme::Dark
+        } else {
+            DesktopTheme::Light
+        });
+        crate::view::run(session);
+    }
+
     #[test]
     fn clean_session_keyboard_flow_previews_and_refuses_a_stale_digest() {
         let root = isolated_multi_cache_project();

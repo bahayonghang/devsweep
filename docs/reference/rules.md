@@ -44,6 +44,20 @@ Unless the table gives a different base, these paths are under the current user'
 
 Close the corresponding launcher and its web helper before selecting an HTTP or code cache. Its pages download content again. Each shader leaf requires a complete idle-file observation at scan, preview and immediately before moving. A deep holder marks the leaf busy. An incomplete query or exhausted budget marks the entire leaf unknown. A separate idle leaf can still be selected. Games recompile shaders on their next launch, which may take several minutes.
 
+### Windows communication app web caches
+
+Each rule starts unchecked. The scanner requires a matching installed product, an idle application, a readable default profile with valid Preferences, and a regular cache directory. Its only eligible children are `Cache`, `Code Cache` and `GPUCache`. A running owner, unknown registration or a junction prevents authorization. Preview and execution recheck the selected installation.
+
+| Rule | Default profile and owner processes |
+| --- | --- |
+| `windows.discord.webcache` | `%APPDATA%/discord`, `Discord.exe`. [Discord Windows directories](https://support.discord.com/hc/en-us/articles/115004307527--Windows-Corrupt-Installation) |
+| `windows.slack.webcache` | `%APPDATA%/Slack`, `slack.exe`. [Slack for Windows](https://slack.com/help/articles/212475728-Deploy-Slack-for-Windows) |
+| `windows.teams.webcache` | Current user's registered Microsoft Teams package `MSTeams_8wekyb3d8bbwe`, under `LocalCache/Microsoft/MSTeams/EBWebView/WV2Profile_tfw`. Owners are `ms-teams.exe` and `ms-teamsupdate.exe`. [Microsoft's Teams profile paths](https://learn.microsoft.com/en-us/microsoftteams/new-teams-vdi-requirements-deploy) |
+| `windows.zoom.webcache` | `%APPDATA%/Zoom/data/WebviewCacheX64/EBWebView/Default`. The tested 64-bit layout uses `Zoom.exe`, `CptHost.exe` and `zWebview2Agent.exe`. [Zoom client directories](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0084064) |
+| `windows.vesktop.webcache` | `%APPDATA%/vesktop/sessionData`, `Vesktop.exe`. The installed desktop layout requires its uninstaller and excludes a custom user-data directory. [Vesktop profile constants](https://github.com/Vencord/Vesktop/blob/main/src/main/constants.ts) |
+
+Chat records, credentials, cookies, settings, IndexedDB and Local Storage stay in place. Spotify's offline downloads and storage stay outside all five rules.
+
 ### Stable Windows browser caches
 
 The following rules start unchecked. DevSweep reads `Local State` at the registration root and requires an object in `profile.info_cache` and object-valued `Preferences` in the matching `Default` or numbered `Profile N` directory. Only the two named, direct children qualify. A running browser or an unknown owner produces coverage with zero targets. Preview and execution repeat the checks.

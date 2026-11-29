@@ -67,6 +67,20 @@ Maven、Ivy、NuGet、JetBrains 和 Hugging Face 缓存。基于命令的提供�
 
 关闭对应启动器及其网页辅助进程后，才可以选择 HTTP 和代码缓存。下次打开页面时会重新下载内容。扫描、预览和移动着色器缓存前均检查整个缓存叶。一处深层文件被占用就跳过整叶。查询不完整或超出预算时，整叶标为占用未知。其他独立空闲叶仍可单独选择。游戏下次启动时需要重新编译着色器，可能要几分钟。
 
+### Windows 通讯应用网页缓存
+
+五项规则默认均不勾选。扫描器核对已安装产品的登记、应用空闲状态、默认配置目录中的 Preferences 及缓存叶。候选仅限 `Cache`、`Code Cache` 和 `GPUCache`。进程运行、登记未知或目录为联接点时均禁止移动。预览和执行会重新验证选中产品的登记。
+
+| 规则 | 默认配置目录与进程 |
+| --- | --- |
+| `windows.discord.webcache` | `%APPDATA%/discord`，`Discord.exe`。[Discord 的 Windows 目录](https://support.discord.com/hc/en-us/articles/115004307527--Windows-Corrupt-Installation) |
+| `windows.slack.webcache` | `%APPDATA%/Slack`，`slack.exe`。[Slack Windows 部署](https://slack.com/help/articles/212475728-Deploy-Slack-for-Windows) |
+| `windows.teams.webcache` | 当前用户已登记的 `MSTeams_8wekyb3d8bbwe` 包，配置在 `LocalCache/Microsoft/MSTeams/EBWebView/WV2Profile_tfw`。检查 `ms-teams.exe` 及 `ms-teamsupdate.exe`。[微软 Teams 配置目录](https://learn.microsoft.com/en-us/microsoftteams/new-teams-vdi-requirements-deploy) |
+| `windows.zoom.webcache` | `%APPDATA%/Zoom/data/WebviewCacheX64/EBWebView/Default`。受测的 64 位布局检查 `Zoom.exe`、`CptHost.exe` 和 `zWebview2Agent.exe`。[Zoom 客户端目录](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0084064) |
+| `windows.vesktop.webcache` | `%APPDATA%/vesktop/sessionData`，`Vesktop.exe`。要求安装版布局及卸载程序，自定义用户数据目录只记录覆盖。[Vesktop 配置路径](https://github.com/Vencord/Vesktop/blob/main/src/main/constants.ts) |
+
+聊天记录、凭据、Cookie、设置、IndexedDB 和 Local Storage 均保留。Spotify 的离线下载和存储也保留。
+
 ### Windows 稳定版浏览器缓存
 
 以下规则默认不勾选。DevSweep 从登记根目录读取 `Local State`，要求 `profile.info_cache` 中有对应的对象条目，且 `Default` 或编号的 `Profile N` 目录中的 `Preferences` 为 JSON 对象。每个配置文件仅检查下表列出的两个直接子目录。浏览器正在运行或无法确认所有者状态时，只记录覆盖，候选数为零。预览和执行都会重新核验。
