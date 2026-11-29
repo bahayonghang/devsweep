@@ -15,7 +15,7 @@ impl App {
                 self.transition_job(job_id, status, "Review completed");
                 self.review.output = output.unwrap_or_else(|message| review::ReviewOutput {
                     lines: vec![message],
-                    digest: None,
+                    ..Default::default()
                 });
                 self.review.preview_id = self.review.output.digest.as_ref().map(|_| job_id);
             }

@@ -193,3 +193,70 @@ fn bilingual_test_backend_keeps_manual_unknown_and_irreversible_copy_visible() {
         assert!(rendered.contains("MSI:Machine"), "{rendered}");
     }
 }
+
+#[test]
+fn leftovers_keyboard_requires_the_exact_focused_removed_and_absent_receipt() {
+    use crate::tui::{
+        app::{
+            Effect,
+            review::{ReviewRequest, domains::DomainRequest},
+        },
+        shell::ModeId,
+        test_support::key,
+    };
+    use crossterm::event::KeyCode;
+    let mut app = App::with_shell(ShellComposition::for_locale(Locale::En).unwrap());
+    app.shell.activate(ModeId::Software);
+    app.software.inventory = Some(inventory());
+    app.update(key(KeyCode::F(2)));
+    assert!(app.update(key(KeyCode::Char('l'))).is_empty());
+    for (software_id, outcome, state) in [
+        (
+            "manual",
+            SoftwareExecutionOutcome::Removed,
+            SoftwareInstalledState::Absent,
+        ),
+        (
+            "eligible",
+            SoftwareExecutionOutcome::RebootRequired,
+            SoftwareInstalledState::Absent,
+        ),
+        (
+            "eligible",
+            SoftwareExecutionOutcome::Removed,
+            SoftwareInstalledState::Present,
+        ),
+        (
+            "eligible",
+            SoftwareExecutionOutcome::Removed,
+            SoftwareInstalledState::Absent,
+        ),
+    ] {
+        let row = SoftwareActionOutcomeV1 {
+            msi: None,
+            operation_id: "specific-receipt".into(),
+            software_id: software_id.into(),
+            outcome,
+            installed_state: Some(state),
+            reboot_evidence: SoftwareRebootEvidence::None,
+            error_code: None,
+            irreversible: true,
+        };
+        app.software.report = Some(SoftwareExecutionReportV1 {
+            version: 1,
+            irreversible: true,
+            outcomes: vec![row],
+        });
+        let effects = app.update(key(KeyCode::Char('l')));
+        if software_id == "eligible"
+            && outcome == SoftwareExecutionOutcome::Removed
+            && state == SoftwareInstalledState::Absent
+        {
+            assert!(
+                matches!(effects.as_slice(),[Effect::Review{request:ReviewRequest::Domain(DomainRequest::Leftovers{software_id,operation,..}),..}] if software_id=="eligible" && operation=="specific-receipt")
+            );
+        } else {
+            assert!(effects.is_empty());
+        }
+    }
+}

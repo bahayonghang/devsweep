@@ -38,6 +38,10 @@ pub(super) fn render_overlay(frame: &mut Frame<'_>, app: &App) {
             "Keyboard help",
             vec![
                 Line::from("s scan current directory and global providers"),
+                Line::from(app.review_text(
+                    "F2 opens actions for the current page",
+                    "F2 打开当前页面的审阅操作",
+                )),
                 Line::from("i refreshes the read-only capacity inventory"),
                 Line::from("Space toggles the selected target"),
                 Line::from("a toggles all visible targets"),
