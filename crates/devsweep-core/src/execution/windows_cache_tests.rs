@@ -867,6 +867,10 @@ mod windows_cache_pipeline {
                 child.env(key, value);
             }
         }
+        if scenario == "browser" {
+            // Local and Roaming belong to this account when checking Analyze's profile guard.
+            child.env("USERPROFILE", root).env("HOME", root);
+        }
         let output = child.output().expect("isolated native test child");
         assert!(
             output.status.success(),
@@ -1807,6 +1811,35 @@ mod windows_cache_pipeline {
         let (expected, kept) = stable_browsers::plant(&root);
         let before = file_hashes(&kept);
         with_owner_state_for_test(OwnerState::Idle, || {
+            let local_root = root.join("Local/Opera Software");
+            let ordinary = local_root.join("ordinary.txt");
+            fs::write(&ordinary, b"independent").unwrap();
+            let outcome = crate::analysis::analyze_path(&local_root, None, None).unwrap();
+            let snapshot = outcome.snapshot();
+            for (rule, name) in [
+                ("windows.opera.cache", "Opera Stable"),
+                ("windows.opera_gx.cache", "Opera GX Stable"),
+            ] {
+                let parent = local_root.join(name);
+                let cache = parent.join("Default/Cache");
+                let id = |path: &Path| {
+                    snapshot.nodes.iter().find(|node| {
+                        crate::analysis::analyze_node_path(snapshot, node.id)
+                            .is_ok_and(|p| crate::filesystem::paths_equal(path, &p))
+                    }).unwrap().id
+                };
+                let selection = [id(&cache), id(&parent), id(&ordinary)];
+                assert_eq!(snapshot.nodes[selection[0] as usize].clean_rule_id.as_deref(), Some(rule));
+                let plan = crate::analysis::plan_analyze_trash(snapshot, &selection).unwrap();
+                let preview = crate::analysis::preview_analyze_trash_plan(&plan).unwrap();
+                assert_eq!(preview.items.len(), 1);
+                assert_eq!(preview.items[0].node_id, selection[2]);
+                for &node_id in &selection[..2] {
+                    assert!(preview.refused.iter().any(|r| {
+                        r.node_id == node_id && r.rule_id.as_deref() == Some(rule)
+                    }), "{rule}: {:?}", preview.refused);
+                }
+            }
             let report = global_scan();
             let mut paths: Vec<_> = report
                 .plan

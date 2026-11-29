@@ -114,6 +114,15 @@ impl Roots {
                 "current-user application-data root unavailable",
             ))
     }
+    fn local_chromium_root(&self, family: &WindowsCacheProfile) -> Check<Option<PathBuf>> {
+        if matches!(
+            (family.base, family.layout),
+            (AppData::Roaming, CacheLayout::Chromium { .. })
+        ) {
+            return Ok(Some(self.app_data(AppData::Local)?.join(family.relative)));
+        }
+        Ok(None)
+    }
     fn root(&self, family: &WindowsCacheProfile) -> Check<PathBuf> {
         let path = self.app_data(family.base)?.join(family.relative);
         if matches!(
@@ -165,7 +174,15 @@ pub(crate) fn analyze_cache_footprints(scope: &Path) -> Vec<(PathBuf, &'static s
         let Ok(root) = roots.root(profile) else {
             continue;
         };
-        if !(path_is_within(&root, scope) || path_is_within(scope, &root)) {
+        let intersects = |path: &Path| path_is_within(path, scope) || path_is_within(scope, path);
+        if !intersects(&root)
+            && !roots
+                .local_chromium_root(profile)
+                .ok()
+                .flatten()
+                .as_deref()
+                .is_some_and(intersects)
+        {
             continue;
         }
         let only =
@@ -902,11 +919,8 @@ fn resolve(
                         ));
                     }
                     cache_children(&profile, leaves, &family.retained, &mut paths)?;
-                    if matches!(family.base, AppData::Roaming) {
-                        let local_profile = roots
-                            .app_data(AppData::Local)?
-                            .join(family.relative)
-                            .join(name);
+                    if let Some(local_root) = roots.local_chromium_root(family)? {
+                        let local_profile = local_root.join(name);
                         match directory(&local_profile) {
                             Ok(()) => cache_children(
                                 &local_profile,
