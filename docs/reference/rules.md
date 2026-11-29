@@ -28,6 +28,22 @@ providers include npm, pip, pnpm, Yarn, Go, Gradle, Maven, Ivy, NuGet,
 JetBrains, and Hugging Face. Cargo home and several caches stay inspect-only.
 Docker remains deferred.
 
+### Windows launcher and shader caches
+
+Unless the table gives a different base, these paths are under the current user's `%LOCALAPPDATA%`. The CLI and desktop start with every row unchecked.
+
+| Rule | Reviewed path | What stays |
+| --- | --- | --- |
+| `windows.steam.webcache` | `Steam/htmlcache` | Only the direct `Cache` and `Code Cache` folders there or under `Default` qualify. The installation, libraries, logins and browser GPU caches stay in place. |
+| `windows.epic.webcache` | `EpicGamesLauncher/Saved/webcache`, `webcache_4147` and `webcache_4430` | The same two cache folders qualify. Other generations, settings, cookies and offline site storage stay in place. [Epic launcher support](https://www.epicgames.com/help/c-32735058/a20673770?lang=en-US) |
+| `windows.nvidia.dxcache`, `windows.nvidia.glcache` | `NVIDIA/DXCache`, `NVIDIA/GLCache` | Each directory is reviewed separately. Driver installers and other locations stay in place. [NVIDIA Support](https://nvidia.custhelp.com/app/answers/detail/a_id/5735) |
+| `windows.amd.dxcache` | `AMD/DxCache` | Other AMD data stays in place. [AMD cold shader cache test, slide 31](https://gpuopen.com/gdc-presentations/2022/GDC_AMD_Ryzen_Processor_Software_Optimization.pdf) |
+| `windows.intel.shadercache` | `Intel/ShaderCache` | This rule covers the Local AppData layout listed for Windows players. [Unity Windows player documentation](https://docs.unity.com/en-us/engine/6000.0/manual/platform-specific/windows/develop/troubleshoot-gpu-crash) |
+| `windows.intel.low_shadercache` | `%USERPROFILE%/AppData/LocalLow/Intel/ShaderCache` | Intel reproduced the LocalLow layout on an Arc A750. Loose files outside the named directory stay in place. [Intel game developer support, driver 5382](https://community.intel.com/t/shadercache-shadercachefilebackedemptycachefileexception-after-driver-update/122613) |
+| `windows.d3d.shadercache` | `D3DSCache` | Only the current-user Direct3D cache qualifies. [Microsoft Direct3D specification](https://microsoft.github.io/DirectX-Specs/d3d/ShaderCache.html) · [AMD path confirmation, slide 31](https://gpuopen.com/gdc-presentations/2022/GDC_AMD_Ryzen_Processor_Software_Optimization.pdf) |
+
+Close the corresponding launcher and its web helper before selecting an HTTP or code cache. Its pages download content again. Each shader leaf requires a complete idle-file observation at scan, preview and immediately before moving. A deep holder marks the leaf busy. An incomplete query or exhausted budget marks the entire leaf unknown. A separate idle leaf can still be selected. Games recompile shaders on their next launch, which may take several minutes.
+
 ### Windows developer caches
 
 Global scans check the following default directories under `%LOCALAPPDATA%`.

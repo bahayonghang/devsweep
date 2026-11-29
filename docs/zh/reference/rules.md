@@ -36,6 +36,22 @@ Maven、Ivy、NuGet、JetBrains 和 Hugging Face 缓存。基于命令的提供�
 的条目、JetBrains 缓存根和 Hugging Face hub 模型。单独的 `go.mod_cache.clean` 提供方
 规则会使用 `go clean -modcache`。Docker 列为延后处理，而不是当前清理目标。
 
+### Windows 游戏启动器和着色器缓存
+
+除单独标明的 LocalLow 路径外，以下目录位于当前用户的 `%LOCALAPPDATA%`。CLI 与桌面首次审阅时均不勾选这些目录。
+
+| 规则 | 审阅目录 | 保留范围 |
+| --- | --- | --- |
+| `windows.steam.webcache` | `Steam/htmlcache` | 仅识别该目录及其 `Default` 下的 `Cache` 和 `Code Cache`。保留 Steam 安装目录、游戏库、登录状态和浏览器着色器缓存。 |
+| `windows.epic.webcache` | `EpicGamesLauncher/Saved` 下的 `webcache`、`webcache_4147`、`webcache_4430` | 同样仅识别上述两个缓存叶。保留其他版本目录、设置、Cookie 和离线站点数据。[Epic 启动器支持](https://www.epicgames.com/help/c-32735058/a20673770?lang=zh-CN) |
+| `windows.nvidia.dxcache`、`windows.nvidia.glcache` | `NVIDIA/DXCache`、`NVIDIA/GLCache` | 两处分别审阅，保留驱动安装包和其他目录。[NVIDIA 支持](https://nvidia.custhelp.com/app/answers/detail/a_id/5735) |
+| `windows.amd.dxcache` | `AMD/DxCache` | 保留其他 AMD 数据。[AMD 冷缓存测试，第 31 页](https://gpuopen.com/gdc-presentations/2022/GDC_AMD_Ryzen_Processor_Software_Optimization.pdf) |
+| `windows.intel.shadercache` | `Intel/ShaderCache` | 仅识别 Windows 游戏文档确认的 Local AppData 布局。[Unity Windows 文档](https://docs.unity.com/en-us/engine/6000.0/manual/platform-specific/windows/develop/troubleshoot-gpu-crash) |
+| `windows.intel.low_shadercache` | `%USERPROFILE%/AppData/LocalLow/Intel/ShaderCache` | Intel 在 Arc A750 上复现了此布局。保留目录以外的散落文件。[Intel 游戏开发者支持，驱动 5382](https://community.intel.com/t/shadercache-shadercachefilebackedemptycachefileexception-after-driver-update/122613) |
+| `windows.d3d.shadercache` | `D3DSCache` | 仅识别当前用户的 Direct3D 缓存。[Microsoft Direct3D 规格](https://microsoft.github.io/DirectX-Specs/d3d/ShaderCache.html) · [AMD 路径验证，第 31 页](https://gpuopen.com/gdc-presentations/2022/GDC_AMD_Ryzen_Processor_Software_Optimization.pdf) |
+
+关闭对应启动器及其网页辅助进程后，才可以选择 HTTP 和代码缓存。下次打开页面时会重新下载内容。扫描、预览和移动着色器缓存前均检查整个缓存叶。一处深层文件被占用就跳过整叶。查询不完整或超出预算时，整叶标为占用未知。其他独立空闲叶仍可单独选择。游戏下次启动时需要重新编译着色器，可能要几分钟。
+
 ### Windows 开发工具缓存
 
 全局扫描会检查下表中 `%LOCALAPPDATA%` 下的默认目录。直接子目录名称符合布局时，覆盖记录显示

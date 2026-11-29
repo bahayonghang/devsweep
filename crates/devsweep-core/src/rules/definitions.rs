@@ -7,10 +7,6 @@ pub(crate) use cache_profiles::WINDOWS_CACHE_RULES;
 /// Global-scan coverage only. These ids are not rules and never become targets.
 pub(crate) const WINDOWS_CACHE_COVERAGE_OMISSIONS: &[(&str, &str)] = &[
     (
-        "windows.shader.cache",
-        "Shader cache has no closed directory in the reviewed catalogue.",
-    ),
-    (
         "windows.wer.reports",
         "Windows error reports can contain crash memory and are not a cache target.",
     ),

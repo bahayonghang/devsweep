@@ -4,6 +4,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum AppData {
     Local,
+    LocalLow,
     Roaming,
 }
 
@@ -22,6 +23,12 @@ pub(crate) enum CacheLayout {
         product: &'static str,
         leaves: &'static [&'static str],
     },
+    Launcher {
+        profiles: &'static [&'static str],
+        leaves: &'static [&'static str],
+    },
+    /// The fixed current-user driver or Direct3D directory is itself the reviewed leaf.
+    ShaderLeaf,
     TempEntries,
     /// Recognizable leaf names with no closed set of owning processes.
     CoverageOnly(DevelopmentLeaf),
@@ -81,8 +88,7 @@ pub(crate) enum OwnerProof {
     TempEntry { minimum_age: Duration },
     /// The tool can be invoked by other runtimes. A process-name snapshot cannot prove idle.
     Unattributed { reason: BilingualText },
-    /// The occupancy verifier is introduced with shader profiles. Until then this refuses.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// A complete, bounded observation of every file in the leaf.
     FileOccupancy,
 }
 
@@ -158,6 +164,12 @@ pub(crate) struct WindowsCacheProfile {
     pub selected_by_default: bool,
     pub rebuild_cost: BilingualText,
     pub rule_summary: &'static str,
+}
+
+impl WindowsCacheProfile {
+    pub(crate) fn uses_file_occupancy(&self) -> bool {
+        matches!(self.owner, OwnerProof::FileOccupancy)
+    }
 }
 
 const SUMMARY: &str = "Exact Windows current-user cache child; owner must be idle and contents verified; stale Temp requires seven-day age and exclusive access";
@@ -270,7 +282,79 @@ const fn development(
     }
 }
 
+const fn launcher(
+    id: &'static str,
+    relative: &'static str,
+    profiles: &'static [&'static str],
+    names: &'static [&'static str],
+) -> WindowsCacheProfile {
+    WindowsCacheProfile {
+        id,
+        base: AppData::Local,
+        relative,
+        layout: CacheLayout::Launcher {
+            profiles,
+            leaves: &["Cache", "Code Cache"],
+        },
+        owner: OwnerProof::Processes {
+            names,
+            coverage_only_when_unavailable: false,
+        },
+        retained: retain(&[
+            "Cookies",
+            "Local Storage",
+            "Preferences",
+            "GPUCache",
+            "ShaderCache",
+        ]),
+        selected_by_default: false,
+        rebuild_cost: BilingualText {
+            en: "The launcher downloads web content again when you open its pages.",
+            zh_cn: "下次打开启动器页面时，需要重新下载网页内容。",
+        },
+        rule_summary: "HTTP and code cache in a current-user launcher web profile. Close the launcher to review its cache.",
+    }
+}
+
+const fn shader(id: &'static str, relative: &'static str) -> WindowsCacheProfile {
+    WindowsCacheProfile {
+        id,
+        base: AppData::Local,
+        relative,
+        layout: CacheLayout::ShaderLeaf,
+        owner: OwnerProof::FileOccupancy,
+        retained: retain(&[]),
+        selected_by_default: false,
+        rebuild_cost: BilingualText {
+            en: "Games recompile shaders on their next launch. This may take several minutes.",
+            zh_cn: "游戏下次启动时需要重新编译着色器，可能要几分钟。",
+        },
+        rule_summary: "Current-user shader cache. All files in this leaf must be idle before it can be moved.",
+    }
+}
+
 pub(crate) const WINDOWS_CACHE_RULES: &[WindowsCacheProfile] = &[
+    launcher(
+        "windows.steam.webcache",
+        "Steam",
+        &["htmlcache"],
+        &["steam.exe", "steamwebhelper.exe"],
+    ),
+    launcher(
+        "windows.epic.webcache",
+        "EpicGamesLauncher/Saved",
+        &["webcache", "webcache_4147", "webcache_4430"],
+        &["EpicGamesLauncher.exe", "EpicWebHelper.exe"],
+    ),
+    shader("windows.nvidia.dxcache", "NVIDIA/DXCache"),
+    shader("windows.nvidia.glcache", "NVIDIA/GLCache"),
+    shader("windows.amd.dxcache", "AMD/DxCache"),
+    shader("windows.intel.shadercache", "Intel/ShaderCache"),
+    WindowsCacheProfile {
+        base: AppData::LocalLow,
+        ..shader("windows.intel.low_shadercache", "Intel/ShaderCache")
+    },
+    shader("windows.d3d.shadercache", "D3DSCache"),
     chromium(
         "windows.chrome.cache",
         "Google/Chrome/User Data",
@@ -451,7 +535,14 @@ mod tests {
                         .all(|component| matches!(component, std::path::Component::Normal(_)))
             );
             let leaves = match profile.layout {
-                CacheLayout::Chromium { leaves, .. } | CacheLayout::Firefox { leaves } => leaves,
+                CacheLayout::Chromium { leaves, .. }
+                | CacheLayout::Firefox { leaves }
+                | CacheLayout::Launcher { leaves, .. } => leaves,
+                CacheLayout::ShaderLeaf => {
+                    assert!(matches!(profile.owner, OwnerProof::FileOccupancy));
+                    assert!(!profile.selected_by_default);
+                    &[][..]
+                }
                 CacheLayout::Editor {
                     installation,
                     executable,
@@ -487,7 +578,7 @@ mod tests {
             };
             if !matches!(
                 profile.layout,
-                CacheLayout::TempEntries | CacheLayout::CoverageOnly(_)
+                CacheLayout::ShaderLeaf | CacheLayout::TempEntries | CacheLayout::CoverageOnly(_)
             ) {
                 assert!(!leaves.is_empty());
                 assert!(!profile.retained.siblings.is_empty());

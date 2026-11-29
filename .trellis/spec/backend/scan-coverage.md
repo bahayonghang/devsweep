@@ -70,8 +70,14 @@ embedded untrusted cleanup plan remains version 2.
   Each profile declares its application-data root, registration and leaf/entry
   scope, owner proof, retained data, default selection and bilingual rebuild cost.
   User Temp proves the current token's SID, seven-day age and exclusive access
-  per entry. The reserved file-occupancy policy yields unsupported coverage
-  until a live verifier is connected.
+  per entry. Reviewed shader leaves use bounded whole-tree file occupancy at
+  scan, preview and dispatch. A deep holder makes the leaf busy and incomplete
+  observation makes it unknown. Each leaf is independent.
+- Steam and Epic's fixed current-user web profiles expose only direct HTTP and
+  code cache folders at the profile root or under Default. Their own launcher
+  and web helper must be idle. Shader and launcher targets are opt-in. See the
+  [rules reference](../../../docs/reference/rules.md#windows-launcher-and-shader-caches)
+  for the supported layouts and rebuild costs.
 - The Windows cache catalogue covers Chrome and Edge stable, Firefox, VS Code,
   Cursor, stale user Temp and four Chromium preview channels. Chrome Beta,
   Chrome Canary (Chrome SxS), Edge Beta and Edge Dev cover only the direct

@@ -47,6 +47,31 @@ pub fn windows_cache_rebuild_cost(
     Some(windows_cache_family(id)?.rebuild_cost.get(language))
 }
 
+/// Localized owner requirements and rebuild cost for Windows game cache review.
+pub fn windows_game_cache_note(
+    id: &str,
+    language: crate::presentation_settings::PresentationLanguageTag,
+) -> Option<String> {
+    use definitions::cache_profiles::{BilingualText, CacheLayout};
+    let profile = windows_cache_family(id)?;
+    let requirement = match profile.layout {
+        CacheLayout::Launcher { .. } => BilingualText {
+            en: "Close the launcher and its web helper before selecting a web cache.",
+            zh_cn: "先关闭启动器和网页辅助进程，再选择网页缓存。",
+        },
+        CacheLayout::ShaderLeaf => BilingualText {
+            en: "Every file in the cache directory must be idle.",
+            zh_cn: "缓存目录中的所有文件均须空闲。",
+        },
+        _ => return None,
+    };
+    Some(format!(
+        "{} {}",
+        requirement.get(language),
+        profile.rebuild_cost.get(language)
+    ))
+}
+
 /// Localized owner limitation and rebuild cost for Windows coverage-only rules.
 pub fn windows_cache_coverage_note(
     id: &str,

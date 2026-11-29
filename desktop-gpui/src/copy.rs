@@ -853,6 +853,16 @@ pub fn clean_protection_session_only(locale: Locale) -> &'static str {
 /// rule; unknown rule ids get an honest generic sentence, never a claim about
 /// work the tool did not observe.
 pub fn clean_row_rebuild_cost(locale: Locale, rule_id: &str) -> String {
+    let language = match locale {
+        Locale::En => devsweep_core::presentation_settings::PresentationLanguageTag::En,
+        Locale::ZhCn => devsweep_core::presentation_settings::PresentationLanguageTag::ZhCn,
+    };
+    if let Some(cost) = devsweep_core::rules::windows_cache_rebuild_cost(rule_id, language) {
+        return match locale {
+            Locale::En => format!("rebuild: {cost}"),
+            Locale::ZhCn => format!("重建：{cost}"),
+        };
+    }
     let text = match locale {
         Locale::En => match rule_id {
             "python.pytest_cache" => "pytest recreates it on the next test run.",
@@ -897,16 +907,7 @@ pub fn clean_row_rebuild_cost(locale: Locale, rule_id: &str) -> String {
             }
             "uv.cache.clean" => "uv re-downloads packages on the next sync.",
             "bun.cache.clean" => "Bun repopulates its cache on the next install.",
-            "windows.chrome.cache" => "Chrome rebuilds this cache while you browse.",
-            "windows.edge.cache" => "Edge rebuilds this cache while you browse.",
-            "windows.firefox.cache" => "Firefox rebuilds this cache while you browse.",
-            "windows.cursor.cache" => "Cursor rebuilds this cache as you edit.",
-            "windows.vscode.cache" => "VS Code rebuilds this cache as you edit.",
-            "windows.shader.cache" => {
-                "the GPU driver rebuilds the shader cache during play or render."
-            }
             "windows.update.download" => "Windows Update re-downloads pending updates.",
-            "windows.user_temp.stale" => "applications recreate temp files as they run.",
             "windows.wer.reports" => {
                 "Windows Error Reporting writes new reports on the next crash."
             }
@@ -956,14 +957,7 @@ pub fn clean_row_rebuild_cost(locale: Locale, rule_id: &str) -> String {
             }
             "uv.cache.clean" => "uv 会在下次同步时重新下载包。",
             "bun.cache.clean" => "Bun 会在下次安装时重新填充缓存。",
-            "windows.chrome.cache" => "Chrome 会在浏览过程中重建该缓存。",
-            "windows.edge.cache" => "Edge 会在浏览过程中重建该缓存。",
-            "windows.firefox.cache" => "Firefox 会在浏览过程中重建该缓存。",
-            "windows.cursor.cache" => "Cursor 会在编辑过程中重建该缓存。",
-            "windows.vscode.cache" => "VS Code 会在编辑过程中重建该缓存。",
-            "windows.shader.cache" => "GPU 驱动会在游戏或渲染时重建着色器缓存。",
             "windows.update.download" => "Windows 更新会在下次更新时重新下载。",
-            "windows.user_temp.stale" => "应用程序会在运行时重新创建临时文件。",
             "windows.wer.reports" => "Windows 错误报告会在下次崩溃时写入新报告。",
             "windows.delivery_optimization" => "更新运行时会重新获取下载内容。",
             "huggingface.hub" => "模型会在下次使用时从 Hub 重新下载。",

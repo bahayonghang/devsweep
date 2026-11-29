@@ -6110,6 +6110,129 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn game_caches_require_explicit_desktop_selection() {
+        const LEAVES: &[(&str, &str)] = &[
+            ("windows.steam.webcache", "Steam/htmlcache/Cache"),
+            (
+                "windows.epic.webcache",
+                "EpicGamesLauncher/Saved/webcache_4430/Cache",
+            ),
+            ("windows.nvidia.dxcache", "NVIDIA/DXCache"),
+            ("windows.nvidia.glcache", "NVIDIA/GLCache"),
+            ("windows.amd.dxcache", "AMD/DxCache"),
+            ("windows.intel.shadercache", "Intel/ShaderCache"),
+            ("windows.d3d.shadercache", "D3DSCache"),
+            ("windows.intel.low_shadercache", "Intel/ShaderCache"),
+        ];
+        let Some(root) = std::env::var_os("DEVSWEEP_GAME_CACHE_FIXTURE").map(PathBuf::from) else {
+            // Keep the native global scan in a child with its own application-data roots.
+            let root = std::env::temp_dir().join(format!("devsweep-games-{}", std::process::id()));
+            fs::create_dir(&root).unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.env_clear();
+            for key in ["SystemRoot", "WINDIR", "SystemDrive"] {
+                if let Some(value) = std::env::var_os(key) {
+                    child.env(key, value);
+                }
+            }
+            let output = child
+                .args([
+                    "game_caches_require_explicit_desktop_selection",
+                    "--nocapture",
+                ])
+                .env("DEVSWEEP_GAME_CACHE_FIXTURE", &root)
+                .env("LOCALAPPDATA", root.join("Local"))
+                .env("APPDATA", root.join("Roaming"))
+                .env("USERPROFILE", &root)
+                .env("HOME", &root)
+                .env("TEMP", root.join("Local/Temp"))
+                .env("PATH", root.join("no-tools"))
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            fs::remove_dir_all(&root).unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        assert!(
+            root.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("devsweep-games-")
+        );
+        assert_eq!(
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()),
+            root.join("Local")
+        );
+        for &(rule, leaf) in LEAVES {
+            let base = if rule == "windows.intel.low_shadercache" {
+                "AppData/LocalLow"
+            } else {
+                "Local"
+            };
+            let path = root.join(base).join(leaf);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("cached.bin"), "cached").unwrap();
+        }
+        let mut session = Session::unbacked();
+        session.clean_choose_scope(CleanScope::Global);
+        session.clean_request_global_confirmation();
+        assert!(session.clean_confirm_global_scan());
+        drain_until_idle(&mut session);
+        session.clean_begin_review();
+        for (rule, _) in LEAVES {
+            let row = session
+                .clean
+                .rows()
+                .iter()
+                .find(|r| r.rule_id == *rule)
+                .unwrap();
+            assert!(!session.clean.is_selected(&row.id), "{rule}");
+        }
+        let id = session
+            .clean
+            .rows()
+            .iter()
+            .find(|r| r.rule_id == "windows.d3d.shadercache")
+            .unwrap()
+            .id
+            .clone();
+        if let Ok(scene) = std::env::var("DEVSWEEP_GAME_NATIVE_REVIEW") {
+            let (language, theme) = scene.split_once(':').unwrap();
+            session.set_locale(match language {
+                "en" => Locale::En,
+                "zh" => Locale::ZhCn,
+                _ => panic!("invalid language"),
+            });
+            session.set_theme(match theme {
+                "light" => DesktopTheme::Light,
+                "dark" => DesktopTheme::Dark,
+                _ => panic!("invalid theme"),
+            });
+            crate::view::run(session);
+            return;
+        }
+        assert!(!session.clean_preview_selection());
+        assert!(session.clean_click_row(&id));
+        assert!(session.clean_preview_selection());
+        let mut dispatched = Vec::new();
+        assert!(
+            session.clean_confirm_execute_with(|_, start: CleanExecutionStart| {
+                dispatched.extend(start.selected);
+                true
+            })
+        );
+        assert_eq!(dispatched.len(), 1);
+        assert_eq!(dispatched[0].as_str(), id);
+    }
+
+    #[cfg(windows)]
+    #[test]
     #[ignore = "opens the native Clean review on an isolated Windows desktop"]
     fn native_project_occupancy_review() {
         let root = PathBuf::from(

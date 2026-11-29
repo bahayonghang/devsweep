@@ -414,6 +414,11 @@ fn check_project_occupancy(target: &ValidatedTarget) -> Result<(), ProjectPrevie
     Ok(())
 }
 
+fn is_shader_leaf(target: &ValidatedTarget) -> bool {
+    crate::rules::windows_cache_family(target.rule_id())
+        .is_some_and(|family| family.uses_file_occupancy())
+}
+
 fn confirmation_digest_for_targets(
     plan: &ValidatedPlan,
     selected_targets: &[&ValidatedTarget],
@@ -425,16 +430,19 @@ fn confirmation_digest_for_targets(
     for target in selected_targets {
         check_project_occupancy(target)?;
     }
-    let bindings = provider_bindings(selected_targets)?;
+    let bindings = provider_bindings(selected_targets, true)?;
     let base = plan.confirmation_digest(&selected)?;
     provider::digest(&base, &bindings).map(ConfirmationDigest::from_canonical)
 }
 
 fn provider_bindings(
     targets: &[&ValidatedTarget],
+    preview: bool,
 ) -> Result<Vec<(String, provider::ProviderBinding)>> {
     for target in targets {
-        if let Some(family) = crate::rules::windows_cache_family(target.rule_id()) {
+        if let Some(family) = crate::rules::windows_cache_family(target.rule_id())
+            && (preview || !family.uses_file_occupancy())
+        {
             let path = target
                 .target()
                 .path
@@ -636,7 +644,7 @@ where
         F: FnMut(ExecutionProgress),
     {
         let prepared = prepare_selection(plan, &request.selected)?;
-        let bindings = provider_bindings(&prepared.targets)?;
+        let bindings = provider_bindings(&prepared.targets, !request.execute)?;
         let ids = prepared
             .targets
             .iter()
@@ -902,11 +910,22 @@ where
                 break;
             }
 
-            let outcome = match check_project_occupancy(validated_target) {
-                Ok(()) => self.dispatch_authorized(&authorized, target, cancel.as_deref()),
-                Err(refusal) => Ok(ActionStatus::Skipped {
-                    message: refusal.observation.code().to_owned(),
-                }),
+            // A holder or replacement can appear during the durable started write.
+            // Recheck the entire shader leaf, including its saved identity, at dispatch.
+            let outcome = if is_shader_leaf(validated_target) {
+                match self.safety.authorize(validated_target, &auth_context) {
+                    Ok(live) => self.dispatch_authorized(&live, target, cancel.as_deref()),
+                    Err(denial) => Ok(ActionStatus::Skipped {
+                        message: denial.to_string(),
+                    }),
+                }
+            } else {
+                match check_project_occupancy(validated_target) {
+                    Ok(()) => self.dispatch_authorized(&authorized, target, cancel.as_deref()),
+                    Err(refusal) => Ok(ActionStatus::Skipped {
+                        message: refusal.observation.code().to_owned(),
+                    }),
+                }
             };
             let duration_ms = u64::try_from(started_at.elapsed().as_millis()).ok();
             let finish_transition = journal.next_transition();
@@ -1023,6 +1042,9 @@ where
                     message: SELF_CLEAN_SKIP_MESSAGE.to_string(),
                 })
             }
+            Err(denial) if is_shader_leaf(validated) => Ok(ActionPrep::Skipped {
+                message: denial.to_string(),
+            }),
             Err(denial) => Err(anyhow!(denial.to_string())),
         }
     }

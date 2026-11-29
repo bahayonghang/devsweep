@@ -501,6 +501,11 @@ fn render_targets(locale: Locale, plan: &UntrustedPlan) -> String {
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| human_message(locale, "clean.v1.detail.unknown"))
         ));
+        if let Some(cost) =
+            devsweep_core::rules::windows_cache_rebuild_cost(&target.rule_id, locale.into())
+        {
+            result.push_str(&format!("\n  {cost}"));
+        }
         for evidence in &target.evidence {
             if let devsweep_core::model::Evidence::ProjectOccupancy { observation } = evidence {
                 result.push_str(&format!("\n  {}", occupancy_message(locale, observation)));
