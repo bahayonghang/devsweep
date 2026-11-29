@@ -29,6 +29,8 @@ Each 1482 × 1071 client capture shows the state after two clicks. Clicking the 
 
 ## Gates
 
+The Windows directory guard was rechecked after the shared file-binding review. A metadata-only handle allowed a second open requesting DELETE access. Adding directory-list access made the second open fail with sharing violation 32 until the guard was dropped. Opening for rename and renaming the disposable directory then succeeded. The four `project_occupancy` CLI tests passed, covering deep file use, independent idle selection, a late holder, denied enumeration and the path budget. The core time-limit and mixed-sibling execution tests also passed. The shader and AI version consumers repeated their late-occupancy and budget checks. Directory guards belong to the #11 tree walk. The #9 single-file query supplies the individual holder records.
+
 - `just ci` at `1bca6dab6d2028f9feabc06b7ec4bf78e71af54b` completed format, check, 969 passing tests with 3 ignored, and Clippy with warnings denied.
 - `just gpui` completed format, Clippy, 268 passing tests with 3 ignored, and the Windows release build. The desktop and core sources were those of `29a5c2ef1df68e3e7b9c3ce7c04a92a5d5c85400`. The ignored #11 native entry point was separately executed in all four configurations above.
 - Node 22 `npm ci` and `npm run docs:build` passed for the bilingual scan guides.
