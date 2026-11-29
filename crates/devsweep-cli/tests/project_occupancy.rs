@@ -80,6 +80,24 @@ fn busy_target_refused_while_idle_sibling_remains_reviewable() {
     let _held = fs::File::open(&project.file).unwrap();
     let (out, scan) = project.scan();
     assert_eq!(out.status.code(), Some(5), "{scan}");
+    for (language, explanation) in [("en", "In use by"), ("zh-CN", "正在占用")] {
+        let result = project.cli(&[
+            "--language",
+            language,
+            "clean",
+            "scan",
+            "--scope",
+            "projects",
+            "--root",
+            project.root.to_str().unwrap(),
+        ]);
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(result.status.code(), Some(5), "{text}");
+        assert!(
+            text.contains(explanation) && text.contains(&format!("PID {}", std::process::id())),
+            "{text}"
+        );
+    }
     let target = row(&scan, "node.node_modules");
     assert_eq!(target["intent"]["type"], "inspect_only");
     let evidence = target["evidence"]
