@@ -34,6 +34,9 @@ pub(crate) enum CacheLayout {
     },
     /// The fixed current-user driver or Direct3D directory is itself the reviewed leaf.
     ShaderLeaf,
+    JetBrainsVersions {
+        leaves: &'static [&'static str],
+    },
     TempEntries,
     /// Recognizable leaf names with no closed set of owning processes.
     CoverageOnly(DevelopmentLeaf),
@@ -108,6 +111,7 @@ impl DevelopmentLeaf {
 pub(crate) enum OwnerProof {
     Processes {
         names: &'static [&'static str],
+        ambiguous: &'static [&'static str],
         coverage_only_when_unavailable: bool,
     },
     /// Current-token SID for the root and each entry, minimum age and exclusive access.
@@ -124,8 +128,8 @@ pub(crate) struct Retention {
     pub siblings: &'static [&'static str],
     /// A matching basename anywhere in a candidate protects the entire tree.
     pub names: &'static [&'static str],
-    /// Stable browser profiles protect these product names and their state siblings even inside a cache.
-    pub browser_data: Option<&'static [&'static str]>,
+    /// Protect these product-specific names and their state siblings even inside a cache.
+    pub product_data: Option<&'static [&'static str]>,
     pub prefixes: &'static [&'static str],
     pub suffixes: &'static [&'static str],
 }
@@ -158,7 +162,7 @@ const fn retain(siblings: &'static [&'static str]) -> Retention {
             ".netrc",
         ],
         prefixes: &[".env"],
-        browser_data: None,
+        product_data: None,
         suffixes: &[".pem", ".key", ".pfx", ".p12"],
     }
 }
@@ -227,6 +231,7 @@ const fn chromium(
         },
         owner: OwnerProof::Processes {
             names: owners,
+            ambiguous: &[],
             coverage_only_when_unavailable: preview_channel,
         },
         retained: retain(if preview_channel {
@@ -291,7 +296,7 @@ const fn stable_browser(
             },
         },
         retained: Retention {
-            browser_data: Some(product_data),
+            product_data: Some(product_data),
             siblings: &[
                 "Preferences",
                 "Secure Preferences",
@@ -330,6 +335,7 @@ const fn editor(
         },
         owner: OwnerProof::Processes {
             names: owners,
+            ambiguous: &[],
             coverage_only_when_unavailable: false,
         },
         retained: retain(&["User", "Backups", "extensions"]),
@@ -426,6 +432,7 @@ const fn launcher(
         },
         owner: OwnerProof::Processes {
             names,
+            ambiguous: &[],
             coverage_only_when_unavailable: false,
         },
         retained: retain(&[
@@ -497,6 +504,66 @@ pub(crate) const WINDOWS_CACHE_RULES: &[WindowsCacheProfile] = &[
         "vesktop/sessionData",
         &["Vesktop.exe"],
     ),
+    WindowsCacheProfile {
+        id: "windows.jetbrains.ide_cache",
+        base: AppData::Local,
+        relative: "JetBrains",
+        layout: CacheLayout::JetBrainsVersions {
+            leaves: &["caches", "index"],
+        },
+        owner: OwnerProof::Processes {
+            names: &[
+                "idea64.exe",
+                "idea.exe",
+                "pycharm64.exe",
+                "pycharm.exe",
+                "webstorm64.exe",
+                "webstorm.exe",
+                "phpstorm64.exe",
+                "phpstorm.exe",
+                "rubymine64.exe",
+                "rubymine.exe",
+                "clion64.exe",
+                "clion.exe",
+                "rider64.exe",
+                "rider.exe",
+                "datagrip64.exe",
+                "datagrip.exe",
+                "goland64.exe",
+                "goland.exe",
+                "rustrover64.exe",
+                "rustrover.exe",
+                "dataspell64.exe",
+                "dataspell.exe",
+                "aqua64.exe",
+                "aqua.exe",
+                "mps64.exe",
+                "mps.exe",
+                "writerside64.exe",
+                "writerside.exe",
+                "gateway64.exe",
+                "gateway.exe",
+                "jetbrains_client64.exe",
+                "jetbrains_client.exe",
+                "studio64.exe",
+                "studio.exe",
+                "fleet.exe",
+            ],
+            // A generic JVM can host the IDE when its batch launcher is used.
+            ambiguous: &["java.exe", "javaw.exe"],
+            coverage_only_when_unavailable: true,
+        },
+        retained: Retention {
+            product_data: Some(&["workspace.xml", "recentProjects.xml"]),
+            ..retain(&["LocalHistory", "options", "plugins", "log"])
+        },
+        selected_by_default: false,
+        rebuild_cost: BilingualText {
+            en: "Close all JetBrains IDEs. Reopening a project rebuilds its caches and indexes. Local History, settings and plugins stay in place.",
+            zh_cn: "请先关闭所有 JetBrains IDE。再次打开项目会重建缓存和索引；本地历史、设置和插件均保留。",
+        },
+        rule_summary: "Only caches and index directly under a recognized Windows IDE product/version in Local AppData. Close all IDEs before reviewing.",
+    },
     launcher(
         "windows.steam.webcache",
         "Steam",
@@ -589,6 +656,7 @@ pub(crate) const WINDOWS_CACHE_RULES: &[WindowsCacheProfile] = &[
         },
         owner: OwnerProof::Processes {
             names: &["firefox.exe"],
+            ambiguous: &[],
             coverage_only_when_unavailable: false,
         },
         retained: retain(&["places.sqlite", "cookies.sqlite", "logins.json", "key4.db"]),
@@ -747,6 +815,7 @@ mod tests {
                 CacheLayout::Chromium { leaves, .. }
                 | CacheLayout::Communication { leaves, .. }
                 | CacheLayout::Firefox { leaves }
+                | CacheLayout::JetBrainsVersions { leaves }
                 | CacheLayout::Launcher { leaves, .. } => leaves,
                 CacheLayout::ShaderLeaf => {
                     assert!(matches!(profile.owner, OwnerProof::FileOccupancy));

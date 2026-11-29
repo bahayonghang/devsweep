@@ -45,7 +45,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-core/src/rules/generated.rs` - marker, generated-content, repository and live-owner proof for new project outputs.
 - `crates/devsweep-core/src/rules/definitions/owner_commands.rs` and `rules/owner_cache/` - fixed owner commands, bilingual catalogue and shared live footprint proofs.
 - `crates/devsweep-core/src/rules/definitions/cache_profiles.rs` - Windows cache layouts, ownership, retained data and bilingual rebuild costs.
-- `crates/devsweep-core/src/rules/windows_caches.rs` - closed current-user browser/editor cache discovery and temporary-entry eligibility.
+- `crates/devsweep-core/src/rules/windows_caches.rs` - closed current-user browser, editor and versioned JetBrains IDE cache discovery and temporary-entry eligibility.
 - `crates/devsweep-core/src/scan_preferences.rs` - explicit desktop scan-root validation and atomic persistence.
 - `crates/devsweep-core/src/test_support.rs` - test-only fixture helpers, including a temp dir without symlinked ancestors.
 - `crates/devsweep-core/src/project_footprints.rs` - pure per-owner logical occupancy and overlap projection over completed observations.

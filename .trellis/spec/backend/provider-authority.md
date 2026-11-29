@@ -199,3 +199,8 @@ A single CLI `optimize plan --operation ID` retains the V1 plan, digest, run out
 The Optimize V1 journal accepts an optional `batch_id`. Each item owns its own operation ID. A never-dispatched row records a single closed `Skipped { reason }` transition. An executed row keeps the V1 validated, dispatch, completion and terminal transitions. `history show --operation-id` accepts an item ID or the batch ID. Only confirmed durable successes contribute to history totals. Audit errors stop further dispatch and preserve recovery evidence.
 
 New batches also record their selected item count in `batch_size`. A batch detail uses the requested batch ID and summarizes every member's lifecycle. A missing count, missing member, or incomplete lifecycle leaves the aggregate partial and unknown. Earlier audit rows remain readable. Their individual operation details retain the recorded outcomes.
+
+
+## Windows JetBrains IDE caches
+
+The shared Windows profile resolves only `caches` and `index` below a named, versioned product in the default Local AppData vendor root. Current process enumeration and nested retention checks repeat through preview and dispatch. Registered launchers block the whole group, as does inconclusive ownership from a generic JVM. The independently reported `jetbrains.caches` root keeps its inspect-only intent.

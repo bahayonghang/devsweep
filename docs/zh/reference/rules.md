@@ -51,6 +51,14 @@ Maven、Ivy、NuGet、JetBrains 和 Hugging Face 缓存。基于命令的提供�
 的条目、JetBrains 缓存根和 Hugging Face hub 模型。单独的 `go.mod_cache.clean` 提供方
 规则会使用 `go clean -modcache`。Docker 列为延后处理，而不是当前清理目标。
 
+### Windows JetBrains IDE 缓存
+
+所有受支持平台都继续通过 `jetbrains.caches` 只读报告厂商根目录。在 Windows 上，`windows.jetbrains.ide_cache` 分别列出 `%LOCALAPPDATA%/JetBrains/<产品><版本>` 的直接子目录 `caches` 和 `index`。每个目录都是独立的回收站目标，初始均不勾选。再次打开项目会重建缓存和索引。本地历史、配置、插件、日志、漫游数据及其他同级内容保留，缓存内部发现受保护名称时也会拒绝该项。[JetBrains 系统和配置目录](https://www.jetbrains.com/help/idea/directories-used-by-the-ide-to-store-settings-caches-plugins-and-logs.html) · [本地历史的存储位置](https://www.jetbrains.com/help/idea/local-history.html) · [IntelliJ 索引路径](https://github.com/JetBrains/intellij-community/blob/master/platform/util/src/com/intellij/openapi/application/PathManager.java)
+
+此布局从 2020.1 起适用。识别的产品前缀为 IntelliJIdea、IdeaIC、PyCharm、PyCharmCE、WebStorm、PhpStorm、RubyMine、CLion、Rider、DataGrip、GoLand、RustRover、DataSpell、Aqua、MPS、Writerside、JetBrainsGateway 和 JetBrainsClient。版本使用四位年份、1 至 3 的发布序号，可带一至两位补丁号。自定义前缀、备份后缀、重定向的 IDE 系统路径和联接点不会产生清理目标。可在 IDE 的「帮助 → 诊断工具 → 特殊文件和文件夹」核对该安装的实际路径。[JetBrains 产品目录说明](https://support.jetbrains.com/hc/en-us/articles/40501921617938-Directories-used-by-the-IDE-to-store-settings-caches-plugins-and-logs)
+
+扫描、预览、执行时均重新检查整组 IDE。标准安装和 Toolbox 启动的 IDE 共用可执行文件名。识别范围包括产品启动器、历史无位数后缀的名称、Gateway、JetBrains Client、Android Studio 和 Fleet。仅运行 Toolbox 管理器不影响审阅。普通 `java.exe` 或 `javaw.exe` 也可能承载通过批处理启动的 IDE，无法确定归属时整组不可选。[JetBrains Windows 进程清单](https://support.jetbrains.com/hc/en-us/articles/40502080668946-Slow-startup-on-Windows-splash-screen-appears-in-more-than-20-seconds) · [Toolbox、Gateway 和 Client 启动器](https://support.jetbrains.com/hc/en-us/articles/40071294622610-License-server-response-Validation-failed) · [历史 32 位启动器](https://intellij-support.jetbrains.com/hc/en-us/community/posts/206164799-idea-exe-vs-idea64-exe)
+
 ### Windows 游戏启动器和着色器缓存
 
 除单独标明的 LocalLow 路径外，以下目录位于当前用户的 `%LOCALAPPDATA%`。CLI 与桌面首次审阅时均不勾选这些目录。

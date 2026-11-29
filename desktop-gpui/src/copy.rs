@@ -916,7 +916,9 @@ pub fn clean_row_rebuild_cost(locale: Locale, rule_id: &str) -> String {
             }
             "windows.delivery_optimization" => "downloads are re-fetched when updates run.",
             "huggingface.hub" => "models are re-downloaded from the Hub on the next use.",
-            "jetbrains.caches" => "the IDE rebuilds its index on the next project open.",
+            "jetbrains.caches" => {
+                "the vendor directory is read-only. Review available IDE cache leaves individually."
+            }
             "ivy.cache" => "Ivy re-downloads dependencies on the next resolve.",
             "nuget.packages" => "NuGet re-downloads packages on the next restore.",
             "cargo.home.inspect" => "the Rust toolchain re-downloads crates on the next build.",
@@ -964,7 +966,7 @@ pub fn clean_row_rebuild_cost(locale: Locale, rule_id: &str) -> String {
             "windows.wer.reports" => "Windows 错误报告会在下次崩溃时写入新报告。",
             "windows.delivery_optimization" => "更新运行时会重新获取下载内容。",
             "huggingface.hub" => "模型会在下次使用时从 Hub 重新下载。",
-            "jetbrains.caches" => "IDE 会在下次打开项目时重建索引。",
+            "jetbrains.caches" => "厂商根目录仅供查看。可分别审阅符合条件的 IDE 缓存目录。",
             "ivy.cache" => "Ivy 会在下次解析时重新下载依赖。",
             "nuget.packages" => "NuGet 会在下次还原时重新下载包。",
             "cargo.home.inspect" => "Rust 工具链会在下次构建时重新下载 crate。",

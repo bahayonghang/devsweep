@@ -16,6 +16,10 @@ pub(crate) fn configured_cache_path(
     match rule.id {
         GRADLE_CACHES_RULE_ID | GRADLE_WRAPPER_DISTS_RULE_ID => env_path("GRADLE_USER_HOME")
             .map(|base| base.join(rule.relative.trim_start_matches(".gradle/"))),
+        #[cfg(windows)]
+        "jetbrains.caches" => env_path("LOCALAPPDATA")
+            .filter(|local| local.is_absolute())
+            .map(|local| local.join("JetBrains")),
         NUGET_PACKAGES_RULE_ID => env_path("NUGET_PACKAGES"),
         GO_MODCACHE_DIRECTORY_RULE_ID => env_path("GOMODCACHE"),
         _ => None,

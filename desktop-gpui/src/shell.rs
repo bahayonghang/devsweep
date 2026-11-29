@@ -6709,6 +6709,123 @@ mod tests {
     }
 
     #[cfg(windows)]
+    mod jetbrains_fixture {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../crates/devsweep-core/tests/support/jetbrains.rs"
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens an isolated native JetBrains Clean review"]
+    fn native_jetbrains_cache_review() {
+        let root = PathBuf::from(env::var_os("DEVSWEEP_JETBRAINS_FIXTURE").unwrap());
+        assert!(
+            root.is_absolute()
+                && root
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("devsweep-jetbrains-")
+        );
+        for (key, sub) in [
+            ("LOCALAPPDATA", "Local"),
+            ("APPDATA", "Roaming"),
+            ("USERPROFILE", "Home"),
+            ("TEMP", "Temp"),
+        ] {
+            assert_eq!(PathBuf::from(env::var_os(key).unwrap()), root.join(sub));
+        }
+        let (mut expected, kept) = jetbrains_fixture::plant(&root);
+        expected.sort();
+        let cli = std::process::Command::new(env::var_os("DEVSWEEP_JETBRAINS_CLI").unwrap())
+            .args(["clean", "scan", "--scope", "global", "--format", "json"])
+            .output()
+            .unwrap();
+        assert!(matches!(cli.status.code(), Some(0 | 5)));
+        let json: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
+        let rows = json["data"]["plan"]["targets"].as_array().unwrap();
+        let mut paths: Vec<_> = rows
+            .iter()
+            .filter(|r| r["rule_id"] == jetbrains_fixture::RULE)
+            .map(|r| {
+                assert_eq!(r["selected_by_default"], false);
+                PathBuf::from(r["path"].as_str().unwrap())
+            })
+            .collect();
+        paths.sort();
+        assert_eq!(paths, expected);
+        let fresh = || {
+            let mut session = Session::unbacked();
+            session.clean_choose_scope(CleanScope::Global);
+            assert!(!session.clean_start_selected_scope());
+            assert!(session.clean_confirm_global_scan());
+            drain_until_idle(&mut session);
+            session.clean_begin_review();
+            session
+        };
+        let mut session = fresh();
+        let mut desktop: Vec<_> = session
+            .clean
+            .rows()
+            .iter()
+            .filter(|r| r.rule_id == jetbrains_fixture::RULE)
+            .map(|r| {
+                assert!(r.selectable() && !r.selected_by_default);
+                PathBuf::from(r.path.as_ref().unwrap())
+            })
+            .collect();
+        desktop.sort();
+        assert_eq!(desktop, paths);
+        let vendor = session
+            .clean
+            .rows()
+            .iter()
+            .find(|r| r.rule_id == "jetbrains.caches")
+            .unwrap();
+        assert!(!vendor.selectable());
+        assert!(!session.clean_confirm_execute_with(|_, _| panic!("no selection")));
+        let expected_ids = session
+            .clean
+            .groups()
+            .iter()
+            .find(|g| g.id == jetbrains_fixture::RULE)
+            .unwrap()
+            .selectable_ids
+            .clone();
+        session.clean_toggle_group(jetbrains_fixture::RULE);
+        assert!(session.clean_preview_selection());
+        assert!(session.clean_confirm_execute_with(|_, start| {
+            let mut ids: Vec<_> = start
+                .selected
+                .iter()
+                .map(|id| id.as_str().to_string())
+                .collect();
+            ids.sort();
+            let mut expected_ids = expected_ids;
+            expected_ids.sort();
+            assert_eq!(ids, expected_ids);
+            true
+        }));
+        assert!(kept.iter().all(|p| p.is_file()));
+        let mut session = fresh();
+        let scene = env::var("DEVSWEEP_JETBRAINS_SCENE").unwrap();
+        let (lang, theme) = scene.split_once(':').unwrap();
+        session.set_locale(if lang == "en" {
+            Locale::En
+        } else {
+            Locale::ZhCn
+        });
+        session.set_theme(if theme == "light" {
+            DesktopTheme::Light
+        } else {
+            DesktopTheme::Dark
+        });
+        crate::view::run(session);
+    }
+
+    #[cfg(windows)]
     #[test]
     #[ignore = "compares an isolated CLI fixture and opens the native Clean review"]
     fn native_stable_browser_review() {
