@@ -165,7 +165,6 @@ fn run_batch(
     locale: Locale,
     plan: &devsweep_core::software::SoftwareUpdatePlanV2,
 ) -> Result<(), ApplicationError> {
-    use devsweep_core::software::UpdateBatchState;
     #[cfg(windows)]
     let mut console = super::msi_console::WaitCancellation::default();
     #[cfg(windows)]
@@ -183,6 +182,15 @@ fn run_batch(
         cancel,
     )
     .map_err(map_update)?;
+    emit_batch_report(cli, locale, &report)
+}
+
+fn emit_batch_report(
+    cli: &Cli,
+    locale: Locale,
+    report: &devsweep_core::software::SoftwareUpdateReportV2,
+) -> Result<(), ApplicationError> {
+    use devsweep_core::software::UpdateBatchState;
     let failed = report.items.iter().any(|r| {
         matches!(
             r.state,
@@ -193,10 +201,11 @@ fn run_batch(
         .items
         .iter()
         .any(|r| r.state == UpdateBatchState::Skipped);
-    let canceled = report
-        .items
-        .iter()
-        .any(|r| r.error_code.as_deref() == Some("canceled_before_start"));
+    let all_canceled = !report.items.is_empty()
+        && report.items.iter().all(|item| {
+            item.state == UpdateBatchState::Skipped
+                && item.error_code.as_deref() == Some("canceled_before_start")
+        });
     let outcome = if failed {
         "failed"
     } else if skipped {
@@ -255,7 +264,7 @@ fn run_batch(
             "update_failed",
             "one or more updates failed or have an unknown result",
         ))
-    } else if canceled {
+    } else if all_canceled {
         Err(ApplicationError::after_output(
             ExitClass::CanceledBeforeDispatch,
             "canceled_before_start",
@@ -291,7 +300,13 @@ fn load_plan(path: &Path) -> Result<SavedPlan, ApplicationError> {
 }
 
 fn map_update(error: SoftwareUpdateError) -> ApplicationError {
-    if matches!(
+    if matches!(error, SoftwareUpdateError::CanceledBeforeStart) {
+        ApplicationError::new(
+            ExitClass::CanceledBeforeDispatch,
+            error.code(),
+            error.to_string(),
+        )
+    } else if matches!(
         error,
         SoftwareUpdateError::ProviderMissing | SoftwareUpdateError::UnsupportedProvider
     ) {
@@ -422,6 +437,56 @@ mod tests {
         let cli = Cli::try_parse_from(args).expect("updates command parses");
         cli.validate().expect("updates command validates");
         cli
+    }
+
+    #[test]
+    fn batch_cancel_exit_preserves_the_dispatched_item_and_remaining_json() {
+        assert_eq!(
+            map_update(SoftwareUpdateError::CanceledBeforeStart)
+                .exit
+                .code(),
+            130
+        );
+        for (state, err, expected) in [
+            ("skipped", Some("canceled_before_start"), 130),
+            ("updated", None, 5),
+            ("restart_required", None, 5),
+            ("failed", Some("update_failed"), 6),
+            ("unknown", Some("unknown_after_dispatch"), 6),
+        ] {
+            let fixture = TempDir::new().unwrap();
+            let output = fixture.path().join("out.json");
+            let cli = parse(&[
+                "devsweep",
+                "software",
+                "updates",
+                "check",
+                "--format",
+                "json",
+                "--output",
+                output.to_str().unwrap(),
+            ]);
+            let make_item = |op, id, state, reason: Option<&str>| {
+                serde_json::json!({
+                    "operation_id": op, "package": {"package_id": id, "source":"winget",
+                        "installed_version":"1", "available_version":"2"},
+                    "state":state, "error_code": reason,
+                })
+            };
+            let report = serde_json::from_value(serde_json::json!({
+                "version":2, "batch_id":"reviewed",
+                "items":[make_item("first", "Package.A", state, err),
+                    make_item("next", "Package.B", "skipped", Some("canceled_before_start"))],
+            }))
+            .unwrap();
+            let error = emit_batch_report(&cli, Locale::En, &report).unwrap_err();
+            assert_eq!(error.exit.code(), expected);
+            assert!(error.output_already_emitted);
+            let json: serde_json::Value =
+                serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+            assert_eq!(json["command"], "software.updates.execute");
+            assert_eq!(json["data"], serde_json::to_value(report).unwrap());
+        }
     }
 
     #[test]

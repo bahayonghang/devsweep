@@ -137,6 +137,9 @@ execution permission.
   the full plan hash. Older single starts contain only the full plan hash and
   can only be matched to an identical binding. History exposes the batch and
   its members. Only uninstall receipts feed the uninstall total.
+  The CLI returns 130 for a wholly canceled batch, 5 when successful or
+  reboot-required items precede cancellation, and 6 for any failed or unknown
+  item. The JSON result retains the per-item states and reasons.
 - Post-update observation must reject truncated/error output, conflicting source
   or duplicate matching IDs. An otherwise successful process plus unverifiable
   observation is Unknown with its real reason, not Updated.

@@ -67,7 +67,7 @@ Copilot 默认缓存位于 `%LOCALAPPDATA%\copilot`。DevSweep 核对实际 Copi
 | `software updates check` | 可选 `--inventory <FILE>`；`--format <human|json>`；可选 `--output`。只读，不安装更新。 |
 | `software updates plan` | 必需 `--package-id <PACKAGE_ID>`、`--source <SOURCE>`、`--available-version <VERSION>` 和新建的 `--output <FILE>`。可选 `--provider <PROGRAM>`（默认 `winget`）。按更新顺序为每个包分别传入 ID、来源和确切版本，三项参数可重复。单包生成 V1 计划，2 至 128 个不同的包生成 V2 计划。 |
 | `software updates preview` | 必需 `--plan <FILE>`。可选 `--provider <PROGRAM>`。`--format <human|json>`；可选 `--output`。 |
-| `software updates execute` | 必需 `--plan <FILE>`、预览摘要和 `--confirm`。可选 `--provider <PROGRAM>`。V2 先核对整批有序选择。入口漂移时整批零派发，逐项复验才发现漂移时仅跳过该包。普通失败后继续，审计不可用时停止后续派发。历史支持逐项操作 ID 和共享批次 ID。单包与批量共用防重复检查。此前派发中断或结果未知时，同一包、来源和确切目标版本不会再次派发。旧单包日志只能识别原来的完整计划。 |
+| `software updates execute` | 必需 `--plan <FILE>`、预览摘要和 `--confirm`。可选 `--provider <PROGRAM>`。V2 先核对整批有序选择。入口漂移时整批零派发，逐项复验才发现漂移时仅跳过该包。普通失败后继续，审计不可用时停止后续派发。历史支持逐项操作 ID 和共享批次 ID。单包与批量共用防重复检查。此前派发中断或结果未知时，同一包、来源和确切目标版本不会再次派发。旧单包日志只能识别原来的完整计划。整批在派发前取消时退出码为 130。已有包更新成功或需要重启、其余包取消时退出码为 5。结果保留每个包的状态。 |
 | `software startup list` | `--format <human|json>`；可选 `--output`。 |
 | `software startup plan` | 必需 `--entry <ENTRY_ID>`、`--enabled <true\|false>` 和新建的 `--output <FILE>`。 |
 | `software startup preview` | 必需 `--plan <FILE>`；`--format <human|json>`；可选 `--output`。 |
