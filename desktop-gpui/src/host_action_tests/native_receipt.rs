@@ -25,6 +25,11 @@ fn native_host_review_receipt() {
     };
     assert!(matches!(*stage, "review" | "result"));
     let mut session = match *action {
+        "steam" => {
+            let (mut session, _, id) = super::msix::Fixture::steam();
+            session.activate_mode_row(Mode::Software, id);
+            session
+        }
         "msix" | "msi" => {
             let (mut session, _, id) = if *action == "msi" {
                 super::msix::Fixture::msi(SoftwareExecutionOutcome::Removed, 0)
@@ -115,9 +120,12 @@ fn native_host_review_receipt() {
         };
         std::fs::remove_file(path).expect("remove the isolated fixture");
     }
-    // Only the completed presentation crosses into the window. The owner,
-    // fake executor and any queued workers are dropped before GPUI starts.
+    // The receipt window renders the production bar without a worker loop.
+    // A Steam confirmation can advance its session using only the fixture executor.
     let mut display = Session::unbacked();
+    if *action == "steam" {
+        display.host_executor = session.host_executor.take();
+    }
     display.host_review = std::mem::take(&mut session.host_review);
     drop(session);
     display.set_locale(locale);

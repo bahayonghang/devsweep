@@ -411,8 +411,14 @@ impl SoftwareReview {
         }
     }
 
-    pub fn is_arp(&self, id: &str) -> bool {
-        matches!(&self.source, ReviewSource::Inventory { path: None, inventory } if inventory.entries.iter().any(|entry| entry.id == id && matches!(entry.identity, SoftwareIdentity::Arp { .. })))
+    pub fn needs_settings_handoff(&self, id: &str) -> bool {
+        matches!(&self.source, ReviewSource::Inventory { path: None, inventory } if inventory.entries.iter().any(|entry| entry.id == id && Self::manual_arp(entry)))
+    }
+
+    fn manual_arp(entry: &SoftwareEntryV1) -> bool {
+        matches!(entry.identity, SoftwareIdentity::Arp { .. })
+            && (!entry.eligibility.is_selectable()
+                || entry.eligibility.reason != SoftwareEligibilityReason::EligibleSteamGame)
     }
 
     /// Clipboard guidance is a plan command. Only a canonical opaque core ID can enter it.
@@ -473,7 +479,7 @@ impl SoftwareReview {
                     .iter()
                     .find(|entry| entry.id == id)
                     .ok_or("stale_confirmation")?;
-                if matches!(entry.identity, SoftwareIdentity::Arp { .. }) {
+                if Self::manual_arp(entry) {
                     return Err("arp_settings_only".into());
                 }
                 crate::host_review::UninstallSelection::from_entry(entry)
@@ -1576,6 +1582,10 @@ fn eligibility_token(reason: SoftwareEligibilityReason) -> &'static str {
         SoftwareEligibilityReason::MsiAuthorityUnavailable => "msi_authority_unavailable",
         SoftwareEligibilityReason::MsiContextUnsupported => "msi_context_unsupported",
         SoftwareEligibilityReason::MsiRequiresAdministrator => "msi_requires_administrator",
+        SoftwareEligibilityReason::SteamInvalidAppId => "steam_invalid_app_id",
+        SoftwareEligibilityReason::SteamClientUnregistered => "steam_client_unregistered",
+        SoftwareEligibilityReason::SteamClientUnverified => "steam_client_unverified",
+        SoftwareEligibilityReason::EligibleSteamGame => "eligible_steam_game",
         SoftwareEligibilityReason::RegistryOnlyManual => "registry_only_manual",
         SoftwareEligibilityReason::UnsupportedSource => "unsupported_source",
         SoftwareEligibilityReason::EligibleCurrentUserMsix => "eligible_current_user_msix",
@@ -1704,6 +1714,7 @@ mod tests {
         };
         let id = entry_id(&identity).expect("id");
         SoftwareEntryV1 {
+            steam_client_digest: None,
             msi_registration: None,
             id,
             identity,
@@ -1734,6 +1745,7 @@ mod tests {
         };
         let id = entry_id(&identity).expect("id");
         SoftwareEntryV1 {
+            steam_client_digest: None,
             msi_registration: None,
             id,
             identity,
@@ -1777,14 +1789,14 @@ mod tests {
             SoftwareHostLoad::Inventory(Ok(inventory(vec![arp, msi], vec![]))),
             Locale::En,
         );
-        assert!(review.is_arp(&arp_id));
+        assert!(review.needs_settings_handoff(&arp_id));
         assert_eq!(INSTALLED_APPS_URI, "ms-settings:appsfeatures");
         assert_eq!(
             review.host_intent(&arp_id).unwrap_err(),
             "arp_settings_only"
         );
         assert!(review.administrator_cli(&arp_id).is_none());
-        assert!(!review.is_arp(&id));
+        assert!(!review.needs_settings_handoff(&id));
         assert_eq!(
             review.host_intent(&id).unwrap_err(),
             "requires_administrator"

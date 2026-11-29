@@ -14,6 +14,10 @@ pub struct UninstallSelection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
     Msix(String),
+    Steam {
+        subkey: String,
+        client: String,
+    },
     Msi {
         product_code: String,
         registration: MsiRegistrationEvidenceV1,
@@ -54,6 +58,20 @@ impl UninstallSelection {
                     .clone()
                     .ok_or("msi_authority_unavailable")?,
             },
+            (
+                SoftwareIdentity::Arp {
+                    hive: RegistryHive::CurrentUser,
+                    subkey,
+                    ..
+                },
+                SoftwareEligibilityReason::EligibleSteamGame,
+            ) => Target::Steam {
+                subkey: subkey.clone(),
+                client: entry
+                    .steam_client_digest
+                    .clone()
+                    .ok_or("steam_client_unverified")?,
+            },
             _ => return Err(refusal.into()),
         };
         if software_entry_id(&entry.identity).map_err(|_| "invalid_identity")? != entry.id {
@@ -69,8 +87,13 @@ impl UninstallSelection {
         })
     }
 
+    pub(super) fn is_steam(&self) -> bool {
+        matches!(self.target, Target::Steam { .. })
+    }
+
     pub(super) fn identity_label(&self) -> &str {
         match &self.target {
+            Target::Steam { subkey, .. } => subkey,
             Target::Msix(name) => name,
             Target::Msi { product_code, .. } => product_code,
         }
@@ -100,6 +123,7 @@ impl UninstallSelection {
 
     pub(super) fn source(&self) -> SoftwareInventorySource {
         match self.target {
+            Target::Steam { .. } => SoftwareInventorySource::Arp,
             Target::Msix(_) => SoftwareInventorySource::Msix,
             Target::Msi { .. } => SoftwareInventorySource::Msi,
         }
@@ -122,6 +146,7 @@ impl UninstallSelection {
             .find(|entry| entry.id == self.id)
             .ok_or("stale_confirmation")?;
         let action = match self.target {
+            Target::Steam { .. } => SoftwareActionClass::HandOffToSteam,
             Target::Msix(_) => SoftwareActionClass::RemoveCurrentUserMsix,
             Target::Msi { .. } => SoftwareActionClass::RemoveMsiProduct,
         };
@@ -160,7 +185,7 @@ impl UninstallSelection {
             .filter(|outcome| {
                 outcome.software_id == self.id
                     && match (&self.target, &outcome.msi) {
-                        (Target::Msix(_), None) => true,
+                        (Target::Msix(_) | Target::Steam { .. }, None) => true,
                         (Target::Msi { registration, .. }, Some(evidence)) => {
                             evidence.user_sid == registration.user_sid
                         }

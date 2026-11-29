@@ -147,6 +147,7 @@ fn observation(state: SoftwareInstalledState) -> RequeryObservation {
 
 fn entry(identity: SoftwareIdentity) -> SoftwareEntryV1 {
     SoftwareEntryV1 {
+        steam_client_digest: None,
         id: super::super::software_id(&identity).unwrap(),
         identity,
         scope: SoftwareScope::CurrentUser,
@@ -1686,3 +1687,6 @@ impl InstalledStateRequery for KeyedRequery {
         }
     }
 }
+
+#[path = "steam_tests.rs"]
+mod steam_tests;

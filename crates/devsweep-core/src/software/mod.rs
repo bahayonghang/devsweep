@@ -26,6 +26,7 @@ mod msi_authority;
 mod msix;
 mod plan;
 mod startup;
+mod steam;
 mod updates;
 
 pub use audit::{
@@ -272,13 +273,19 @@ fn assemble_inventory(
     }
 
     let mut entries = Vec::with_capacity(exact.len());
+    let client = std::cell::OnceCell::new();
     for (_, observation) in exact {
         let eligibility = ordered_eligibility(
             &observation.identity,
             observation.flags,
             observation.msi_registration.as_ref(),
         );
+        let (eligibility, steam_client_digest) =
+            steam::eligibility(eligibility, &observation.identity, || {
+                client.get_or_init(steam::registered_client_digest).clone()
+            });
         entries.push(SoftwareEntryV1 {
+            steam_client_digest,
             id: software_id(&observation.identity)?,
             identity: observation.identity,
             scope: observation.scope,

@@ -67,6 +67,12 @@ impl Intent {
     pub fn label(&self, locale: Locale) -> String {
         match self {
             Self::Leftovers(row) => row.label(locale),
+            Self::Uninstall(row) if row.is_steam() => format!(
+                "{} · {} · {}",
+                copy::pick(locale, "Hand off to Steam", "交给 Steam"),
+                row.name,
+                row.identity_label()
+            ),
             Self::Uninstall(row) => format!(
                 "{} {} · {}",
                 copy::pick(
@@ -698,6 +704,7 @@ impl HostReview {
                     "Review these changes, then confirm.",
                     "审阅以下更改后再确认。",
                 ),
+                Phase::Running if self.intents.iter().any(|intent|matches!(intent,Intent::Uninstall(row) if row.is_steam())) => copy::pick(locale,"Waiting for Steam. Checking the Windows entry every 2 seconds for up to 10 minutes.","正在等待 Steam，每 2 秒检查一次 Windows 登记，最长 10 分钟。"),
                 Phase::Running => copy::pick(
                     locale,
                     "Running the reviewed item. Wait for its result.",
@@ -736,7 +743,9 @@ impl HostReview {
                     .into(),
                 );
             }
-            if let Plan::Uninstall(_) = &item.plan {
+            if matches!(&item.intent,Intent::Uninstall(row) if row.is_steam()) {
+                lines.push(copy::pick(locale,"Confirm the uninstall in Steam. Only disappearance of this exact Windows entry confirms removal.","请在 Steam 中确认卸载。只有这条 Windows 登记消失后才会显示已移除。").into());
+            } else if let Plan::Uninstall(_) = &item.plan {
                 lines.push(copy::pick(locale, "Windows will remove this app for the current user. This action cannot be undone.", "Windows 将为当前用户卸载此应用，无法撤销。").into());
             }
             if let Plan::Process(plan) = &item.plan {

@@ -438,6 +438,7 @@ fn leftover_preview_matches_the_core_service() {
         observed_at_unix_ms: 1,
         sources: Vec::new(),
         entries: vec![SoftwareEntryV1 {
+            steam_client_digest: None,
             id: id.clone(),
             identity: identity.clone(),
             scope: SoftwareScope::CurrentUser,
@@ -749,6 +750,7 @@ fn leftover_preview_refusal_matches_the_core_service() {
         observed_at_unix_ms: 1,
         sources: Vec::new(),
         entries: vec![SoftwareEntryV1 {
+            steam_client_digest: None,
             id: id.clone(),
             identity: identity.clone(),
             scope: SoftwareScope::CurrentUser,

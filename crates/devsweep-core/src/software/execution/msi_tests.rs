@@ -110,6 +110,7 @@ fn inventory(proof: Option<MsiRegistrationEvidenceV1>) -> SoftwareInventoryV1 {
         sources: Vec::new(),
         fingerprint: String::new(),
         entries: vec![SoftwareEntryV1 {
+            steam_client_digest: None,
             id: software_entry_id(&identity_value()).unwrap(),
             identity: identity_value(),
             scope: SoftwareScope::CurrentUser,

@@ -143,13 +143,27 @@ before even a version/cache query, not merely before simulated cleanup.
 
 ## Desktop software authority
 
-The GPUI Software worker passes one exact current-user MSIX or unmanaged
-MSI selector to core live inventory, preview and execution. A file-loaded
+The GPUI Software worker passes one exact current-user MSIX, unmanaged MSI
+or eligible Steam selector to core live inventory, preview and execution. A file-loaded
 inventory cannot supply a production uninstall intent. MSI review binds the
 observed user registration and tool evidence. Execution reacquires authority
-through the same core executor as the CLI. ARP uses only the fixed
+through the same core executor as the CLI. Ordinary ARP entries use the fixed
 `ms-settings:appsfeatures` URI. Neither ARP metadata nor display strings enter
 an executable or clipboard plan command.
+
+Steam is the only vendor adapter. A current-user ARP subkey must contain
+exactly `Steam App ` followed by ASCII decimal digits in 1–4294967295.
+Bind the current user's registered SteamExe, fixed local canonical file,
+physical identity and content, valid Valve Authenticode signer and signed
+original filename. Check again under retained no-write/no-rename handles
+at handoff. Pass only `steam://uninstall/<numeric-id>` directly to that
+executable and release the child handle. A default protocol handler and
+registry command fields have no authority. Keep NoRemove/protection checks.
+After durable dispatch-start, poll the exact hive/view/subkey every two
+seconds for up to ten minutes. Authoritative absence means removed, continued
+presence means still installed, and conflicting or unreadable evidence means
+unknown. Restart reconciles a pending dispatch by observation alone.
+Steam removal receipts never grant leftover authority.
 
 Post-uninstall folder moves retain the original inventory, software identity
 and durable uninstall operation ID. A selected candidate goes through strict

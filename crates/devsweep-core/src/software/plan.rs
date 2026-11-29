@@ -121,6 +121,7 @@ pub fn preview_selection_plan(
             .ok_or_else(|| SoftwarePlanError::StaleSelection(id.clone()))?;
         if live.identity != saved.identity
             || live.version != saved.version
+            || live.steam_client_digest != saved.steam_client_digest
             || live.launch != saved.launch
             || !live.eligibility.is_selectable()
         {
@@ -244,6 +245,7 @@ fn preview_item(
         return Err(SoftwarePlanError::ManualSelection(live.id.clone()));
     }
     match live.eligibility.reason {
+        SoftwareEligibilityReason::EligibleSteamGame => preview_steam(live),
         SoftwareEligibilityReason::EligibleCurrentUserMsix => preview_msix(live),
         SoftwareEligibilityReason::EligibleCurrentUserMsi => preview_msi(live),
         SoftwareEligibilityReason::EligibleMsiQuiet
@@ -264,6 +266,35 @@ fn reject_msi_batch(items: &[SoftwarePreviewItemV1]) -> Result<(), SoftwarePlanE
         ));
     }
     Ok(())
+}
+
+fn preview_steam(
+    live: &super::SoftwareEntryV1,
+) -> Result<SoftwarePreviewItemV1, SoftwarePlanError> {
+    let invalid = || SoftwarePlanError::InvalidSelectedIdentity(live.id.clone());
+    let app = super::steam::app_id(&live.identity).ok_or_else(invalid)?;
+    let client = live
+        .steam_client_digest
+        .as_deref()
+        .filter(|d| is_sha256(d))
+        .ok_or_else(invalid)?;
+    if live.scope != SoftwareScope::CurrentUser
+        || live.launch.is_some()
+        || super::software_id(&live.identity).ok().as_ref() != Some(&live.id)
+    {
+        return Err(invalid());
+    }
+    let game = super::steam::game_digest(live).map_err(|_| invalid())?;
+    let token = serde_json::to_vec(&("devsweep.software.steam.v1", app, game, client))
+        .map_err(|_| SoftwarePlanError::SerializationFailed)?;
+    Ok(SoftwarePreviewItemV1 {
+        id: live.id.clone(),
+        identity: live.identity.clone(),
+        action_class: SoftwareActionClass::HandOffToSteam,
+        scope: SoftwareScope::CurrentUser,
+        eligibility: SoftwareEligibilityReason::EligibleSteamGame,
+        strategy_token: format!("software-token:sha256:{}", hex_sha256(&token)),
+    })
 }
 
 fn preview_msi(
@@ -415,6 +446,9 @@ fn validate_selections(
         if !entry.eligibility.is_selectable() {
             return Err(SoftwarePlanError::ManualSelection(id.clone()));
         }
+        if entry.eligibility.reason == SoftwareEligibilityReason::EligibleSteamGame {
+            preview_steam(entry)?;
+        }
         if entry.eligibility.reason == SoftwareEligibilityReason::EligibleCurrentUserMsi {
             preview_msi(entry)?;
             if selected_ids.len() != 1 {
@@ -498,6 +532,7 @@ mod tests {
             observed_at_unix_ms: observed_at,
             sources: Vec::new(),
             entries: vec![SoftwareEntryV1 {
+                steam_client_digest: None,
                 id,
                 identity,
                 scope: SoftwareScope::CurrentUser,

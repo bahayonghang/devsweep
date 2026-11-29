@@ -364,7 +364,7 @@ impl ShellView {
                     .any(|intent| intent.id() == id);
             let awaiting = pending.as_deref() == Some(id.as_str())
                 || (host_ready && review.segment() != Some(SoftwareSegment::Uninstall));
-            let settings_only = review.is_arp(id);
+            let settings_only = review.needs_settings_handoff(id);
             let cli_guidance = review.administrator_cli(id);
             let preview_only = (awaiting && review.host_backed() && !host_ready)
                 || self.session.host_action_busy()

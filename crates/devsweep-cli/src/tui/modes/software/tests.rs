@@ -12,6 +12,7 @@ use crate::{
 
 fn entry(id: &str, selectable_entry: bool) -> SoftwareEntryV1 {
     SoftwareEntryV1 {
+        steam_client_digest: None,
         id: id.to_string(),
         identity: if selectable_entry {
             SoftwareIdentity::Msix {

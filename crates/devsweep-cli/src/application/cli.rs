@@ -41,7 +41,7 @@ impl From<Language> for Locale {
 pub(super) enum Command {
     /// Inspect and plan filesystem cleanup.
     Clean(CommandGroup<CleanCommand>),
-    /// Inspect installed software and plan current-user MSIX removal.
+    /// Inspect installed software and review current-user removals.
     Software(CommandGroup<SoftwareCommand>),
     /// Inspect and plan one bounded Windows optimization.
     Optimize(CommandGroup<OptimizeCommand>),
@@ -296,7 +296,7 @@ pub(super) enum SoftwareCommand {
     Plan(SoftwarePlanCommand),
     /// Preview a saved software plan and calculate its live digest.
     Preview(PlanPresentationCommand),
-    /// Dispatch a confirmed current-user MSIX uninstall plan.
+    /// Dispatch a confirmed current-user MSIX, MSI, or Steam uninstall plan.
     Uninstall(PlanExecutionCommand),
     /// Check package updates and apply one explicit package plan.
     Updates(CommandGroup<SoftwareUpdatesCommand>),
@@ -1993,7 +1993,7 @@ fn chinese_command_description(path: &[String]) -> &'static str {
         "software inventory" => "只读盘点已安装软件。",
         "software plan" => "根据软件盘点创建保存的计划。",
         "software preview" => "实时预览保存的软件计划并计算摘要。",
-        "software uninstall" => "派发已确认的当前用户 MSIX 卸载计划。",
+        "software uninstall" => "派发已确认的当前用户 MSIX、MSI 或 Steam 游戏卸载计划。",
         "software updates" => "检查可用更新，并在明确确认后更新一个软件包。",
         "software updates check" => "只读检查可用更新。",
         "software updates plan" => "为一个软件包、来源和版本创建保存的更新计划。",

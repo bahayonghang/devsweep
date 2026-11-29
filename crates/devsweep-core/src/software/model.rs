@@ -144,6 +144,10 @@ pub enum SoftwareEligibilityReason {
     UnhealthyPackage,
     MsiExecutionNotSupportedV1,
     RegistryOnlyManual,
+    SteamInvalidAppId,
+    SteamClientUnregistered,
+    SteamClientUnverified,
+    EligibleSteamGame,
     UnsupportedSource,
     EligibleCurrentUserMsix,
     EligibleCurrentUserMsi,
@@ -278,6 +282,9 @@ pub struct SoftwareEntryV1 {
     pub eligibility: SoftwareEligibility,
     pub size: SoftwareSizeEvidence,
     pub last_used: SoftwareLastUsedEvidence,
+    /// Physical signed Steam client observed for this exact game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_client_digest: Option<String>,
     /// Observational MSI proof; execution must independently reacquire it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msi_registration: Option<MsiRegistrationEvidenceV1>,
@@ -337,6 +344,7 @@ pub struct SoftwarePreviewItemV1 {
 #[serde(rename_all = "snake_case")]
 pub enum SoftwareActionClass {
     RemoveCurrentUserMsix,
+    HandOffToSteam,
     RemoveMsiProduct,
     RemoveVendorUninstaller,
     RemoveScoopApp,
