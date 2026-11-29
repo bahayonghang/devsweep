@@ -123,8 +123,8 @@ pub(crate) fn registered_teams_package() -> Option<String> {
         }
         let p = &packages[0];
         let id = p.Id().ok()?;
-        if id.FamilyName().ok()?.to_string() != FAMILY
-            || id.Name().ok()?.to_string() != "MSTeams"
+        if id.FamilyName().ok()? != FAMILY
+            || id.Name().ok()? != "MSTeams"
             || !p.Status().ok()?.VerifyIsOK().ok()?
             || !matches!(
                 p.SignatureKind().ok()?,
