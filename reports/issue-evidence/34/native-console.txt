@@ -1,0 +1,25 @@
+en startup DevSweep {'columns': 120, 'rows': 30}
+en clean-actions AI review {'columns': 120, 'rows': 30}
+en scan cache/regen-build {'columns': 120, 'rows': 30}
+en preview sha256: {'columns': 120, 'rows': 30}
+en bundles 0123456789abcdef0123456789abcdef {'columns': 120, 'rows': 30}
+en restore Restore plan only {'columns': 120, 'rows': 30}
+en selected-provider superseded_version {'columns': 120, 'rows': 30}
+en absent absent {'columns': 120, 'rows': 30}
+en software [F2] {'columns': 120, 'rows': 30}
+en software-actions Software actions {'columns': 120, 'rows': 30}
+en no-receipt exact uninstall {'columns': 120, 'rows': 30}
+en closed exit=0; original bytes and bundle intact; zero audit records
+
+zh-CN startup DevSweep {'columns': 120, 'rows': 30}
+zh-CN clean-actions AI 审阅 {'columns': 120, 'rows': 30}
+zh-CN scan cache/regen-build {'columns': 120, 'rows': 30}
+zh-CN preview sha256: {'columns': 120, 'rows': 30}
+zh-CN bundles 0123456789abcdef0123456789abcdef {'columns': 120, 'rows': 30}
+zh-CN restore 仅生成恢复计划 {'columns': 120, 'rows': 30}
+zh-CN selected-provider superseded_version {'columns': 120, 'rows': 30}
+zh-CN absent absent {'columns': 120, 'rows': 30}
+zh-CN software [F2] {'columns': 120, 'rows': 30}
+zh-CN software-actions 软件操作 {'columns': 120, 'rows': 30}
+zh-CN no-receipt 成功卸载 {'columns': 120, 'rows': 30}
+zh-CN closed exit=0; original bytes and bundle intact; zero audit records

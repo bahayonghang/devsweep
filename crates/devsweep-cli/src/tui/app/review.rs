@@ -1,4 +1,5 @@
 //! Keyboard adapter for the reviewed Analyze, Status, Optimize and History services.
+pub(in crate::tui) mod domains;
 use super::*;
 use devsweep_core::{
     analysis::AnalyzeSnapshotV1,
@@ -7,6 +8,7 @@ use devsweep_core::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::tui) enum ReviewRequest {
+    Domain(domains::DomainRequest),
     Largest(Box<AnalyzeSnapshotV1>),
     Reveal(Box<AnalyzeSnapshotV1>, u32),
     Trash(Box<AnalyzeSnapshotV1>, Vec<u32>),
@@ -20,12 +22,14 @@ pub(in crate::tui) enum ReviewRequest {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::tui) struct ReviewOutput {
     pub lines: Vec<String>,
+    pub rows: Vec<domains::ReviewRow>,
     pub digest: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::tui) struct ReviewState {
     pub open: bool,
+    pub controls: domains::DomainControls,
     pub owns_review: bool,
     pub history: bool,
     pub nodes: Vec<u32>,
@@ -63,11 +67,13 @@ impl App {
     }
 
     pub(super) fn review_key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        if key.code == KeyCode::Char('q') {
+            return self.request_quit();
+        }
         if self.review.pending.is_some() {
             return Vec::new();
         }
         match key.code {
-            KeyCode::Char('q') => return self.request_quit(),
             KeyCode::Char('c') if self.shell.active == ModeId::Analyze && !self.review.history => {
                 return self.request_mode(ModeId::Clean);
             }
@@ -78,11 +84,15 @@ impl App {
                 return Vec::new();
             }
             KeyCode::PageDown => {
-                self.review.scroll = self
-                    .review
-                    .scroll
-                    .saturating_add(5)
-                    .min(self.review.output.lines.len().saturating_sub(1) as u16);
+                self.review.scroll = self.review.scroll.saturating_add(5).min(
+                    self.review
+                        .output
+                        .lines
+                        .len()
+                        .saturating_add(self.review.output.rows.len().min(5))
+                        .saturating_sub(1)
+                        .min(u16::MAX as usize) as u16,
+                );
                 return Vec::new();
             }
             KeyCode::PageUp => {
@@ -106,6 +116,9 @@ impl App {
             } else {
                 Vec::new()
             };
+        }
+        if matches!(self.shell.active, ModeId::Clean | ModeId::Software) {
+            return self.domain_key(key.code);
         }
         let delta = match key.code {
             KeyCode::Up | KeyCode::Char('k') => Some(-1),
@@ -212,13 +225,16 @@ impl App {
             return Vec::new();
         }
         let kind = match self.shell.active {
+            ModeId::Clean => JobKind::Clean,
+            ModeId::Software => JobKind::Software,
             ModeId::Analyze => JobKind::Analyze,
             ModeId::Optimize => JobKind::Optimize,
             _ => JobKind::Status,
         };
         if matches!(
             &request,
-            ReviewRequest::Awake
+            ReviewRequest::Domain(domains::DomainRequest::Prepare { .. })
+                | ReviewRequest::Awake
                 | ReviewRequest::Process(..)
                 | ReviewRequest::Trash(..)
                 | ReviewRequest::Batch(..)

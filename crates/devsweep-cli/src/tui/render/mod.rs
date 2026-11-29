@@ -474,6 +474,11 @@ fn footer_actions(app: &App) -> (&'static str, FooterTone, Vec<FooterAction>) {
 
     if app.active_tab == ActiveTab::Inventory {
         let mut actions = vec![
+            footer_action(
+                "F2",
+                app.review_text("AI review", "AI 审阅"),
+                FooterTone::Accent,
+            ),
             footer_action("i", "Refresh", FooterTone::Accent),
             footer_action("Up/Down", "Browse", FooterTone::Neutral),
             footer_action("q", "Quit", FooterTone::Danger),
@@ -497,6 +502,11 @@ fn footer_actions(app: &App) -> (&'static str, FooterTone, Vec<FooterAction>) {
         footer_action("d", "Dry-run", FooterTone::Neutral),
         footer_action("r", "Risk", FooterTone::Neutral),
         footer_action("g", "Group", FooterTone::Neutral),
+        footer_action(
+            "F2",
+            app.review_text("AI review", "AI 审阅"),
+            FooterTone::Accent,
+        ),
     ];
     if app.jobs.iter().any(|job| job.status.is_active()) {
         actions.insert(3, footer_action("x", "Request stop", FooterTone::Danger));

@@ -868,7 +868,8 @@ fn review_keys_are_mode_local_confirmation_is_separate_and_status_ownership_is_r
     ] {
         let mut app = App::with_shell(ShellComposition::for_locale(locale).unwrap());
         assert!(app.update(key(KeyCode::F(2))).is_empty());
-        assert!(!app.review.open);
+        assert!(app.review.open);
+        app.update(key(KeyCode::Esc));
         for (mode, label) in [
             (ModeId::Analyze, word),
             (ModeId::Optimize, batch),
@@ -902,6 +903,7 @@ fn review_keys_are_mode_local_confirmation_is_separate_and_status_ownership_is_r
             output: Ok(ReviewOutput {
                 digest: Some("sha256:reviewed".into()),
                 lines: vec!["fixture".into()],
+                ..Default::default()
             }),
         }));
         assert!(app.update(key(KeyCode::Enter)).is_empty());
@@ -1013,4 +1015,65 @@ fn batch_keyboard_reaches_new_catalogue_rows_without_changing_the_v1_workbench()
         matches!(effects.as_slice(), [Effect::Review { request: ReviewRequest::Batch(ids), .. }] if ids == &expected)
     );
     assert_eq!(app.optimize.focused_entry().unwrap().id, expected[0]);
+}
+
+#[test]
+fn clean_and_software_reviews_open_without_observing_or_mutating_the_host() {
+    use crate::i18n::Locale;
+    use crate::tui::shell::ModeId;
+    use crate::tui::{
+        app::{
+            Effect,
+            review::{ReviewRequest, domains::DomainRequest},
+        },
+        modes::software::SoftwarePhase,
+        shell::ShellComposition,
+    };
+    for (locale, ai, software) in [
+        (Locale::En, "AI review", "Software actions"),
+        (Locale::ZhCn, "AI 审阅", "软件操作"),
+    ] {
+        let mut app = App::with_shell(ShellComposition::for_locale(locale).unwrap());
+        for (mode, title) in [(ModeId::Clean, ai), (ModeId::Software, software)] {
+            app.shell.activate(mode);
+            assert!(app.update(key(KeyCode::F(2))).is_empty());
+            assert!(render_text_with_size(&app, 48, 19).contains(title));
+            assert!(app.update(key(KeyCode::Enter)).is_empty());
+            assert!(app.update(key(KeyCode::Char('p'))).is_empty());
+            assert!(app.update(key(KeyCode::Char('Y'))).is_empty());
+            if mode == ModeId::Clean {
+                app.update(key(KeyCode::Char('v')));
+                app.update(key(KeyCode::Char('d')));
+                let screen = render_text_with_size(&app, 48, 19);
+                assert!(
+                    screen.contains("codex") && screen.contains("superseded_version"),
+                    "{screen}"
+                );
+            } else {
+                assert!(app.update(key(KeyCode::Char('l'))).is_empty());
+                let screen = render_text_with_size(&app, 48, 19);
+                assert!(
+                    screen.contains("exact uninstall") && screen.contains("succeeded")
+                        || screen.contains("成功卸载"),
+                    "{screen}"
+                );
+            }
+            app.update(key(KeyCode::Esc));
+        }
+        app.software.phase = SoftwarePhase::Confirming;
+        assert!(app.update(key(KeyCode::F(2))).is_empty() && !app.review.open);
+        app.software.phase = SoftwarePhase::Ready;
+        app.update(key(KeyCode::F(2)));
+        let jobs = app.update(key(KeyCode::Char('u')));
+        assert!(matches!(
+            jobs.as_slice(),
+            [Effect::Review {
+                request: ReviewRequest::Domain(DomainRequest::Updates),
+                ..
+            }]
+        ));
+        assert!(app.update(key(KeyCode::Char('Y'))).is_empty());
+        app.update(key(KeyCode::Char('q')));
+        assert!(matches!(app.overlay, Overlay::QuitConfirm));
+    }
 }

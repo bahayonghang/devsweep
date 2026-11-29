@@ -1,4 +1,6 @@
 //! Calls the same saved-plan and live-preview services as the CLI.
+mod domains;
+mod software;
 use crate::{
     i18n::Locale,
     tui::app::{
@@ -13,6 +15,7 @@ use std::{sync::Arc, time::Duration};
 use tempfile::NamedTempFile;
 
 enum Prepared {
+    Domain(domains::DomainPlan),
     Trash(NamedTempFile),
     Process(NamedTempFile),
     Batch(NamedTempFile),
@@ -31,6 +34,7 @@ fn load<T: DeserializeOwned>(file: &NamedTempFile) -> Result<T> {
 }
 
 pub(super) struct ReviewHost {
+    domains: domains::DomainHost,
     reveal: fn(&analysis::AnalyzeSnapshotV1, u32) -> Result<(), analysis::AnalyzeSavedError>,
     totals: fn() -> Result<history::HistoryTotalsV1, history::HistoryError>,
     maintenance: optimize::MaintenanceExecutor,
@@ -45,6 +49,7 @@ pub(super) struct ReviewHost {
 impl Default for ReviewHost {
     fn default() -> Self {
         Self {
+            domains: Default::default(),
             reveal: analysis::reveal_saved_analyze_node,
             totals: history::history_totals,
             maintenance: Default::default(),
@@ -82,6 +87,11 @@ impl ReviewHost {
         let previous = self.prepared.take();
         ensure!(!cancel.is_cancel_requested(), "canceled_before_start");
         match request {
+            ReviewRequest::Domain(req) => {
+                if let Some(plan) = self.domains.run(req, &mut out, zh, &cancel)? {
+                    self.prepared = Some((job, Prepared::Domain(plan)));
+                }
+            }
             ReviewRequest::Largest(snapshot) => {
                 let result = analysis::largest_analyze_files(&snapshot, 0, 100)?;
                 out.lines.push(format!(
@@ -253,6 +263,9 @@ impl ReviewHost {
                 let (owner, plan) = previous.context("preview_required")?;
                 ensure!(owner == preview_id, "stale_preview");
                 match plan {
+                    Prepared::Domain(plan) => {
+                        self.domains.confirm(plan, &digest, &mut out, zh, &cancel)?
+                    }
                     Prepared::Trash(file) => {
                         let report = analysis::execute_analyze_trash_plan(
                             &load(&file)?,
@@ -327,5 +340,7 @@ impl ReviewHost {
     }
 }
 
+#[cfg(test)]
+mod domain_tests;
 #[cfg(test)]
 mod tests;

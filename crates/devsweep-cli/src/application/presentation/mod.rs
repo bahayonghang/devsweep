@@ -11,7 +11,7 @@ pub(super) mod history;
 pub(super) mod optimize;
 pub(super) mod protect;
 pub(super) mod rules;
-pub(super) mod software;
+pub(crate) mod software;
 pub(super) mod status;
 
 #[allow(dead_code)]

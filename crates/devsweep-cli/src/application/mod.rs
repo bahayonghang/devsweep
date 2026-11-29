@@ -12,7 +12,7 @@ use crate::i18n::{catalogue, resolve_locale, validate_embedded_catalogues, windo
 mod cli;
 mod commands;
 mod output;
-mod presentation;
+pub(crate) mod presentation;
 
 pub(crate) fn run() -> Result<()> {
     init_tracing();

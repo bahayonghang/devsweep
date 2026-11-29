@@ -319,9 +319,9 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
             " RUNNING  [x] request cancel and wait"
         }
     } else if zh {
-        " 软件  [i] 清单  [Space] 选择  [a] 全选  [v] 预览  [r] 恢复审计  [Enter] 确认  [/] 搜索  [p] 语言  [q] 退出"
+        " 软件  [F2] 软件操作  [i] 清单  [Space] 选择  [a] 全选  [v] 预览  [r] 恢复审计  [Enter] 确认  [/] 搜索  [p] 语言  [q] 退出"
     } else {
-        " SOFTWARE  [i] inventory  [Space] select  [a] all  [v] preview  [r] recover audit  [Enter] confirm  [/] search  [p] language  [q] quit"
+        " SOFTWARE  [F2] Actions  [i] inventory  [Space] select  [a] all  [v] preview  [r] recover audit  [Enter] confirm  [/] search  [p] language  [q] quit"
     };
     frame.render_widget(
         Paragraph::new(actions).style(Style::default().bg(FOOTER_SURFACE).fg(TEXT_STRONG)),

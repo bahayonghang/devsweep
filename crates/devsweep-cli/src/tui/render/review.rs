@@ -17,6 +17,25 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &App) {
         )
     } else {
         match app.shell.active {
+            ModeId::Clean => (
+                tr("AI review", "AI 审阅"),
+                tr(
+                    "v Provider  d Class  s Scan\nb Bundles  p Review selected",
+                    "v 提供方  d 类别  s 扫描\nb 恢复包  p 审阅所选项",
+                ),
+                {
+                    let (provider, class) = app.review.controls.selection();
+                    format!("{} / {}", provider.as_str(), class.as_str())
+                },
+            ),
+            ModeId::Software => (
+                tr("Software actions", "软件操作"),
+                tr(
+                    "u Updates  s Startup  l Leftovers\np Review selected",
+                    "u 更新  s 启动项  l 卸载残留\np 审阅所选项",
+                ),
+                String::new(),
+            ),
             ModeId::Analyze => (
                 tr("Analyze actions", "分析操作"),
                 tr(
@@ -104,13 +123,29 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &App) {
             .block(panel_block(title)),
         head,
     );
-    let mut lines: Vec<_> = app
-        .review
-        .output
-        .lines
-        .iter()
-        .map(|s| Line::from(crate::tui::display::sanitize_display_text(s)))
-        .collect();
+    let rows = &app.review.output.rows;
+    let first = app.review.controls.cursor.saturating_sub(2);
+    let mut lines = Vec::new();
+    for (index, row) in rows.iter().enumerate().skip(first).take(5) {
+        let mark = if index == app.review.controls.cursor {
+            ">"
+        } else {
+            " "
+        };
+        lines.push(Line::from(format!(
+            "{mark} [{}/{}] {}",
+            index + 1,
+            rows.len(),
+            crate::tui::display::sanitize_display_text(&row.label)
+        )));
+    }
+    lines.extend(
+        app.review
+            .output
+            .lines
+            .iter()
+            .map(|s| Line::from(crate::tui::display::sanitize_display_text(s))),
+    );
     if let Some(digest) = &app.review.output.digest {
         lines.push(Line::from(digest.as_str()));
     }

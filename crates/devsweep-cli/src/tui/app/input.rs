@@ -30,13 +30,11 @@ impl App {
         if key.code == KeyCode::F(2)
             && !(self.shell.active == ModeId::Optimize
                 && self.optimize.phase == OptimizePhase::Confirming)
+            && !(self.shell.active == ModeId::Software
+                && self.software.phase == SoftwarePhase::Confirming)
             && self.overlay == Overlay::None
             && !self.filter_active
             && !self.language_settings.open
-            && matches!(
-                self.shell.active,
-                ModeId::Analyze | ModeId::Optimize | ModeId::Status
-            )
         {
             self.review.open = true;
             return Vec::new();

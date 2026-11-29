@@ -169,7 +169,8 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-cli/src/tui/terminal.rs` - raw-mode and alternate-screen lifecycle.
 - `crates/devsweep-cli/src/tui/display.rs` - pure presentation shared by state and rendering.
 - `crates/devsweep-cli/src/tui/app/` - app state, reducer transitions, selection, jobs, and tests.
-- `tui/app/review.rs`, `tui/runtime/review.rs` and `tui/render/review.rs` - keyboard review, core action dispatch and result display for Analyze, Status, Optimize and cumulative History under `crates/devsweep-cli/src/`.
+- `tui/app/review/domains.rs` and `tui/runtime/review/domains.rs` - Clean AI and Software query rows, saved plans and domain-specific confirmation.
+- `tui/app/review.rs`, `tui/runtime/review.rs` and `tui/render/review.rs` - keyboard review, core action dispatch and result display for all five pages and cumulative History under `crates/devsweep-cli/src/`.
 - `crates/devsweep-cli/src/tui/runtime/mod.rs` - event loop, effects, channels, cancellation, and
   cleanup single-flight.
 - `crates/devsweep-cli/src/tui/runtime/workers.rs` - worker execution and event translation.
