@@ -100,6 +100,7 @@ pub(crate) struct EntryMeta {
     pub kind: AnalyzeNodeKind,
     pub size: u64,
     pub mtime_ms: Option<u64>,
+    pub last_accessed_ms: Option<u64>,
     pub object_id: Option<ObjectId>,
     pub size_unstable: bool,
 }
@@ -115,6 +116,7 @@ pub(crate) trait AnalyzeFs: Send + Sync {
 #[derive(Debug, Default)]
 pub(crate) struct NativeFs {
     probe: SystemPathReparseProbe,
+    access_volume: Option<String>,
 }
 
 impl AnalyzeFs for NativeFs {
@@ -133,6 +135,7 @@ impl AnalyzeFs for NativeFs {
         let object_id = object_id.ok();
         match safety {
             PathSafety::ReparsePoint { .. } => Ok(EntryMeta {
+                last_accessed_ms: None,
                 kind: AnalyzeNodeKind::Reparse,
                 size: metadata.len(),
                 mtime_ms,
@@ -140,6 +143,7 @@ impl AnalyzeFs for NativeFs {
                 size_unstable: false,
             }),
             PathSafety::Unverified { .. } => Ok(EntryMeta {
+                last_accessed_ms: None,
                 kind: AnalyzeNodeKind::Reparse,
                 size: metadata.len(),
                 mtime_ms,
@@ -147,6 +151,7 @@ impl AnalyzeFs for NativeFs {
                 size_unstable: false,
             }),
             PathSafety::Safe if metadata.is_dir() => Ok(EntryMeta {
+                last_accessed_ms: None,
                 kind: AnalyzeNodeKind::Directory,
                 size: 0,
                 mtime_ms,
@@ -159,7 +164,15 @@ impl AnalyzeFs for NativeFs {
                 // observed length so an unstable file is always a lower bound.
                 let verified = std::fs::symlink_metadata(path).map_err(map_io)?;
                 let size_unstable = verified.len() != metadata.len();
+                let last_accessed_ms = object_id
+                    .as_ref()
+                    .and_then(|id| id.0.split_once(':'))
+                    .filter(|(serial, _)| self.access_volume.as_deref() == Some(*serial))
+                    .and_then(|_| metadata.accessed().ok())
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .and_then(|age| u64::try_from(age.as_millis()).ok());
                 Ok(EntryMeta {
+                    last_accessed_ms,
                     kind: AnalyzeNodeKind::File,
                     size: verified.len().min(metadata.len()),
                     mtime_ms,
@@ -407,7 +420,11 @@ pub fn analyze_path(
     cancel: Option<&FlagCancelObserver>,
     progress: Option<&mut dyn FnMut(AnalyzeProgressV1)>,
 ) -> Result<AnalyzeRunOutcome> {
-    analyze_with_fs(root, &NativeFs::default(), cancel, progress)
+    let fs = NativeFs {
+        access_volume: super::access_time::recording_volume(root),
+        ..NativeFs::default()
+    };
+    analyze_with_fs(root, &fs, cancel, progress)
 }
 
 pub(crate) fn analyze_with_fs(
@@ -696,6 +713,7 @@ fn try_store_node(
         evidence: AnalyzeEvidence::Complete,
         warnings: Vec::new(),
         mtime_ms,
+        last_accessed_ms: None,
     });
     if let Some(parent) = parent_id
         && let Some(parent_node) = state.nodes.get_mut(parent as usize)
@@ -738,6 +756,7 @@ fn apply_meta(state: &mut WalkState, id: u32, meta: &EntryMeta, path: &Path) {
             if let Some(node) = state.nodes.get_mut(id as usize) {
                 node.kind = AnalyzeNodeKind::File;
                 node.mtime_ms = meta.mtime_ms;
+                node.last_accessed_ms = meta.last_accessed_ms;
             }
             if let Some(object_id) = &meta.object_id {
                 if let Some(&owner) = state.file_owners.get(object_id) {
@@ -873,7 +892,13 @@ fn hit_budget(state: &mut WalkState, nearest: Option<u32>) {
             }
         }
     }
-    state.work.clear();
+    discard_unvisited(state);
+}
+
+fn discard_unvisited(state: &mut WalkState) {
+    for item in state.work.drain(..) {
+        state.incomplete.insert(item.parent_id);
+    }
 }
 
 fn mark_incomplete_chain(state: &mut WalkState, mut id: u32) {
@@ -959,7 +984,7 @@ fn request_worker_cancel(mutex: &Mutex<WalkState>, condvar: &Condvar) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     state.stop = StopReason::Canceled;
-    state.work.clear();
+    discard_unvisited(&mut state);
     condvar.notify_all();
 }
 
@@ -1025,6 +1050,7 @@ fn process_item(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.stop = StopReason::Canceled;
         state.budget.refund(item.cost);
+        state.incomplete.insert(item.parent_id);
         state.in_flight = state.in_flight.saturating_sub(1);
         condvar.notify_all();
         return;
@@ -1034,6 +1060,9 @@ fn process_item(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     state.budget.refund(item.cost);
+    if state.stop != StopReason::None {
+        state.incomplete.insert(item.parent_id);
+    }
     match observed {
         Observe::Canceled => {
             state.stop = StopReason::Canceled;
@@ -1097,6 +1126,13 @@ fn process_item(
 }
 
 fn finalize_rollup(state: &mut WalkState) {
+    // Seed the maximum only for nonempty directories. Each represented child
+    // contributes its timestamp or invalidates the aggregate.
+    for node in &mut state.nodes {
+        if node.kind == AnalyzeNodeKind::Directory && node.immediate_count > 0 {
+            node.last_accessed_ms = Some(0);
+        }
+    }
     for id in (0..state.nodes.len()).rev() {
         let parent_id = state.nodes[id].parent_id;
         let bytes = state.nodes[id].bytes;
@@ -1107,10 +1143,18 @@ fn finalize_rollup(state: &mut WalkState) {
                 _ => AnalyzeEvidence::Incomplete,
             };
         }
+        if state.nodes[id].evidence != AnalyzeEvidence::Complete {
+            state.nodes[id].last_accessed_ms = None;
+        }
+        let accessed = state.nodes[id].last_accessed_ms;
         if let Some(parent) = parent_id
             && let Some(parent_node) = state.nodes.get_mut(parent as usize)
         {
             parent_node.bytes = parent_node.bytes.saturating_add(bytes);
+            parent_node.last_accessed_ms = parent_node
+                .last_accessed_ms
+                .zip(accessed)
+                .map(|(previous, child)| previous.max(child));
             parent_node.recursive_count = parent_node
                 .recursive_count
                 .saturating_add(1)
@@ -1204,6 +1248,7 @@ mod test_fs {
                     kind: AnalyzeNodeKind::File,
                     size: 4096,
                     mtime_ms: Some(1),
+                    last_accessed_ms: None,
                     object_id: Some(ObjectId("vol:link".to_string())),
                     size_unstable: false,
                 }),
@@ -1211,6 +1256,7 @@ mod test_fs {
                     kind: AnalyzeNodeKind::File,
                     size: 8,
                     mtime_ms: Some(1),
+                    last_accessed_ms: None,
                     object_id: Some(ObjectId(format!("vol:{}", parts.join("/")))),
                     size_unstable: true,
                 }),
@@ -1356,6 +1402,7 @@ mod test_fs {
             kind: AnalyzeNodeKind::Directory,
             size: 0,
             mtime_ms: Some(1),
+            last_accessed_ms: None,
             object_id: Some(ObjectId(format!("dir:{}", parts.join("/")))),
             size_unstable: false,
         }
@@ -1366,6 +1413,7 @@ mod test_fs {
             kind: AnalyzeNodeKind::File,
             size,
             mtime_ms: Some(1),
+            last_accessed_ms: None,
             object_id: Some(ObjectId(format!("file:{}", parts.join("/")))),
             size_unstable: false,
         }
@@ -1403,6 +1451,7 @@ mod test_fs {
             kind: AnalyzeNodeKind::File,
             size,
             mtime_ms: Some(1_700_000_000_000),
+            last_accessed_ms: None,
             object_id: Some(ObjectId(id.to_string())),
             size_unstable: false,
         }
@@ -1413,6 +1462,7 @@ mod test_fs {
             kind: AnalyzeNodeKind::Directory,
             size: 0,
             mtime_ms: Some(1_700_000_000_000),
+            last_accessed_ms: None,
             object_id: Some(ObjectId(id.to_string())),
             size_unstable: false,
         }
@@ -1423,6 +1473,7 @@ mod test_fs {
             kind: AnalyzeNodeKind::Reparse,
             size,
             mtime_ms: Some(1),
+            last_accessed_ms: None,
             object_id: Some(ObjectId(id.to_string())),
             size_unstable: false,
         }

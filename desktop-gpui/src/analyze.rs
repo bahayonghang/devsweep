@@ -365,6 +365,7 @@ mod tests {
             evidence,
             warnings,
             mtime_ms: None,
+            last_accessed_ms: None,
         }
     }
 

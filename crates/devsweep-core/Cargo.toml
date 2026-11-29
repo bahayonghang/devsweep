@@ -35,6 +35,7 @@ windows = { version = "=0.62.2", features = [
     "Win32_System_WinRT",
 ] }
 windows-sys = { version = "0.61.2", features = [
+    "Win32_System_Registry",
     # Status: D3DKMT adapter names (gdi32 thunks, read-only).
     "Wdk_Graphics_Direct3D",
     "Wdk_Storage_FileSystem",

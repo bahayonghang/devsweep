@@ -2,12 +2,15 @@
 //! authority. `actions` rebuilds node paths from a retained snapshot for the
 //! Explorer reveal and the confirmed `analyze.trash` Recycle Bin move.
 
+mod access_time;
 mod actions;
 mod largest;
 mod model;
 mod observe;
 mod saved;
 mod walker;
+
+pub use access_time::unused_days;
 
 pub use actions::{
     ANALYZE_TRASH_RULE_ID, ANALYZE_TRASH_VERSION, AnalyzeActionError, AnalyzeTrashExecutionRequest,

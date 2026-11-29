@@ -93,6 +93,18 @@ pub(crate) fn roots(locale: Locale, report: &AnalyzeRootsV1) -> Result<String, C
     Ok(lines.join("\n"))
 }
 
+fn unused(locale: Locale, timestamp: Option<u64>) -> Result<String, CatalogueError> {
+    match devsweep_core::analysis::unused_days(timestamp, std::time::SystemTime::now()) {
+        Some(days) => render(
+            locale,
+            "analyze.cli.unused.days",
+            &[("days", &days.to_string())],
+            None,
+        ),
+        None => render(locale, "analyze.cli.unused.unknown", &[], None),
+    }
+}
+
 pub(crate) fn largest(locale: Locale, report: &AnalyzeLargestV1) -> Result<String, CatalogueError> {
     let mut lines = vec![render(
         locale,
@@ -115,7 +127,7 @@ pub(crate) fn largest(locale: Locale, report: &AnalyzeLargestV1) -> Result<Strin
         } else {
             "analyze.cli.largest.lower_bound"
         };
-        lines.push(render(
+        let row = render(
             locale,
             key,
             &[
@@ -124,7 +136,11 @@ pub(crate) fn largest(locale: Locale, report: &AnalyzeLargestV1) -> Result<Strin
                 ("bytes", &format_binary_bytes(file.bytes)),
             ],
             None,
-        )?);
+        )?;
+        lines.push(format!(
+            "{row} · {}",
+            unused(locale, file.last_accessed_ms)?
+        ));
     }
     Ok(lines.join("\n"))
 }
@@ -149,7 +165,7 @@ pub(crate) fn list_children(
     for child in &page.children {
         let node = child.id.to_string();
         let bytes = format_binary_bytes(child.bytes);
-        lines.push(render(
+        let row = render(
             locale,
             "analyze.cli.list.item",
             &[
@@ -158,7 +174,11 @@ pub(crate) fn list_children(
                 ("node", node.as_str()),
             ],
             None,
-        )?);
+        )?;
+        lines.push(format!(
+            "{row} · {}",
+            unused(locale, child.last_accessed_ms)?
+        ));
     }
     Ok(lines.join("\n"))
 }
@@ -179,6 +199,7 @@ pub(crate) fn explain(
     };
     let owners = explanation.lock.owners.len().to_string();
     Ok([
+        unused(locale, explanation.last_accessed_ms)?,
         render(
             locale,
             "analyze.cli.explain.line",

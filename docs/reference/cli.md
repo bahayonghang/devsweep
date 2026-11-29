@@ -103,6 +103,14 @@ folder has its own failed coverage row. An explicit `--root` conflicts with
 
 ## Analyze, Status, and History
 
+Analyze list, largest and explain report days since the last recorded access.
+On a local NTFS volume, DevSweep checks the Windows access-time policy and
+the file's volume identity. A directory shows the newest access among its
+children only when their evidence is complete. Missing timestamps, unreadable
+children and older V1 snapshots show unknown. JSON reports Unix milliseconds
+in `last_accessed_ms`. Windows may defer timestamp updates by up to one hour.
+[Windows access-time policy](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/4e3695bd-7574-4f24-a223-b4679c065b63)
+
 | Command | Options and defaults |
 | --- | --- |
 | `analyze scan` | Required `--root <PATH>`; `--format <human|json>`; optional `--output`. This command cannot create an executable plan. |

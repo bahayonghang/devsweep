@@ -15,6 +15,8 @@ pub const ANALYZE_LARGEST_MIN_BYTES: u64 = 100 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalyzeLargestFileV1 {
+    #[serde(default)]
+    pub last_accessed_ms: Option<u64>,
     pub node_id: u32,
     pub path: String,
     pub bytes: u64,
@@ -91,11 +93,15 @@ pub fn largest_analyze_files(
     let files = best
         .into_sorted_vec()
         .into_iter()
-        .map(|(Reverse(bytes), path, node_id)| AnalyzeLargestFileV1 {
-            node_id,
-            path,
-            bytes,
-            evidence: index.node(node_id).expect("validated index").evidence,
+        .map(|(Reverse(bytes), path, node_id)| {
+            let node = index.node(node_id).expect("validated index");
+            AnalyzeLargestFileV1 {
+                node_id,
+                path,
+                bytes,
+                evidence: node.evidence,
+                last_accessed_ms: node.last_accessed_ms,
+            }
         })
         .collect();
     Ok(AnalyzeLargestV1 {
