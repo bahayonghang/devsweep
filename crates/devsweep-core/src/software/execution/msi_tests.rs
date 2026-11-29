@@ -193,6 +193,7 @@ impl Fixture {
                 registrations: registration.clone(),
                 tool: tool.clone(),
                 process: process.clone(),
+                wait: Arc::new(ScriptedInstaller::idle()),
             },
             live_inventory: live,
             audit_path: Some(temp.path().join("audit/software.jsonl")),
@@ -310,9 +311,12 @@ fn msi_refuses_unconfirmed_stale_registration_restriction_and_binary_without_pro
         assert!(
             result.is_err()
                 || result.unwrap().outcomes[0].outcome
-                    == SoftwareExecutionOutcome::UnknownAfterDispatch
+                    == SoftwareExecutionOutcome::CanceledBeforeStart
         );
         assert_eq!(fixture.calls(), 0);
+        let audit = std::fs::read_to_string(fixture.executor.audit_path.as_ref().unwrap())
+            .unwrap_or_default();
+        assert!(!audit.contains("dispatch_started"));
     }
     let fixture = Fixture::new(
         ProcessStatus::Success,
@@ -549,4 +553,216 @@ fn msi_releases_cache_for_installer_maintenance_but_retains_tool_binding() {
     );
     assert!(!cache.exists());
     std::fs::write(&fixture.tool.0, b"tool binding released after dispatch").unwrap();
+}
+
+struct ScriptedInstaller {
+    epoch: Instant,
+    seconds: AtomicU64,
+    busy_until: u64,
+    probe_delay: u64,
+    unavailable: bool,
+}
+impl ScriptedInstaller {
+    fn busy(seconds: u64) -> Self {
+        Self {
+            epoch: Instant::now(),
+            seconds: AtomicU64::new(0),
+            busy_until: seconds,
+            probe_delay: 0,
+            unavailable: false,
+        }
+    }
+
+    fn idle() -> Self {
+        Self::busy(0)
+    }
+}
+impl msi_wait::InstallerWait for ScriptedInstaller {
+    fn now(&self) -> Instant {
+        self.epoch + Duration::from_secs(self.seconds.load(Ordering::SeqCst))
+    }
+    fn sleep(&self, duration: Duration) {
+        self.seconds.fetch_add(duration.as_secs(), Ordering::SeqCst);
+    }
+    fn busy(&self) -> Result<bool, ()> {
+        self.seconds.fetch_add(self.probe_delay, Ordering::SeqCst);
+        if self.unavailable {
+            return Err(());
+        }
+        Ok(self.seconds.load(Ordering::SeqCst) < self.busy_until)
+    }
+}
+
+#[test]
+fn msi_busy_then_idle_revalidates_and_dispatches_once_even_for_exit_1618() {
+    for (code, outcome) in [
+        (0, SoftwareExecutionOutcome::Removed),
+        (1618, SoftwareExecutionOutcome::Failed),
+    ] {
+        let mut fixture = Fixture::new(
+            ProcessStatus::Exit { code: Some(code) },
+            SoftwareInstalledState::Absent,
+            usize::MAX,
+        );
+        fixture.executor.msi.wait = Arc::new(ScriptedInstaller::busy(3));
+        let mut progress = Vec::new();
+        let report = fixture
+            .executor
+            .execute_with_msi_progress(
+                SoftwareExecutionRequest {
+                    plan: &fixture.plan,
+                    expected_preview_digest: &fixture.digest,
+                    cancel: None,
+                    confirmed: true,
+                },
+                |event| progress.push(event),
+            )
+            .unwrap();
+        assert_eq!(
+            progress.first(),
+            Some(&MsiWaitProgress::Waiting(Duration::ZERO))
+        );
+        assert_eq!(progress.last(), Some(&MsiWaitProgress::Finished));
+        assert_eq!(fixture.calls(), 1);
+        assert_eq!(report.outcomes[0].outcome, outcome);
+        let audit = std::fs::read_to_string(fixture.executor.audit_path.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            audit
+                .lines()
+                .filter(|line| line.contains("dispatch_started"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn msi_wait_refusals_and_cancellation_have_no_dispatch_record() {
+    for scenario in ["timeout", "cancel", "unavailable", "upgrade", "ineligible"] {
+        let mut fixture = Fixture::new(
+            ProcessStatus::Success,
+            SoftwareInstalledState::Absent,
+            usize::MAX,
+        );
+        let mut installer = ScriptedInstaller::busy(if scenario == "timeout" { 601 } else { 2 });
+        installer.unavailable = scenario == "unavailable";
+        let installer = Arc::new(installer);
+        fixture.executor.msi.wait = installer.clone();
+        let flag = Arc::new(FlagCancelObserver::new());
+        let result = fixture.executor.execute_with_msi_progress(
+            SoftwareExecutionRequest {
+                plan: &fixture.plan,
+                expected_preview_digest: &fixture.digest,
+                confirmed: true,
+                cancel: Some(flag.clone()),
+            },
+            |event| {
+                if matches!(event, MsiWaitProgress::Waiting(_)) {
+                    match scenario {
+                        "cancel" => flag.request_cancel(),
+                        "upgrade" => {
+                            fixture
+                                .registration
+                                .proof
+                                .lock()
+                                .unwrap()
+                                .as_mut()
+                                .unwrap()
+                                .package_code = "{AAAAAAAA-1234-1234-1234-1234567890AB}".into()
+                        }
+                        "ineligible" => *fixture.registration.proof.lock().unwrap() = None,
+                        _ => {}
+                    }
+                }
+            },
+        );
+        match scenario {
+            "timeout" => {
+                assert!(matches!(
+                    result,
+                    Err(SoftwareExecutionError::MsiWaitTimedOut)
+                ));
+                assert_eq!(installer.seconds.load(Ordering::SeqCst), 600);
+            }
+            "cancel" => assert_eq!(
+                result.unwrap().outcomes[0].outcome,
+                SoftwareExecutionOutcome::CanceledBeforeStart
+            ),
+            "unavailable" => assert!(matches!(
+                result,
+                Err(SoftwareExecutionError::MsiWaitUnavailable)
+            )),
+            _ => assert!(matches!(result, Err(SoftwareExecutionError::Plan(_)))),
+        }
+        assert_eq!(fixture.calls(), 0, "{scenario}");
+        let audit = std::fs::read_to_string(fixture.executor.audit_path.as_ref().unwrap())
+            .unwrap_or_default();
+        assert!(!audit.contains("dispatch_started"), "{scenario}");
+    }
+}
+
+#[test]
+fn an_idle_observation_returning_at_the_wait_deadline_cannot_dispatch() {
+    let mut fixture = Fixture::new(
+        ProcessStatus::Success,
+        SoftwareInstalledState::Absent,
+        usize::MAX,
+    );
+    let mut installer = ScriptedInstaller::idle();
+    installer.probe_delay = 600;
+    fixture.executor.msi.wait = Arc::new(installer);
+    assert!(matches!(
+        fixture.execute(),
+        Err(SoftwareExecutionError::MsiWaitTimedOut)
+    ));
+    assert_eq!(fixture.calls(), 0);
+}
+
+#[test]
+fn msi_wait_requires_the_selected_inventory_row_to_still_be_eligible() {
+    struct ChangingInventory {
+        first: Mutex<Option<SoftwareInventoryV1>>,
+        replaced: SoftwareInventoryV1,
+    }
+    impl LiveSoftwareInventory for ChangingInventory {
+        fn inventory(&self) -> Result<SoftwareInventoryV1, SoftwareExecutionError> {
+            Ok(self
+                .first
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| self.replaced.clone()))
+        }
+    }
+    for removed in [true, false] {
+        let mut fixture = Fixture::new(
+            ProcessStatus::Success,
+            SoftwareInstalledState::Absent,
+            usize::MAX,
+        );
+        let before = fixture.executor.live_inventory.inventory().unwrap();
+        let mut replaced = before.clone();
+        if removed {
+            replaced.entries.clear();
+        } else {
+            replaced.entries[0].eligibility = SoftwareEligibility {
+                state: SoftwareEligibilityState::Manual,
+                reason: SoftwareEligibilityReason::HiddenEntry,
+            };
+        }
+        replaced.fingerprint = software_inventory_fingerprint(&replaced).unwrap();
+        fixture.executor.live_inventory = Arc::new(ChangingInventory {
+            first: Mutex::new(Some(before)),
+            replaced,
+        });
+        fixture.executor.msi.wait = Arc::new(ScriptedInstaller::busy(1));
+        assert!(matches!(
+            fixture.execute(),
+            Err(SoftwareExecutionError::Plan(_))
+        ));
+        assert_eq!(fixture.calls(), 0);
+        let audit = std::fs::read_to_string(fixture.executor.audit_path.as_ref().unwrap())
+            .unwrap_or_default();
+        assert!(!audit.contains("dispatch_started"));
+    }
 }

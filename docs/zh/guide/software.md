@@ -2,7 +2,7 @@
 
 软件模式在不把显示名称、发布者文本、注册表卸载字符串或安装路径提升为清理权限的前提下，收集已安装软件证据。请以标准用户运行；此流程不会请求管理员权限。
 
-CLI 和桌面可审阅状态正常的当前用户 MSIX、已核验的非托管当前用户 MSI，以及符合条件的 Steam 游戏。普通 ARP 条目交给 Windows 设置处理。每一行都会明确标注“报告估计”“实测安装位置”“部分下限”或“未知”大小。由于 V1 没有受支持的精确来源，最近使用时间始终显示为未知。
+CLI 和桌面可审阅状态正常的当前用户 MSIX、已核验的非托管当前用户 MSI，以及符合条件的 Steam 游戏。普通 ARP 条目交给 Windows 设置处理。计算机范围或受管理的 MSI 需要手动管理。每一行都会明确标注“报告估计”“实测安装位置”“部分下限”或“未知”大小。由于 V1 没有受支持的精确来源，最近使用时间始终显示为未知。
 
 Software 与 Clean 使用同一条授权链：
 
@@ -16,7 +16,7 @@ devsweep software plan --inventory inventory.json --select SOFTWARE_ID --output 
 devsweep software preview --plan software-plan.json
 ```
 
-从 V1 清单信封中的 `data.entries[].id` 读取 `SOFTWARE_ID`。选择符合条件的当前用户条目。Steam 游戏在审阅中显示“交给 Steam”，请在 Steam 中确认卸载。DevSweep 每 2 秒检查同一 Windows 登记，最长 10 分钟。在 Steam 中取消后，结果为仍已安装；登记无法读取或发生冲突时，结果为未知。Steam 卸载结果不会授予移动游戏目录的权限。
+从 V1 清单信封中的 `data.entries[].id` 读取 `SOFTWARE_ID`。选择符合条件的当前用户条目。每份 MSI 计划可选择一个符合条件的产品。Steam 游戏在审阅中显示“交给 Steam”，请在 Steam 中确认卸载。DevSweep 每 2 秒检查同一 Windows 登记，最长 10 分钟。在 Steam 中取消后，结果为仍已安装；登记无法读取或发生冲突时，结果为未知。Steam 卸载结果不会授予移动游戏目录的权限。
 
 卸载不可逆。DevSweep 无法还原或重新安装已移除的软件。清单中的大小是证据，不代表卸载后必然释放同等容量。用 `--help` 核对契约；不要把 uninstall 当作首次运行或文档检查命令：
 
@@ -26,6 +26,8 @@ devsweep software uninstall --plan software-plan.json --preview-digest sha256:DI
 ```
 
 每个精确标识只会得到一个封闭终态：已移除、需要重启、仍存在、失败或分派后未知；分派前取消单独记录。应用重启后会根据软件审计日志重新查询中断的分派，不会再次执行移除。日志只写入 `%LOCALAPPDATA%\DevSweep\audit\v1\software.jsonl`。不会使用或导入遗留的 `%APPDATA%\devsweep\audit.jsonl`。
+
+Windows Installer 正忙时，MSI 卸载最多等待十分钟。命令行人类模式在标准错误流显示已等待时间，可按 Ctrl+C 或在桌面审阅中取消。JSON 标准输出只有一份结果文档。等待结束后会重新校验实时预览、登记和系统工具。超时、取消、无法判断状态或授权变化都会阻止派发。若实际派发后收到退出码 1618，记录为卸载失败，不重试。
 
 在原生构建中验证卸载前，必须使用由用户确认的可丢弃 MSIX 目标。清单与预览是只读操作；不得随意选择已安装软件作为卸载测试目标。
 

@@ -57,7 +57,7 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 | `software inventory` | `--source <all|arp|msi|msix>`（默认 `all`）；`--format <human|json>`；可选 `--output`。 |
 | `software plan` | 必需 `--inventory <FILE>`、一个或多个 `--select <SOFTWARE_ID>` 和新建的 `--output <FILE>`。 |
 | `software preview` | 必需 `--plan <FILE>`；`--format <human|json>`；可选 `--output`。 |
-| `software uninstall` | 必需 `--plan <FILE>`、预览摘要和 `--confirm`；`--format <human|json>`；可选 `--output`。后续仅允许当前用户 MSIX 执行器实际派发，MSI 只盘点并人工处置。 |
+| `software uninstall` | 必需 `--plan <FILE>`、预览摘要和 `--confirm`；`--format <human|json>`；可选 `--output`。可派发符合条件的当前用户 MSIX 和当前用户非托管 MSI。Windows Installer 忙碌时，人类模式在标准错误流显示进度，可按 Ctrl+C 取消。 |
 | `software updates check` | 可选 `--inventory <FILE>`；`--format <human|json>`；可选 `--output`。只读，不安装更新。 |
 | `software updates plan` | 必需 `--package-id <PACKAGE_ID>`、`--source <SOURCE>`、`--available-version <VERSION>` 和新建的 `--output <FILE>`。可选 `--provider <PROGRAM>`（默认 `winget`）。一次只规划一个软件包。 |
 | `software updates preview` | 必需 `--plan <FILE>`。可选 `--provider <PROGRAM>`。`--format <human|json>`；可选 `--output`。 |

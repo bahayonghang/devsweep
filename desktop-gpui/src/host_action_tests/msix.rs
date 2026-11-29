@@ -1,11 +1,12 @@
 //! Normal Software row → review → confirmed worker, using a private test adapter.
 use super::*;
 use devsweep_core::software::*;
-use std::sync::Mutex;
+use std::{sync::Mutex, time::Duration};
 
 pub(super) struct Fixture {
     inventory: Mutex<SoftwareInventoryV1>,
     calls: AtomicU32,
+    wait: std::sync::atomic::AtomicBool,
     outcome: SoftwareExecutionOutcome,
     msi_exit: Option<u32>,
 }
@@ -79,6 +80,7 @@ impl Fixture {
         let fixture = Arc::new(Self {
             inventory: Mutex::new(inventory.clone()),
             calls: AtomicU32::new(0),
+            wait: false.into(),
             outcome,
             msi_exit,
         });
@@ -106,6 +108,29 @@ impl ActionExecutor for Fixture {
             plan: Plan::Uninstall(plan),
             digest,
         })
+    }
+    fn execute_cancellable(
+        &self,
+        prepared: &Prepared,
+        confirmed: bool,
+        cancel: &Arc<FlagCancelObserver>,
+        progress: &host_review::MsiWaitStatus,
+    ) -> Result<ActionResult, String> {
+        if self.wait.load(Ordering::SeqCst) {
+            assert!(confirmed);
+            progress.observe(MsiWaitProgress::Waiting(Duration::from_secs(12)));
+            let deadline = std::time::Instant::now() + Duration::from_secs(90);
+            while !cancel.is_cancel_requested() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "fixture wait was never canceled"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            progress.observe(MsiWaitProgress::Finished);
+            return Err("canceled_before_start".into());
+        }
+        self.execute(prepared, confirmed)
     }
     fn execute(&self, prepared: &Prepared, confirmed: bool) -> Result<ActionResult, String> {
         let (HostIntent::Uninstall(row), Plan::Uninstall(plan)) =
@@ -413,5 +438,41 @@ fn steam_review_reports_wait_and_never_offers_leftovers() {
         apply_one(&mut session);
         assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
         assert!(!session.can_review_leftovers());
+    }
+}
+
+pub(super) fn waiting_session(
+    locale: Locale,
+) -> (Session, Arc<Fixture>, std::thread::JoinHandle<JobResult>) {
+    let (mut session, fixture, id) = Fixture::msi(SoftwareExecutionOutcome::Removed, 0);
+    fixture.wait.store(true, Ordering::SeqCst);
+    session.set_locale(locale);
+    session.activate_mode_row(Mode::Software, id);
+    apply_one(&mut session);
+    assert!(session.host_confirm(true));
+    let job = session.take_jobs().pop().unwrap();
+    let worker = std::thread::spawn(move || job.run());
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while session.host_review.msi_wait.elapsed().is_none() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    (session, fixture, worker)
+}
+
+#[test]
+fn msi_wait_in_review_is_localized_and_cancel_stops_the_worker_before_dispatch() {
+    for (locale, expected) in [
+        (Locale::En, "Waiting for Windows Installer"),
+        (Locale::ZhCn, "正在等待 Windows Installer"),
+    ] {
+        let (mut session, fixture, worker) = waiting_session(locale);
+        assert!(session.host_review_lines().join(" ").contains(expected));
+        session.host_cancel();
+        let JobResult::HostExecute { results, .. } = worker.join().unwrap() else {
+            panic!("expected execution result")
+        };
+        assert_eq!(results[0].code, "canceled_before_start");
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
     }
 }

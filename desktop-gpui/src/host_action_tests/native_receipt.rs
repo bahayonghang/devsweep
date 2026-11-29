@@ -23,6 +23,16 @@ fn native_host_review_receipt() {
         "dark" => DesktopTheme::Dark,
         _ => panic!("unknown theme"),
     };
+    if *action == "msi" && *stage == "waiting" {
+        let (mut session, _fixture, worker) = super::msix::waiting_session(locale);
+        session.set_theme(theme);
+        crate::view::run_host_receipt(session);
+        let JobResult::HostExecute { results, .. } = worker.join().unwrap() else {
+            panic!("expected MSI worker")
+        };
+        assert_eq!(results[0].code, "canceled_before_start");
+        return;
+    }
     assert!(matches!(*stage, "review" | "result"));
     let mut session = match *action {
         "steam" => {

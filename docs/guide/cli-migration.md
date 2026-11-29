@@ -23,7 +23,7 @@ New roots with no old equivalent:
 
 | Invocation | Disposition |
 | --- | --- |
-| `devsweep software {inventory,plan,preview,uninstall}` | Separate Software domain. Only exact current-user MSIX identities can execute. Every MSI remains visible and manual. |
+| `devsweep software {inventory,plan,preview,uninstall}` | Separate Software domain. Eligible current-user MSIX packages and unmanaged current-user MSI products require a live digest and confirmation. MSI execution waits up to ten minutes for Windows Installer before rechecking authority. |
 | `devsweep optimize {list,plan,preview,run}` | Closed eight-entry catalogue. `dns.flush` runs here; Settings ids launch a frozen URI; guidance ids cannot be planned. |
 | `devsweep status {snapshot,live}` | Read-only metrics. `status live --format human` requires a TTY; NDJSON is the non-interactive stream. |
 | `devsweep history {list,show}` | Read-only inspection of the fixed V1 audit stores. Unknown or newer schema versions are preserved and never executed. |

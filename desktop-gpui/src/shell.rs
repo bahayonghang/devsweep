@@ -1245,6 +1245,7 @@ pub enum BackgroundJob {
     HostExecute {
         generation: u64,
         prepared: Vec<host_review::Prepared>,
+        progress: host_review::MsiWaitStatus,
         executor: Arc<dyn ActionExecutor>,
         cancel: Arc<FlagCancelObserver>,
     },
@@ -1419,9 +1420,10 @@ impl BackgroundJob {
                 prepared,
                 executor,
                 cancel,
+                progress,
             } => JobResult::HostExecute {
                 generation,
-                results: host_review::run_actions(executor.clone(), prepared, &cancel),
+                results: host_review::run_actions(executor.clone(), prepared, &cancel, &progress),
                 awake: executor.query_awake(),
             },
             Self::SoftwareIcons {
@@ -2909,6 +2911,7 @@ impl Session {
         let cancel = Arc::new(FlagCancelObserver::new());
         self.host_job = Some((generation, cancel.clone()));
         self.jobs.push(BackgroundJob::HostExecute {
+            progress: self.host_review.msi_wait.clone(),
             generation,
             prepared,
             executor,

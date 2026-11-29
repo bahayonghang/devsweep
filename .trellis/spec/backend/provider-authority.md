@@ -147,7 +147,7 @@ The GPUI Software worker passes one exact current-user MSIX, unmanaged MSI
 or eligible Steam selector to core live inventory, preview and execution. A file-loaded
 inventory cannot supply a production uninstall intent. MSI review binds the
 observed user registration and tool evidence. Execution reacquires authority
-through the same core executor as the CLI. Ordinary ARP entries use the fixed
+through the same core executor as the CLI. Current-user unmanaged MSI waits up to ten minutes for Installer idle. Cancellation, timeout, unknown mutex state or changed registration prevents dispatch. A process exit of 1618 after dispatch is audited as failure. Ordinary ARP uses only the fixed
 `ms-settings:appsfeatures` URI. Neither ARP metadata nor display strings enter
 an executable or clipboard plan command.
 

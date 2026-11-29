@@ -64,7 +64,7 @@ folder has its own failed coverage row. An explicit `--root` conflicts with
 | `software inventory` | `--source <all|arp|msi|msix>` (default `all`); `--format <human|json>`; optional `--output`. |
 | `software plan` | Required `--inventory <FILE>`, one or more `--select <SOFTWARE_ID>`, and create-new `--output <FILE>`. |
 | `software preview` | Required `--plan <FILE>`; `--format <human|json>`; optional `--output`. |
-| `software uninstall` | Required `--plan <FILE>`, preview digest, and `--confirm`; `--format <human|json>`; optional `--output`. Only the current-user MSIX executor may eventually dispatch; MSI remains inventory/manual-disposition only. |
+| `software uninstall` | Required `--plan <FILE>`, preview digest, and `--confirm`; `--format <human|json>`; optional `--output`. Eligible current-user MSIX and unmanaged current-user MSI can dispatch. While Windows Installer is busy, the human CLI reports the wait on stderr and Ctrl+C cancels it. |
 | `software updates check` | Optional `--inventory <FILE>`; `--format <human|json>`; optional `--output`. Read-only. This command does not install updates. |
 | `software updates plan` | Required `--package-id <PACKAGE_ID>`, `--source <SOURCE>`, `--available-version <VERSION>`, and create-new `--output <FILE>`. Optional `--provider <PROGRAM>` (default `winget`). One package only. |
 | `software updates preview` | Required `--plan <FILE>`. Optional `--provider <PROGRAM>`. `--format <human|json>`; optional `--output`. |

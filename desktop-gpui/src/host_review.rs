@@ -184,6 +184,7 @@ pub trait ActionExecutor: Send + Sync {
         prepared: &Prepared,
         confirmed: bool,
         cancel: &Arc<FlagCancelObserver>,
+        _progress: &MsiWaitStatus,
     ) -> Result<ActionResult, String> {
         if cancel.is_cancel_requested() {
             return Err("canceled_before_start".to_string());
@@ -401,7 +402,12 @@ impl ActionExecutor for CoreExecutor {
     }
 
     fn execute(&self, prepared: &Prepared, confirmed: bool) -> Result<ActionResult, String> {
-        self.execute_cancellable(prepared, confirmed, &Arc::default())
+        self.execute_cancellable(
+            prepared,
+            confirmed,
+            &Arc::default(),
+            &MsiWaitStatus::default(),
+        )
     }
 
     fn execute_cancellable(
@@ -409,6 +415,7 @@ impl ActionExecutor for CoreExecutor {
         prepared: &Prepared,
         confirmed: bool,
         cancel: &Arc<FlagCancelObserver>,
+        progress: &MsiWaitStatus,
     ) -> Result<ActionResult, String> {
         if !confirmed {
             return Err("confirmation_required".to_string());
@@ -435,7 +442,10 @@ impl ActionExecutor for CoreExecutor {
                         &prepared.digest,
                         confirmed,
                         Arc::clone(cancel),
-                        |request| software::SoftwareExecutor::default().execute(request),
+                        |request| {
+                            software::SoftwareExecutor::default()
+                                .execute_with_msi_progress(request, |event| progress.observe(event))
+                        },
                     );
                 }
                 (Intent::Process { pid, name }, Plan::Process(plan)) => {
@@ -606,10 +616,27 @@ pub enum Phase {
     Finished,
 }
 
+#[derive(Clone, Default)]
+pub struct MsiWaitStatus(Arc<Mutex<Option<Duration>>>);
+
+impl MsiWaitStatus {
+    pub fn observe(&self, event: software::MsiWaitProgress) {
+        *self.0.lock().expect("MSI progress") = match event {
+            software::MsiWaitProgress::Waiting(elapsed) => Some(elapsed),
+            software::MsiWaitProgress::Finished => None,
+        };
+    }
+
+    pub fn elapsed(&self) -> Option<Duration> {
+        *self.0.lock().expect("MSI progress")
+    }
+}
+
 #[derive(Default)]
 pub struct HostReview {
     pub generation: u64,
     pub phase: Phase,
+    pub msi_wait: MsiWaitStatus,
     pub prepared: Vec<Prepared>,
     pub intents: Vec<Intent>,
     pub results: Vec<ActionResult>,
@@ -624,6 +651,7 @@ impl HostReview {
         self.results.clear();
         self.error = None;
         self.phase = Phase::Idle;
+        self.msi_wait = MsiWaitStatus::default();
     }
 
     pub fn begin(&mut self, intents: Vec<Intent>) -> u64 {
@@ -714,6 +742,19 @@ impl HostReview {
             }
             .to_string(),
         ];
+        if self.phase == Phase::Running
+            && let Some(elapsed) = self.msi_wait.elapsed()
+        {
+            let seconds = elapsed.as_secs();
+            lines[0] = match locale {
+                Locale::En => {
+                    format!("Waiting for Windows Installer · {seconds}s of 600s. You can cancel.")
+                }
+                Locale::ZhCn => format!(
+                    "正在等待 Windows Installer 空闲 · 已过 {seconds} 秒，最多 600 秒。可以取消。"
+                ),
+            };
+        }
         lines.extend(self.intents.iter().map(|intent| intent.label(locale)));
         for item in &self.prepared {
             if let Plan::LeftoverChoices {
@@ -813,6 +854,7 @@ pub fn run_actions(
     executor: Arc<dyn ActionExecutor>,
     prepared: Vec<Prepared>,
     cancel: &Arc<FlagCancelObserver>,
+    progress: &MsiWaitStatus,
 ) -> Vec<ActionResult> {
     prepared
         .into_iter()
@@ -826,7 +868,7 @@ pub fn run_actions(
                 };
             }
             executor
-                .execute_cancellable(&item, true, cancel)
+                .execute_cancellable(&item, true, cancel, progress)
                 .unwrap_or_else(|code| ActionResult {
                     intent: item.intent,
                     code,
@@ -917,6 +959,16 @@ pub fn result_label(locale: Locale, code: &str) -> String {
             locale,
             "This app cannot be uninstalled here",
             "此处无法卸载该应用",
+        ),
+        "msi_wait_timed_out" => copy::pick(
+            locale,
+            "Windows Installer remained busy for ten minutes. Uninstall did not start.",
+            "Windows Installer 忙碌已满十分钟，卸载未启动。",
+        ),
+        "msi_wait_unavailable" => copy::pick(
+            locale,
+            "Windows Installer activity could not be verified. Uninstall did not start.",
+            "无法核实 Windows Installer 是否空闲，卸载未启动。",
         ),
         "software_revalidation_unavailable" => copy::pick(
             locale,
@@ -1131,7 +1183,7 @@ mod tests {
         let cancel = Arc::new(FlagCancelObserver::new());
         let prepared = run_previews(fake.as_ref(), vec![update("good"), update("bad")], &cancel)
             .expect("preview");
-        let results = run_actions(fake.clone(), prepared, &cancel);
+        let results = run_actions(fake.clone(), prepared, &cancel, &MsiWaitStatus::default());
         assert_eq!(
             results
                 .iter()
@@ -1145,7 +1197,7 @@ mod tests {
         });
         let prepared = run_previews(fake.as_ref(), vec![update("good"), update("bad")], &cancel)
             .expect("preview");
-        let results = run_actions(fake.clone(), prepared, &cancel);
+        let results = run_actions(fake.clone(), prepared, &cancel, &MsiWaitStatus::default());
         assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
         assert_eq!(results[1].code, "canceled_before_start");
     }

@@ -904,6 +904,7 @@ impl ShellView {
             .detach();
         }
         for job in self.session.take_jobs() {
+            let msi_progress = matches!(&job, crate::shell::BackgroundJob::HostExecute { .. });
             let batch_progress = matches!(&job, crate::shell::BackgroundJob::OptimizeBatch(_));
             let spawn_failure = job.spawn_failure();
             let panic_result = job.panic_result();
@@ -932,6 +933,7 @@ impl ShellView {
             }
             cx.spawn(async move |this, cx| {
                 let mut last_progress = None;
+                let mut last_msi_elapsed = None;
                 loop {
                     let ready = slot.lock().ok().and_then(|mut guard| guard.take());
                     if let Some(result) = ready {
@@ -940,6 +942,15 @@ impl ShellView {
                             cx.notify();
                         });
                         break;
+                    }
+                    if msi_progress {
+                        let _ = this.update(cx, |this, cx| {
+                            let elapsed = this.session.host_review().msi_wait.elapsed();
+                            if elapsed != last_msi_elapsed {
+                                last_msi_elapsed = elapsed;
+                                cx.notify();
+                            }
+                        });
                     }
                     if batch_progress {
                         let _ = this.update(cx, |this, cx| {
