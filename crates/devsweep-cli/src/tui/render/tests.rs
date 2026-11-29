@@ -1077,3 +1077,40 @@ fn clean_and_software_reviews_open_without_observing_or_mutating_the_host() {
         assert!(matches!(app.overlay, Overlay::QuitConfirm));
     }
 }
+
+#[test]
+fn terminal_review_cycles_standalone_providers_into_versions_only() {
+    use crate::i18n::Locale;
+    use crate::tui::{
+        app::{
+            Effect,
+            review::{ReviewRequest, domains::DomainRequest},
+        },
+        shell::{ModeId, ShellComposition},
+    };
+    use devsweep_core::ai::{AiClass, AiProvider};
+
+    for locale in [Locale::En, Locale::ZhCn] {
+        for (presses, provider) in [
+            (3, AiProvider::GithubCopilotCli),
+            (4, AiProvider::CursorAgent),
+        ] {
+            let mut app = App::with_shell(ShellComposition::for_locale(locale).unwrap());
+            app.shell.activate(ModeId::Clean);
+            assert!(app.update(key(KeyCode::F(2))).is_empty());
+            for _ in 0..presses {
+                assert!(app.update(key(KeyCode::Char('v'))).is_empty());
+            }
+            assert!(app.update(key(KeyCode::Char('d'))).is_empty());
+            assert_eq!(
+                app.review.controls.selection(),
+                (provider, AiClass::SupersededVersion)
+            );
+            assert!(render_text_with_size(&app, 48, 19).contains(provider.as_str()));
+            let jobs = app.update(key(KeyCode::Char('s')));
+            assert!(matches!(jobs.as_slice(), [Effect::Review {
+                request: ReviewRequest::Domain(DomainRequest::Scan(id, AiClass::SupersededVersion)), ..
+            }] if *id == provider));
+        }
+    }
+}

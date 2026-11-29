@@ -34,3 +34,7 @@ The standalone CLI obtained the same `sha256:` digest and one target in both hum
 | `npm ci` and `npm run docs:build` | Passed with Node 22.23.5 and npm 10.9.11. |
 
 The [English guide](../../../docs/guide/tui.md) and [Chinese guide](../../../docs/zh/guide/tui.md) document the query, review and confirmation keys.
+
+## Standalone AI version review
+
+On the integrated provider catalogue, the English and Chinese 120 × 30 native terminals opened Clean with F2, cycled to GitHub Copilot CLI and Cursor Agent, and kept the class at `superseded_version` when D was pressed. Each scan found its isolated home. Listing recovery bundles returned zero from the overridden Copilot cache and the Cursor Agent Local AppData directory. Both terminals exited normally without writing an audit journal. The 48 × 19 reducer test `terminal_review_cycles_standalone_providers_into_versions_only` also checks the scan request for each provider in both locales.

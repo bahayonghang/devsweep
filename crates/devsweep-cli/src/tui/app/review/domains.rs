@@ -48,11 +48,6 @@ pub(in crate::tui) enum DomainRequest {
     },
 }
 
-const PROVIDERS: [AiProvider; 3] = [
-    AiProvider::ClaudeCode,
-    AiProvider::Codex,
-    AiProvider::Cursor,
-];
 const CLASSES: [AiClass; 5] = [
     AiClass::RegenerableCache,
     AiClass::SupersededVersion,
@@ -70,7 +65,13 @@ pub(in crate::tui) struct DomainControls {
 
 impl DomainControls {
     pub(in crate::tui) fn selection(&self) -> (AiProvider, AiClass) {
-        (PROVIDERS[self.provider], CLASSES[self.class])
+        let provider = AiProvider::ALL[self.provider];
+        let class = if provider.versions_only() {
+            AiClass::SupersededVersion
+        } else {
+            CLASSES[self.class]
+        };
+        (provider, class)
     }
 }
 
@@ -82,8 +83,8 @@ impl App {
             KeyCode::Char('v' | 'd') if clean => {
                 let c = &mut self.review.controls;
                 if key == KeyCode::Char('v') {
-                    c.provider = (c.provider + 1) % PROVIDERS.len();
-                } else {
+                    c.provider = (c.provider + 1) % AiProvider::ALL.len();
+                } else if !provider.versions_only() {
                     c.class = (c.class + 1) % CLASSES.len();
                 }
                 c.cursor = 0;

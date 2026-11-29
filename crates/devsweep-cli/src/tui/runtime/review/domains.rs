@@ -45,11 +45,7 @@ impl DomainHost {
     fn bundle_home(&self, provider: ai::AiProvider) -> Result<PathBuf> {
         self.ai_home
             .clone()
-            .or_else(|| {
-                let user = std::env::var_os("USERPROFILE").map(PathBuf::from);
-                let data = std::env::var_os("APPDATA").map(PathBuf::from);
-                ai::default_home_path(provider, user.as_deref(), data.as_deref())
-            })
+            .or_else(|| ai::default_home_from_env(provider))
             .context("source_unavailable")
     }
     pub(super) fn run(
