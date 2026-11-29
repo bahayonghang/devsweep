@@ -7,7 +7,7 @@ use std::{
 use serde_json::{Value, json};
 
 struct Profile {
-    _temp: tempfile::TempDir,
+    temp: tempfile::TempDir,
     home: PathBuf,
     local: PathBuf,
 }
@@ -18,14 +18,14 @@ impl Profile {
         let home = temp.path().join("fixture\u{202e} home");
         let local = home.join("AppData").join("Local");
         fs::create_dir_all(local.join("Temp")).unwrap();
-        Self {
-            _temp: temp,
-            home,
-            local,
-        }
+        Self { temp, home, local }
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_locale(args, "en_US.UTF-8")
+    }
+
+    fn run_locale(&self, args: &[&str], locale: &str) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_devsweep"));
         command.env_clear();
         for key in ["SystemRoot", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT"] {
@@ -42,6 +42,8 @@ impl Profile {
             .env("LOCALAPPDATA", &self.local)
             .env("TEMP", self.local.join("Temp"))
             .env("TMP", self.local.join("Temp"))
+            .env("TMPDIR", self.local.join("Temp"))
+            .env("LC_ALL", locale)
             .env("PATH", self.home.join("no-tools"))
             .output()
             .unwrap()
@@ -165,4 +167,64 @@ fn human_snapshot_comparison_escapes_saved_names_and_overview_escapes_roots() {
         assert!(matches!(overview.status.code(), Some(0 | 5)));
         assert_escaped(std::str::from_utf8(&overview.stdout).unwrap(), false);
     }
+}
+
+#[test]
+fn overview_exit_matches_the_report_when_a_location_is_absent_or_unknown() {
+    let profile = Profile::new();
+    let uninspectable = profile.home.join(".codex");
+    let check = |partial: bool| {
+        for (lang, locale, label) in [
+            ("en", "en_US.UTF-8", "unknown"),
+            ("zh-CN", "zh_CN.UTF-8", "未知"),
+        ] {
+            let output = profile.run_locale(&["analyze", "overview", "--format", "json"], locale);
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["schema_version"], 1);
+            assert_eq!(report["data"]["version"], 1);
+            assert_eq!(
+                report["outcome"],
+                if partial { "partial" } else { "succeeded" }
+            );
+            assert_eq!(output.status.code(), Some(if partial { 5 } else { 0 }));
+            let rows = report["data"]["rows"].as_array().unwrap();
+            assert!(!rows.iter().any(|r| r["location"] == "old_downloads"));
+            let ai = rows.iter().find(|r| {
+                r["path"]
+                    .as_str()
+                    .is_some_and(|p| Path::new(p) == uninspectable)
+            });
+            if partial {
+                assert_eq!(ai.unwrap()["size"], json!({"status":"unknown"}));
+            } else {
+                assert!(ai.is_none());
+            }
+            let human = profile.run_locale(&["analyze", "overview", "--language", lang], locale);
+            assert_eq!(human.status.code(), output.status.code());
+            assert_eq!(
+                std::str::from_utf8(&human.stdout).unwrap().contains(label),
+                partial
+            );
+        }
+    };
+    check(false);
+    let other = profile.temp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let linked = Command::new("powershell.exe")
+            .args(["-NoProfile","-NonInteractive","-Command","$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:ROOT_LINK -Target $env:ROOT_TARGET | Out-Null"])
+            .creation_flags(0x08000000)
+            .env("ROOT_LINK", &uninspectable).env("ROOT_TARGET", &other)
+            .output().unwrap();
+        assert!(
+            linked.status.success(),
+            "{}",
+            String::from_utf8_lossy(&linked.stderr)
+        );
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&other, &uninspectable).unwrap();
+    check(true);
 }
