@@ -79,3 +79,7 @@ The 90-day overview fixture `old_downloads_measure_the_redirected_folder_only_by
 ```sh
 cargo test --locked -p devsweep-core --lib analysis::overview::tests::
 ```
+
+## Canceling Cargo discovery
+
+Analyze carries the scan cancellation flag into the frozen Cargo metadata query for each manifest. A Windows run with two nested manifests and a process recorder observed zero launches when cancellation preceded the scan. Canceling while the first query was running returned a canceled scan after one launch and skipped the parent manifest. The regression `canceled_analysis_leaves_cargo_ancestors_unqueried` checks the pre-canceled case.

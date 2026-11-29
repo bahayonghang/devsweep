@@ -9,8 +9,8 @@ use anyhow::{Context, Result};
 use crate::{
     model::{ScanDiagnosticOutcome, ScanProcessOutput, ScanProcessProbe, ScanProcessStatus},
     process::{
-        CwdPolicy, DEFAULT_PROVIDER_PROBE_TIMEOUT, NoopCancelObserver, ProcessRequest,
-        ProcessResult, ProcessRunner, ProcessStatus,
+        CancelObserver, CwdPolicy, DEFAULT_PROVIDER_PROBE_TIMEOUT, NoopCancelObserver,
+        ProcessRequest, ProcessResult, ProcessRunner, ProcessStatus,
     },
 };
 
@@ -68,12 +68,15 @@ pub(crate) fn query_cargo_metadata(
 }
 
 fn probe_cargo_metadata(runner: &ProcessRunner, manifest_dir: &Path) -> CargoMetadataProbeResult {
-    metadata_with_options(runner, manifest_dir, false)
+    metadata_with_options(runner, manifest_dir, false, &NoopCancelObserver)
 }
 
 /// Analyze never resolves dependencies over the network or creates a lockfile.
-pub(crate) fn read_only_target_directory(manifest_dir: &Path) -> Option<PathBuf> {
-    match metadata_with_options(&ProcessRunner::default(), manifest_dir, true) {
+pub(crate) fn read_only_target_directory(
+    manifest_dir: &Path,
+    cancel: &dyn CancelObserver,
+) -> Option<PathBuf> {
+    match metadata_with_options(&ProcessRunner::default(), manifest_dir, true, cancel) {
         CargoMetadataProbeResult::Resolved(scope) => Some(scope.target_directory),
         CargoMetadataProbeResult::Failed(_) => None,
     }
@@ -83,9 +86,9 @@ fn metadata_with_options(
     runner: &ProcessRunner,
     manifest_dir: &Path,
     frozen: bool,
+    cancel: &dyn CancelObserver,
 ) -> CargoMetadataProbeResult {
     let manifest = manifest_dir.join("Cargo.toml");
-    let cancel = NoopCancelObserver;
     let request = ProcessRequest {
         program: OsString::from("cargo"),
         args: ["metadata", "--format-version", "1", "--no-deps"]
@@ -101,7 +104,7 @@ fn metadata_with_options(
         },
         timeout: Some(DEFAULT_PROVIDER_PROBE_TIMEOUT),
         job_deadline: None,
-        cancel: &cancel,
+        cancel,
     };
     classify_cargo_metadata_result(runner.run(&request))
 }
