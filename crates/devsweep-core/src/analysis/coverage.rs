@@ -11,6 +11,7 @@ use std::{
 
 #[derive(Debug, Default)]
 pub(crate) struct CleanCoverage {
+    pub(crate) downloads: crate::scan::downloads::AnalyzeFiles,
     global: Vec<(PathBuf, &'static str)>,
     checked: HashMap<PathBuf, Option<&'static str>>,
     cargo_targets: std::sync::Mutex<HashMap<PathBuf, Option<PathBuf>>>,
@@ -44,6 +45,7 @@ impl CleanCoverage {
             scope,
         ));
         let this = Self {
+            downloads: crate::scan::downloads::AnalyzeFiles::for_scope(scope),
             global,
             checked: HashMap::new(),
             cargo_targets: Default::default(),
@@ -189,13 +191,20 @@ impl CleanCoverage {
         rule
     }
 
+    pub(crate) fn root_owner(&self, path: &Path) -> Option<&'static str> {
+        project_owner(path.ancestors().filter_map(|p| self.exact_rule(p)))
+    }
+
     pub(crate) fn owner(&mut self, path: &Path) -> Option<&'static str> {
-        if !inspect_entry_no_follow(path, &SystemPathReparseProbe)
-            .is_ok_and(|e| e.safety == PathSafety::Safe)
-        {
+        let entry = inspect_entry_no_follow(path, &SystemPathReparseProbe).ok()?;
+        if entry.safety != PathSafety::Safe {
             return None;
         }
-        path.ancestors().find_map(|ancestor| self.exact(ancestor))
+        let owner = project_owner(path.ancestors().filter_map(|p| self.exact(p)));
+        if owner.is_none() && entry.is_file {
+            return self.downloads.rule_for_file(path).ok().flatten();
+        }
+        owner
     }
 
     /// Bound the extra live walk to the selected directory. A failed or truncated
@@ -206,14 +215,13 @@ impl CleanCoverage {
         directory: bool,
     ) -> Result<Option<&'static str>, ()> {
         self.observe_cargo_ancestors(path);
-        if let Some(rule) = self
-            .cargo_rule(path, directory)
-            .or_else(|| self.owner(path))
+        if let Some(rule) = project_owner(path.ancestors().filter_map(|p| self.exact(p)))
+            .or_else(|| self.cargo_rule(path, directory))
         {
             return Ok(Some(rule));
         }
         if !directory {
-            return Ok(None);
+            return self.downloads.rule_for_file(path).map_err(|_| ());
         }
         if let Some((_, rule)) = self
             .global
@@ -243,6 +251,11 @@ impl CleanCoverage {
                         return Ok(Some(rule));
                     }
                 }
+                if info.is_file
+                    && let Some(rule) = self.downloads.rule_for_file(&child).map_err(|_| ())?
+                {
+                    return Ok(Some(rule));
+                }
                 if info.is_dir {
                     if let Some(rule) = self.exact(&child) {
                         return Ok(Some(rule));
@@ -253,4 +266,16 @@ impl CleanCoverage {
         }
         Ok(None)
     }
+}
+
+// The project scanner stops at these tool footprints even if their contents
+// are inspect-only. A nested project marker cannot replace the outer owner.
+fn project_owner(mut rules: impl Iterator<Item = &'static str>) -> Option<&'static str> {
+    let nearest = rules.next()?;
+    Some(
+        rules
+            .filter(|rule| crate::rules::project_layouts::has_tool_layout(rule))
+            .last()
+            .unwrap_or(nearest),
+    )
 }

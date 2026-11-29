@@ -14,6 +14,39 @@ use crate::{
 
 pub(crate) const RULE: &str = "windows.downloads.old_msi";
 
+/// Resolve the scope once without enumerating it. Analyze probes only a regular
+/// file already encountered by its own walk or selected for live reassessment.
+#[derive(Debug, Default)]
+pub(crate) struct AnalyzeFiles {
+    #[cfg(windows)]
+    location: Option<native::FolderLocation>,
+}
+
+impl AnalyzeFiles {
+    pub(crate) fn for_scope(scope: &Path) -> Self {
+        #[cfg(windows)]
+        {
+            Self {
+                location: native::folder_location().overlapping(scope),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = scope;
+            Self::default()
+        }
+    }
+
+    pub(crate) fn rule_for_file(&self, path: &Path) -> Result<Option<&'static str>> {
+        #[cfg(windows)]
+        if let Some(location) = &self.location {
+            return location.file_rule(path);
+        }
+        let _ = path;
+        Ok(None)
+    }
+}
+
 /// Reads Downloads only when a caller explicitly selects this scope.
 pub fn scan(cancel: Option<&dyn CancelObserver>) -> Result<ScanReportRunOutcome> {
     if cancel.is_some_and(CancelObserver::is_cancel_requested) {
@@ -82,7 +115,7 @@ mod native {
         },
         model::{CleanupIntent, Ecosystem, Evidence, RiskLevel, Scope, TargetKind},
     };
-    use anyhow::ensure;
+    use anyhow::{Context, ensure};
     use sha2::{Digest, Sha256};
     use std::{
         ffi::OsString,
@@ -113,12 +146,86 @@ mod native {
     pub(crate) fn set_fixture_folder(root: Option<PathBuf>) {
         FOLDER.with(|v| *v.borrow_mut() = root);
     }
-    pub(super) fn known_folder() -> Result<PathBuf> {
+    #[derive(Debug)]
+    pub(super) enum FolderLocation {
+        Verified(PathBuf),
+        Uncertain(Vec<PathBuf>),
+    }
+
+    pub(super) fn folder_location() -> FolderLocation {
         #[cfg(test)]
         if let Some(root) = FOLDER.with(|v| v.borrow().clone()) {
-            return Ok(root);
+            return FolderLocation::Verified(root);
+        }
+        match (shell_folder(), registered_folder()) {
+            (Ok(root), Ok(None)) => FolderLocation::Verified(root),
+            (Ok(root), Ok(Some(registered))) if paths_equal(&root, &registered) => {
+                FolderLocation::Verified(root)
+            }
+            (shell, registry) => FolderLocation::Uncertain(
+                shell.into_iter().chain(registry.ok().flatten()).collect(),
+            ),
+        }
+    }
+
+    impl FolderLocation {
+        pub(super) fn overlapping(self, scope: &Path) -> Option<Self> {
+            let scope = std::path::absolute(scope)
+                .ok()
+                .and_then(|p| normalize_absolute_path(&p).ok())
+                .map(PathBuf::from)?;
+            let overlaps = |root: &Path| {
+                normalize_absolute_path(root).is_ok_and(|root| {
+                    let root = Path::new(&root);
+                    root.starts_with(&scope) || scope.parent() == Some(root)
+                })
+            };
+            match self {
+                Self::Verified(root) => overlaps(&root).then_some(Self::Verified(root)),
+                Self::Uncertain(mut roots) => {
+                    if roots.is_empty() {
+                        return Some(Self::Uncertain(roots));
+                    }
+                    roots.retain(|root| overlaps(root));
+                    (!roots.is_empty()).then_some(Self::Uncertain(roots))
+                }
+            }
         }
 
+        pub(super) fn file_rule(&self, path: &Path) -> Result<Option<&'static str>> {
+            let parent = std::path::absolute(path.parent().context("file has no parent")?)?;
+            let direct = |root: &Path| {
+                parent
+                    .file_name()
+                    .zip(root.file_name())
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                    && paths_equal(&parent, root)
+            };
+            match self {
+                Self::Verified(root) if direct(root) => {
+                    Ok(
+                        eligible_facts(root, &std::path::absolute(path)?, SystemTime::now())?
+                            .map(|_| RULE),
+                    )
+                }
+                Self::Uncertain(roots)
+                    if roots.is_empty() || roots.iter().any(|root| direct(root)) =>
+                {
+                    bail!("Downloads location changed or could not be verified")
+                }
+                _ => Ok(None),
+            }
+        }
+    }
+
+    pub(super) fn known_folder() -> Result<PathBuf> {
+        match folder_location() {
+            FolderLocation::Verified(root) => Ok(root),
+            FolderLocation::Uncertain(_) => bail!("Downloads location unavailable or changed"),
+        }
+    }
+
+    fn shell_folder() -> Result<PathBuf> {
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
         use windows_sys::Win32::{
             Security::{TOKEN_DUPLICATE, TOKEN_QUERY},
@@ -154,14 +261,7 @@ mod native {
         // SAFETY: copy the returned string before freeing the shell allocation.
         let value = unsafe { OsString::from_wide(PCWSTR(out).as_wide()) };
         unsafe { CoTaskMemFree(Some(out.cast())) };
-        let folder = PathBuf::from(value);
-        if let Some(configured) = registered_folder()? {
-            ensure!(
-                paths_equal(&folder, &configured),
-                "Downloads redirection changed; refresh required"
-            );
-        }
-        Ok(folder)
+        Ok(PathBuf::from(value))
     }
 
     // The shell can retain a resolved path after redirection changes. A live
@@ -198,14 +298,20 @@ mod native {
             result == 0 && bytes >= 2 && bytes.is_multiple_of(2),
             "Downloads registration unavailable"
         );
-        let units = &buffer[..(bytes / 2) as usize];
+        decode_registered_folder(&buffer[..(bytes / 2) as usize]).map(Some)
+    }
+
+    fn decode_registered_folder(units: &[u16]) -> Result<PathBuf> {
+        // RegGetValueW can return multiple terminal NULs when expanding REG_EXPAND_SZ.
+        let end = units
+            .iter()
+            .position(|&c| c == 0)
+            .context("unterminated Downloads registration")?;
         ensure!(
-            units.last() == Some(&0) && !units[..units.len() - 1].contains(&0),
+            end > 0 && units[end..].iter().all(|&c| c == 0),
             "invalid Downloads registration"
         );
-        Ok(Some(PathBuf::from(OsString::from_wide(
-            &units[..units.len() - 1],
-        ))))
+        Ok(PathBuf::from(OsString::from_wide(&units[..end])))
     }
 
     fn root_identity(root: &Path) -> Result<PathIdentity> {
@@ -269,10 +375,9 @@ mod native {
         fn MsiCloseHandle(handle: u32) -> u32;
     }
 
-    fn facts(
-        root: &Path,
-        path: &Path,
-    ) -> Result<(PathIdentity, PathIdentity, SystemTime, SystemTime, u64)> {
+    pub(super) type FileFacts = (PathIdentity, PathIdentity, SystemTime, SystemTime, u64);
+
+    fn facts(root: &Path, path: &Path) -> Result<FileFacts> {
         let folder = root_identity(root)?;
         ensure!(
             path.parent()
@@ -294,11 +399,11 @@ mod native {
         ))
     }
 
-    pub(super) fn candidate(
+    pub(super) fn eligible_facts(
         root: &Path,
         path: &Path,
         now: SystemTime,
-    ) -> Result<Option<UntrustedTarget>> {
+    ) -> Result<Option<FileFacts>> {
         let before = facts(root, path)?;
         let latest = before.2.max(before.3);
         if !now.duration_since(latest).is_ok_and(|age| age >= AGE) || !is_installer(path)? {
@@ -315,6 +420,17 @@ mod native {
             before == facts(root, path)?,
             "installer changed during observation"
         );
+        Ok(Some(before))
+    }
+
+    pub(super) fn candidate(
+        root: &Path,
+        path: &Path,
+        now: SystemTime,
+    ) -> Result<Option<UntrustedTarget>> {
+        let Some(before) = eligible_facts(root, path, now)? else {
+            return Ok(None);
+        };
         let fingerprint = serde_json::to_vec(&(RULE, normalize_absolute_path(path)?, &before))?;
         Ok(Some(UntrustedTarget {
             id: TargetId::new(format!(
@@ -408,6 +524,19 @@ mod native {
                 .unwrap()
                 .set_times(FileTimes::new().set_created(created).set_modified(modified))
                 .unwrap();
+        }
+
+        #[test]
+        fn downloads_registration_accepts_terminal_padding_and_rejects_embedded_text() {
+            let root = Path::new(r"C:\fixtures\redirected");
+            let mut units: Vec<_> = root.as_os_str().encode_wide().collect();
+            assert!(decode_registered_folder(&units).is_err());
+            units.push(0);
+            assert_eq!(decode_registered_folder(&units).unwrap(), root);
+            units.push(0);
+            assert_eq!(decode_registered_folder(&units).unwrap(), root);
+            units.extend([b'x' as u16, 0]);
+            assert!(decode_registered_folder(&units).is_err());
         }
 
         #[test]
