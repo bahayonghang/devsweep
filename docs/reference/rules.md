@@ -28,6 +28,22 @@ providers include npm, pip, pnpm, Yarn, Go, Gradle, Maven, Ivy, NuGet,
 JetBrains, and Hugging Face. Cargo home and several caches stay inspect-only.
 Docker remains deferred.
 
+### Windows developer caches
+
+Global scans check the following default directories under `%LOCALAPPDATA%`.
+A matching direct child appears in scan coverage with `ownership_unknown` and
+zero targets. The filename of a shared runtime cannot identify every process
+using these caches. DevSweep keeps the whole directory, including the examples
+in the last column. A junction in the root or the matching child produces
+`protected` coverage. Custom roots are outside these rules.
+
+| Rule and tool version checked | Entry point and possible user of the cache | Observed directory / direct child | Rebuild cost and examples kept |
+| --- | --- | --- | --- |
+| `windows.node_gyp.headers` · node-gyp 11.5.0 | Node runs `bin/node-gyp.js`. The generated build configuration passes the header path to other build tools. | `node-gyp/Cache` / numeric `major.minor.patch`, for example `22.14.0` | Native addon builds would download headers again. Headers, `binding.gyp` and `.npmrc` are kept. [Entry point](https://github.com/nodejs/node-gyp/blob/v11.5.0/bin/node-gyp.js) · [Build configuration](https://github.com/nodejs/node-gyp/blob/v11.5.0/lib/configure.js) |
+| `windows.electron.downloads` · @electron/get 3.1.0 | A Node-compatible installer calls `downloadArtifact`. It can run without `electron.exe`. | `electron/Cache` / 64 lowercase hexadecimal characters derived from the download URL directory | The installer would download archives again. Archives, settings and user data are kept. [Download API](https://github.com/electron/get/blob/v3.1.0/src/index.ts) · [Cache layout](https://github.com/electron/get/blob/v3.1.0/src/Cache.ts) |
+| `windows.tsserver.typings` · TypeScript 5.9.3 | `tsserver.js` forks `typingsInstaller.js` using its Node or editor host. | `Microsoft/TypeScript` / numeric `major.minor`, for example `5.9` | The editor would fetch type declarations again. Declarations, `tsconfig.json` and source directories are kept. [Host and layout](https://github.com/microsoft/TypeScript/blob/v5.9.3/src/tsserver/nodeServer.ts) |
+| `windows.pyinstaller.bincache` · PyInstaller 6.16.0 | A Python interpreter or embedding application invokes `PyInstaller.__main__.run`. | `pyinstaller` / `bincache<strip><upx>py<major><minor><bits>bit`, for example `bincache01py31264bit`. The two flags are each 0 or 1 and the width is 32 or 64. | The next build would process binaries again. The index, spec files and hooks are kept. [Entry point](https://github.com/pyinstaller/pyinstaller/blob/v6.16.0/PyInstaller/__main__.py) · [Cache root](https://github.com/pyinstaller/pyinstaller/blob/v6.16.0/PyInstaller/configure.py) · [Leaf format](https://github.com/pyinstaller/pyinstaller/blob/v6.16.0/PyInstaller/building/utils.py) |
+
 ## 规则（简体中文）
 
 规则是内置注册表的只读投影，不能在此编辑、导入或执行。升级后请重新查看 `clean rules`，因为目录属于该程序版本的行为。

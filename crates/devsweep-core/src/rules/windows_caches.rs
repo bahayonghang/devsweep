@@ -127,7 +127,9 @@ impl Roots {
 fn current_activity(proof: OwnerProof) -> OwnerState {
     match proof {
         OwnerProof::Processes { names, .. } => owner_state(names),
-        OwnerProof::TempEntry { .. } | OwnerProof::FileOccupancy => OwnerState::Unknown,
+        OwnerProof::TempEntry { .. }
+        | OwnerProof::FileOccupancy
+        | OwnerProof::Unattributed { .. } => OwnerState::Unknown,
     }
 }
 
@@ -189,6 +191,9 @@ pub(crate) fn validate_windows_cache_location(
 ) -> anyhow::Result<()> {
     if !cfg!(windows) {
         anyhow::bail!("Windows cache cleanup is unsupported on this platform")
+    }
+    if let OwnerProof::Unattributed { reason } = family.owner {
+        anyhow::bail!("{}", reason.en)
     }
     let roots = Roots::current();
     let root = roots
@@ -624,6 +629,22 @@ fn resolve(
             // Also prove the root belongs to the current token before enumerating.
             native_temp_probe(root, false)?;
             paths = children(root, CHILD_LIMIT, budget)?;
+        }
+        CacheLayout::CoverageOnly(shape) => {
+            for path in children(root, CHILD_LIMIT, budget)? {
+                if path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| shape.matches(n))
+                {
+                    budget.spend()?;
+                    let refusal = directory(&path).err().unwrap_or(Failure(
+                        ScanCoverageStatus::OwnershipUnknown,
+                        family.rule_summary,
+                    ));
+                    issue(result, path, refusal);
+                }
+            }
         }
     }
     Ok(paths)
@@ -1212,6 +1233,61 @@ mod tests {
         }
         file(&root.join("Unregistered/Cache/payload"), "keep");
         root
+    }
+
+    #[test]
+    fn developer_cache_names_are_coverage_only_for_every_process_state() {
+        for (id, relative, child, sentinel) in [
+            (
+                "windows.node_gyp.headers",
+                "node-gyp/Cache",
+                "22.14.0",
+                ".npmrc",
+            ),
+            (
+                "windows.electron.downloads",
+                "electron/Cache",
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "settings.json",
+            ),
+            (
+                "windows.tsserver.typings",
+                "Microsoft/TypeScript",
+                "5.9",
+                "tsconfig.json",
+            ),
+            (
+                "windows.pyinstaller.bincache",
+                "pyinstaller",
+                "bincache01py31264bit",
+                "app.spec",
+            ),
+        ] {
+            let (_directory, roots) = fixture();
+            let family = profile(id);
+            let root = roots.local.as_ref().unwrap().join(relative);
+            let cache = root.join(child);
+            file(&root.join(sentinel), "keep");
+            file(&root.join("unrelated/payload"), "unrelated");
+            let unrelated = discover(&roots, family, OwnerState::Idle, None);
+            assert!(
+                unrelated.candidates.is_empty() && unrelated.unavailable.is_empty(),
+                "{id}"
+            );
+            file(&cache.join("payload"), "cache");
+            for activity in [OwnerState::Busy, OwnerState::Unknown, OwnerState::Idle] {
+                let found = discover(&roots, family, activity, None);
+                assert!(found.candidates.is_empty(), "{id} {activity:?}");
+                assert_eq!(found.unavailable.len(), 1, "{id} {activity:?}");
+                assert_eq!(
+                    found.unavailable[0].status,
+                    ScanCoverageStatus::OwnershipUnknown
+                );
+                assert_eq!(found.unavailable[0].path, cache);
+            }
+            assert_eq!(fs::read(root.join(sentinel)).unwrap(), b"keep");
+            assert_eq!(fs::read(cache.join("payload")).unwrap(), b"cache");
+        }
     }
 
     #[test]

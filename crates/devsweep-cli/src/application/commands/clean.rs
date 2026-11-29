@@ -260,19 +260,17 @@ fn prefixed_digest(report: &ExecutionReport) -> String {
 fn emit_scan(cli: &Cli, locale: Locale, report: &ScanReport) -> Result<(), ApplicationError> {
     match cli.result_format() {
         ResultFormat::Human => {
-            let key = if !report.health.is_complete() {
-                "clean.v1.scan.partial"
-            } else if report.plan.targets.is_empty() {
-                "clean.v1.scan.empty"
-            } else {
-                "clean.v1.scan.complete"
-            };
             let count = report.plan.targets.len().to_string();
-            let text =
-                presentation::render(locale, key, &[("count", &count)], None).map_err(|error| {
-                    ApplicationError::failed("catalogue_render_failed", error.to_string())
-                })?;
-            let mut text = text;
+            let (key, args): (_, &[(&str, &str)]) = if !report.health.is_complete() {
+                ("clean.v1.scan.partial", &[])
+            } else if report.plan.targets.is_empty() {
+                ("clean.v1.scan.empty", &[])
+            } else {
+                ("clean.v1.scan.complete", &[("count", count.as_str())])
+            };
+            let mut text = presentation::render(locale, key, args, None).map_err(|error| {
+                ApplicationError::failed("catalogue_render_failed", error.to_string())
+            })?;
             if report.health.coverage.is_empty() {
                 text.push_str(&format!(
                     "\n{}",

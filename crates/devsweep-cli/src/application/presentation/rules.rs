@@ -62,6 +62,9 @@ pub(crate) fn show(locale: Locale, rule: &RuleProjectionV1) -> Result<String, Ca
 }
 
 fn rationale(locale: Locale, rule: &RuleProjectionV1) -> Result<String, CatalogueError> {
+    if let Some(note) = devsweep_core::rules::windows_cache_coverage_note(&rule.id, locale.into()) {
+        return Ok(note);
+    }
     let channel = match rule.id.as_str() {
         "windows.chrome_beta.cache" => "Chrome Beta",
         "windows.chrome_canary.cache" => "Chrome Canary",

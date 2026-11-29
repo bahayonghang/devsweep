@@ -946,6 +946,17 @@ mod windows_cache_pipeline {
         for link in &links {
             point_junction(link, &outside);
         }
+        let developer_roots = [
+            ("windows.node_gyp.headers", "node-gyp/Cache"),
+            ("windows.electron.downloads", "electron/Cache"),
+            ("windows.tsserver.typings", "Microsoft/TypeScript"),
+            ("windows.pyinstaller.bincache", "pyinstaller"),
+        ];
+        for (_, relative) in developer_roots {
+            let path = root.join("Local").join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            point_junction(&path, &outside);
+        }
         write(
             &root.join("Roaming/Mozilla/Firefox/profiles.ini"),
             "[Profile0]\nIsRelative=1\nPath=Profiles/a.default\n[Profile1]\nIsRelative=1\nPath=Profiles/b.default\n",
@@ -962,6 +973,14 @@ mod windows_cache_pipeline {
         let before = file_hashes(&tracked);
         let report = global_scan();
         assert_same_hashes(&before, &tracked);
+        for (id, relative) in developer_roots {
+            let path = root.join("Local").join(relative);
+            let coverage = report.health.coverage.iter().find(|unit| unit.id == id).expect(id);
+            assert_eq!(coverage.path.as_ref(), Some(&path));
+            assert_eq!(coverage.status, crate::model::ScanCoverageStatus::Protected);
+            assert_eq!(coverage.target_count, 0);
+            assert!(report.plan.targets.iter().all(|target| target.rule_id != id));
+        }
         for link in &links {
             assert!(
                 report
