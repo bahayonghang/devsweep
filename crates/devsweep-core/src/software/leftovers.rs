@@ -1210,6 +1210,7 @@ fn execute_strict_with(
                 unix_ms(SystemTime::now()),
                 &plan_identity,
                 &digest,
+                None,
             ),
             fault,
         )

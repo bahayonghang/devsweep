@@ -123,6 +123,24 @@ pub struct SoftwareUpdatePlanV1 {
     pub provider_fingerprint: String,
 }
 
+impl SoftwareUpdatePlanV1 {
+    /// Keep the full-plan identity recognized by older journals and a stable,
+    /// redacted selector that survives a new provider or installed version.
+    fn audit_identities(&self) -> Result<(String, String), SoftwareUpdateError> {
+        let invalid = |_| SoftwareUpdateError::InvalidPlan;
+        let plan = authority_digest(&("devsweep.software.update.plan.v2", self, UPDATE_SCOPE))
+            .map_err(invalid)?;
+        let selector = authority_digest(&(
+            "devsweep.software.update.selector.v1",
+            self.package_id.to_ascii_lowercase(),
+            &self.source,
+            &self.available_version,
+        ))
+        .map_err(invalid)?;
+        Ok((plan, selector))
+    }
+}
+
 /// Live preview of one update plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -179,6 +197,7 @@ pub enum SoftwareUpdateError {
     ProviderMissing,
     UnsupportedProvider,
     AuditUnavailable,
+    PreviousUpdateUnknown,
 }
 
 impl fmt::Display for SoftwareUpdateError {
@@ -210,6 +229,9 @@ impl fmt::Display for SoftwareUpdateError {
             Self::UnsupportedProvider => formatter.write_str(
                 "update provider version, capabilities, or native file layout is unsupported",
             ),
+            Self::PreviousUpdateUnknown => formatter.write_str(
+                "a previous update for this package and target version has an unknown result",
+            ),
             Self::AuditUnavailable => {
                 formatter.write_str("update audit is unavailable; no update was dispatched")
             }
@@ -239,6 +261,7 @@ impl SoftwareUpdateError {
             Self::ProviderMissing => "provider_missing",
             Self::UnsupportedProvider => "unsupported_provider",
             Self::AuditUnavailable => "audit_unavailable",
+            Self::PreviousUpdateUnknown => "previous_update_unknown",
         }
     }
 }
@@ -374,10 +397,12 @@ fn execute_software_update_with(
     if cancel.is_cancel_requested() {
         return Err(SoftwareUpdateError::CanceledBeforeStart);
     }
-    let plan_identity = authority_digest(&("devsweep.software.update.plan.v2", plan, UPDATE_SCOPE))
-        .map_err(|_| SoftwareUpdateError::InvalidPlan)?;
+    let (plan_identity, selector_digest) = plan.audit_identities()?;
     let mut journal = SoftwareSupportJournal::open(audit_path)
         .map_err(|_| SoftwareUpdateError::AuditUnavailable)?;
+    if journal.unresolved_update(plan, &plan_identity, &selector_digest) {
+        return Err(SoftwareUpdateError::PreviousUpdateUnknown);
+    }
     let now = unix_ms(SystemTime::now());
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -393,6 +418,7 @@ fn execute_software_update_with(
                 now,
                 &plan_identity,
                 &digest,
+                Some(selector_digest),
             ),
             fault,
         )
@@ -485,6 +511,12 @@ fn dispatch_bound_update(
     let noop = NoopCancelObserver;
     let request = upgrade_request(binding.file.path.as_os_str(), plan, &noop);
     let result = run(&request);
+    if result.status == ProcessStatus::NotFound {
+        return (
+            SoftwareUpdateOutcome::Failed,
+            Some("provider_missing".into()),
+        );
+    }
     // WinGet's HRESULT for RebootRequiredToFinish. Localized output is not
     // execution evidence, including an injected `restart_required` line.
     let restart_required = matches!(result.status, ProcessStatus::Exit { code: Some(code) } if code == 0x8A15_0109_u32 as i32);
