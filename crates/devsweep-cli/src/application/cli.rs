@@ -239,6 +239,10 @@ pub(super) enum AiProviderArg {
     Codex,
     #[value(name = "cursor")]
     Cursor,
+    #[value(name = "github-copilot-cli")]
+    GithubCopilotCli,
+    #[value(name = "cursor-agent")]
+    CursorAgent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

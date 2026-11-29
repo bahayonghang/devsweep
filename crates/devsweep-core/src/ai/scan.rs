@@ -20,7 +20,19 @@ pub fn default_home_path(
     userprofile: Option<&Path>,
     appdata: Option<&Path>,
 ) -> Option<std::path::PathBuf> {
+    default_home_path_with_local(provider, userprofile, appdata, None)
+}
+
+/// Pure path projection, including the Windows local application-data directory.
+pub fn default_home_path_with_local(
+    provider: AiProvider,
+    userprofile: Option<&Path>,
+    appdata: Option<&Path>,
+    local: Option<&Path>,
+) -> Option<std::path::PathBuf> {
     match provider {
+        AiProvider::GithubCopilotCli => Some(local?.join("copilot")),
+        AiProvider::CursorAgent => Some(local?.join("cursor-agent")),
         AiProvider::ClaudeCode => Some(userprofile?.join(".claude")),
         AiProvider::Codex => Some(userprofile?.join(".codex")),
         AiProvider::Cursor => Some(appdata?.join("Cursor")),
@@ -59,6 +71,9 @@ fn observe_provider(
     else {
         return Ok(absent(provider));
     };
+    if provider.versions_only() && home.is_absolute() {
+        return super::tool_versions::observe(provider, &home, cancel);
+    }
     if explicit.is_some() {
         if !home.is_absolute() {
             return Err(AiError::usage("invalid_home", "--home must be absolute"));
@@ -99,7 +114,20 @@ fn absent(provider: AiProvider) -> AiProviderObservation {
 fn production_default(provider: AiProvider) -> Option<std::path::PathBuf> {
     let userprofile = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
     let appdata = std::env::var_os("APPDATA").map(std::path::PathBuf::from);
-    default_home_path(provider, userprofile.as_deref(), appdata.as_deref())
+    let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    if provider == AiProvider::GithubCopilotCli
+        && let Some(path) = std::env::var_os("COPILOT_PKG_CACHE_HOME")
+            .or_else(|| std::env::var_os("COPILOT_CACHE_HOME"))
+    {
+        let path = std::path::PathBuf::from(path);
+        return path.is_absolute().then_some(path);
+    }
+    default_home_path_with_local(
+        provider,
+        userprofile.as_deref(),
+        appdata.as_deref(),
+        local.as_deref(),
+    )
 }
 
 pub(crate) fn classify_home(
@@ -108,6 +136,10 @@ pub(crate) fn classify_home(
     cancel: &dyn CancelObserver,
     rows: &mut Vec<AiRow>,
 ) -> Result<bool, AiError> {
+    if provider.versions_only() {
+        rows.extend(super::tool_versions::observe(provider, home, cancel)?.rows);
+        return Ok(false);
+    }
     let entries = read_dir_sorted(home).map_err(|error| {
         super::io_unavailable(error, format!("failed to read AI home {}", home.display()))
     })?;
@@ -509,14 +541,21 @@ pub(crate) fn content_hash(path: &Path) -> Result<String, &'static str> {
         return Ok(sha256_hex(&bytes));
     }
     if metadata.is_dir() {
-        return tree_hash(path);
+        return tree_hash(path, false);
     }
     Err("unsupported_version")
 }
 
-fn tree_hash(root: &Path) -> Result<String, &'static str> {
+pub(super) fn version_hash(root: &Path) -> Result<String, &'static str> {
+    if !root.is_dir() {
+        return Err("unsupported_version");
+    }
+    tree_hash(root, true)
+}
+
+fn tree_hash(root: &Path, distribution: bool) -> Result<String, &'static str> {
     let mut files = Vec::new();
-    collect_files(root, root, &mut files, 0)?;
+    collect_files(root, root, &mut files, 0, distribution)?;
     files.sort();
     let mut hasher = Sha256::new();
     for (relative, hash) in files {
@@ -533,6 +572,7 @@ fn collect_files(
     current: &Path,
     files: &mut Vec<(String, String)>,
     depth: usize,
+    distribution: bool,
 ) -> Result<(), &'static str> {
     if depth > 32 || files.len() > 8192 {
         return Err("bounded");
@@ -542,26 +582,62 @@ fn collect_files(
         return Err("unsupported_version");
     }
     if metadata.is_file() {
-        if metadata.len() > MAX_FILE_BYTES as u64 {
+        // Real tool distributions contain native runtimes larger than session files.
+        let limit = if distribution {
+            512 * 1024 * 1024
+        } else {
+            MAX_FILE_BYTES as u64
+        };
+        if metadata.len() > limit {
             return Err("bounded");
         }
-        let bytes = fs::read(current).map_err(|_| "unreadable")?;
-        files.push((relative_from(root, current)?, sha256_hex(&bytes)));
+        files.push((
+            relative_from(root, current)?,
+            hash_file(current, metadata.len())?,
+        ));
         return Ok(());
     }
     if !metadata.is_dir() {
         return Err("unsupported_version");
+    }
+    if distribution && current != root {
+        files.push((relative_from(root, current)?, "directory".to_owned()));
     }
     for entry in read_dir_sorted(current).map_err(|_| "unreadable")? {
         let Some(name) = utf8_name(&entry) else {
             return Err("unsupported_version");
         };
         if name == ".git" && entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            if distribution {
+                return Err("protected");
+            }
             continue;
         }
-        collect_files(root, &entry.path(), files, depth + 1)?;
+        collect_files(root, &entry.path(), files, depth + 1, distribution)?;
     }
     Ok(())
+}
+
+fn hash_file(path: &Path, expected: u64) -> Result<String, &'static str> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)
+        .map_err(|_| "unreadable")?
+        .take(expected.saturating_add(1));
+    let mut total = 0u64;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(|_| "unreadable")?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        hasher.update(&buffer[..read]);
+    }
+    if total != expected {
+        return Err("changed_identity");
+    }
+    Ok(super::hex_encode(&hasher.finalize()))
 }
 
 fn relative_from(root: &Path, path: &Path) -> Result<String, &'static str> {
@@ -625,7 +701,7 @@ pub(crate) fn safe_id(value: &str) -> bool {
         })
 }
 
-fn row(
+pub(super) fn row(
     provider: AiProvider,
     class: AiClass,
     relative: &str,

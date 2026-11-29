@@ -38,6 +38,12 @@ pub fn plan_ai(observation: &AiObservationV1, class: AiClass) -> Result<AiPlanV1
         ));
     }
     let provider = present[0];
+    if provider.provider.versions_only() && class != AiClass::SupersededVersion {
+        return Err(AiError::usage(
+            "class_not_selectable",
+            "this provider supports only superseded versions",
+        ));
+    }
     if class == AiClass::SessionArchive && provider.session_bounded {
         return Err(AiError::partial(
             "incomplete_observation",
@@ -100,9 +106,37 @@ pub fn preview_ai(plan: &AiPlanV1) -> Result<AiPreviewV1, AiError> {
             "AI home is unavailable",
         ));
     }
+    if plan.provider.versions_only() {
+        super::tool_versions::check_home(&home)?;
+    }
+    let versions = if plan.kind == AiPlanKind::Cleanup && plan.provider.versions_only() {
+        Some(super::tool_versions::observe(
+            plan.provider,
+            &home,
+            &crate::process::NoopCancelObserver,
+        )?)
+    } else {
+        None
+    };
     let mut targets = Vec::with_capacity(plan.targets.len());
     for target in &plan.targets {
         let content_sha256 = match plan.kind {
+            AiPlanKind::Cleanup if versions.is_some() => versions
+                .as_ref()
+                .and_then(|obs| {
+                    obs.rows.iter().find(|r| {
+                        r.id == target.id
+                            && r.relative_path == target.relative_path
+                            && r.disposition == AiDisposition::Candidate
+                    })
+                })
+                .and_then(|r| r.content_sha256.clone())
+                .ok_or_else(|| {
+                    AiError::stale(
+                        "changed_identity",
+                        "version is no longer eligible for cleanup",
+                    )
+                })?,
             AiPlanKind::Cleanup => {
                 let path = resolve_inside(&home, &target.relative_path)?;
                 super::scan::content_hash(&path).map_err(|_| {
@@ -123,6 +157,10 @@ pub fn preview_ai(plan: &AiPlanV1) -> Result<AiPreviewV1, AiError> {
     }
     targets.sort_by(|left, right| left.id.cmp(&right.id));
     let index_sha256 = match plan.kind {
+        AiPlanKind::Cleanup if plan.provider.versions_only() => sha256_hex(
+            &serde_json::to_vec(&versions)
+                .map_err(|e| AiError::failed("invalid_plan", e.to_string()))?,
+        ),
         AiPlanKind::Cleanup => super::scan::index_hash(&home, plan.class)?,
         AiPlanKind::Restore => super::execute::restore_index(plan)?,
     };
@@ -163,8 +201,22 @@ pub(crate) fn validate_plan_shape(plan: &AiPlanV1) -> Result<(), AiError> {
             "restore plan is missing its bundle",
         ));
     }
+    if plan.provider.versions_only() && plan.class != AiClass::SupersededVersion {
+        return Err(AiError::usage(
+            "invalid_plan",
+            "this provider supports only superseded versions",
+        ));
+    }
     for target in &plan.targets {
         resolve_inside(&home, &target.relative_path)?;
+        if plan.provider.versions_only()
+            && !super::tool_versions::valid_relative(plan.provider, &target.relative_path)
+        {
+            return Err(AiError::usage(
+                "invalid_plan",
+                "target is outside the provider version layout",
+            ));
+        }
         if plan.kind == AiPlanKind::Cleanup && target.action != "move_to_trash" {
             return Err(AiError::usage("invalid_plan", "unsupported AI action"));
         }

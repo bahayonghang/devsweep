@@ -39,14 +39,16 @@ pub fn execute_ai(
         ));
     }
     if plan.kind == AiPlanKind::Cleanup {
-        super::plan::still_candidate(plan, cancel)?;
+        if !plan.provider.versions_only() {
+            super::plan::still_candidate(plan, cancel)?;
+        }
         if plan.class == AiClass::Worktree && !plan.targets.is_empty() {
             return Err(AiError::unavailable(
                 "deletion_policy",
                 "trash cannot keep Git worktree metadata consistent",
             ));
         }
-        return execute_cleanup(plan, trash);
+        return execute_cleanup(plan, trash, cancel);
     }
     execute_restore(plan)
 }
@@ -126,6 +128,13 @@ pub(crate) fn live_bundle_hash(plan: &AiPlanV1) -> Result<String, AiError> {
         .ok_or_else(|| AiError::usage("invalid_plan", "restore plan is missing its bundle"))?;
     let bundle = load_bundle(&home, bundle_id)?;
     verify_bundle(&bundle)?;
+    if (plan.provider.versions_only() || bundle.manifest.provider.versions_only())
+        && !(plan.provider == bundle.manifest.provider
+            && plan.class == bundle.manifest.class
+            && matches!(plan.targets.as_slice(),[t] if t.relative_path==bundle.manifest.relative_path && t.content_sha256==bundle.manifest.content_sha256))
+    {
+        return Err(restore_refused());
+    }
     Ok(bundle.manifest.content_sha256)
 }
 
@@ -136,7 +145,7 @@ pub(crate) fn restore_index(plan: &AiPlanV1) -> Result<String, AiError> {
     for target in &plan.targets {
         let destination = super::plan::resolve_inside(&home, &target.relative_path)?;
         if destination.exists() {
-            state = super::scan::content_hash(&destination)
+            state = recovery_hash(plan.provider, &destination)
                 .unwrap_or_else(|_| "unreadable".to_string());
         }
     }
@@ -147,7 +156,11 @@ pub(crate) fn restore_index(plan: &AiPlanV1) -> Result<String, AiError> {
     Ok(hex_encode(hasher.finalize().as_slice()))
 }
 
-fn execute_cleanup(plan: &AiPlanV1, trash: &dyn TrashRunner) -> Result<AiExecuteReportV1, AiError> {
+fn execute_cleanup(
+    plan: &AiPlanV1,
+    trash: &dyn TrashRunner,
+    cancel: &dyn CancelObserver,
+) -> Result<AiExecuteReportV1, AiError> {
     let home = PathBuf::from(&plan.home);
     let mut bundle_ids = Vec::new();
     let mut moved = Vec::new();
@@ -158,6 +171,9 @@ fn execute_cleanup(plan: &AiPlanV1, trash: &dyn TrashRunner) -> Result<AiExecute
                 "source_unavailable",
                 "AI target is unavailable",
             ));
+        }
+        if plan.provider.versions_only() {
+            recheck_version(plan, target, cancel)?;
         }
         let bundle_id = match write_bundle(&home, plan, target, &source) {
             Ok(bundle_id) => bundle_id,
@@ -174,6 +190,14 @@ fn execute_cleanup(plan: &AiPlanV1, trash: &dyn TrashRunner) -> Result<AiExecute
             }
         };
         bundle_ids.push(bundle_id);
+        if plan.provider.versions_only() && recheck_version(plan, target, cancel).is_err() {
+            return Ok(report(
+                "partial",
+                bundle_ids,
+                moved,
+                Some("changed_identity"),
+            ));
+        }
         match trash.move_to_trash(&source) {
             Ok(()) => moved.push(target.id.clone()),
             Err(_) => {
@@ -190,6 +214,38 @@ fn execute_cleanup(plan: &AiPlanV1, trash: &dyn TrashRunner) -> Result<AiExecute
     Ok(report("succeeded", bundle_ids, moved, None))
 }
 
+fn recheck_version(
+    plan: &AiPlanV1,
+    target: &AiPlanTarget,
+    cancel: &dyn CancelObserver,
+) -> Result<(), AiError> {
+    let observation = super::tool_versions::observe_target(
+        plan.provider,
+        Path::new(&plan.home),
+        cancel,
+        Some(&target.relative_path),
+    )?;
+    if observation.rows.iter().any(|row| {
+        row.id == target.id
+            && row.disposition == super::AiDisposition::Candidate
+            && row.content_sha256.as_ref() == Some(&target.content_sha256)
+    }) {
+        return Ok(());
+    }
+    Err(AiError::stale(
+        "changed_identity",
+        "tool version changed or is busy",
+    ))
+}
+
+fn recovery_hash(provider: AiProvider, path: &Path) -> Result<String, &'static str> {
+    if provider.versions_only() {
+        super::scan::version_hash(path)
+    } else {
+        super::scan::content_hash(path)
+    }
+}
+
 fn execute_restore(plan: &AiPlanV1) -> Result<AiExecuteReportV1, AiError> {
     let home = PathBuf::from(&plan.home);
     let bundle_id = plan
@@ -203,6 +259,9 @@ fn execute_restore(plan: &AiPlanV1) -> Result<AiExecuteReportV1, AiError> {
             return Err(restore_refused());
         }
         let destination = super::plan::resolve_inside(&home, &target.relative_path)?;
+        if plan.provider.versions_only() {
+            super::tool_versions::check_home(destination.parent().ok_or_else(restore_refused)?)?;
+        }
         if destination.exists() {
             return Err(restore_refused());
         }
@@ -230,6 +289,9 @@ fn write_bundle(
     source: &Path,
 ) -> Result<String, AiError> {
     let recovery = home.join(".devsweep-recovery");
+    if plan.provider.versions_only() && fs::symlink_metadata(&recovery).is_ok() {
+        super::tool_versions::check_home(&recovery)?;
+    }
     if recovery.exists() && !is_real_dir(&recovery) {
         return Err(AiError::failed(
             "bundle_write_failed",
@@ -242,9 +304,15 @@ fn write_bundle(
             format!("recovery bundle was not durable: {error}"),
         )
     })?;
-    let content_sha256 = super::scan::content_hash(source).map_err(|_| {
+    let content_sha256 = recovery_hash(plan.provider, source).map_err(|_| {
         AiError::failed("bundle_write_failed", "failed to hash the recovery payload")
     })?;
+    if plan.provider.versions_only() && content_sha256 != target.content_sha256 {
+        return Err(AiError::stale(
+            "changed_identity",
+            "version content changed before recovery",
+        ));
+    }
     let id = new_bundle_id(plan.provider, &target.relative_path, &content_sha256);
     let partial_path = recovery.join(format!(".partial-{id}"));
     if partial_path.exists() {
@@ -262,6 +330,14 @@ fn write_bundle(
     })?;
     let payload = partial.path.join("payload");
     copy_payload(source, &payload)?;
+    if plan.provider.versions_only()
+        && recovery_hash(plan.provider, &payload).ok().as_ref() != Some(&content_sha256)
+    {
+        return Err(AiError::stale(
+            "changed_identity",
+            "copied version differs from the reviewed package",
+        ));
+    }
     let manifest = RecoveryManifest {
         schema: SCHEMA_RECOVERY.to_string(),
         version: 1,
@@ -314,13 +390,27 @@ fn copy_payload(source: &Path, dest: &Path) -> Result<(), AiError> {
         ));
     }
     if metadata.is_file() {
-        let bytes = fs::read(source).map_err(|error| {
-            AiError::failed(
-                "bundle_write_failed",
-                format!("recovery bundle was not durable: {error}"),
-            )
-        })?;
-        write_synced(dest, &bytes)?;
+        let mut input = fs::File::open(source)
+            .map_err(|e| AiError::failed("bundle_write_failed", e.to_string()))?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dest)
+            .map_err(|e| AiError::failed("bundle_write_failed", e.to_string()))?;
+        use std::io::Read;
+        let expected = metadata.len();
+        std::io::copy(
+            &mut (&mut input).take(expected.saturating_add(1)),
+            &mut output,
+        )
+        .and_then(|copied| {
+            if copied == expected {
+                output.sync_all()
+            } else {
+                Err(std::io::ErrorKind::InvalidData.into())
+            }
+        })
+        .map_err(|e| AiError::failed("bundle_write_failed", e.to_string()))?;
         return Ok(());
     }
     if !metadata.is_dir() {
@@ -468,6 +558,17 @@ fn load_bundle(home: &Path, bundle_id: &str) -> Result<LoadedBundle, AiError> {
 }
 
 fn verify_bundle(bundle: &LoadedBundle) -> Result<(), AiError> {
+    if bundle.manifest.provider.versions_only() {
+        if !super::tool_versions::valid_relative(
+            bundle.manifest.provider,
+            &bundle.manifest.relative_path,
+        ) || bundle.manifest.class != AiClass::SupersededVersion
+            || bundle.manifest.kind != "directory"
+        {
+            return Err(restore_refused());
+        }
+        super::tool_versions::check_home(&bundle.payload)?;
+    }
     let kind_matches = match bundle.manifest.kind.as_str() {
         "file" => bundle.payload.is_file(),
         "directory" => bundle.payload.is_dir(),
@@ -476,7 +577,7 @@ fn verify_bundle(bundle: &LoadedBundle) -> Result<(), AiError> {
     if !kind_matches {
         return Err(restore_refused());
     }
-    let hash = super::scan::content_hash(&bundle.payload).map_err(|_| {
+    let hash = recovery_hash(bundle.manifest.provider, &bundle.payload).map_err(|_| {
         AiError::unavailable("source_unavailable", "recovery payload is unavailable")
     })?;
     if hash != bundle.manifest.content_sha256 {

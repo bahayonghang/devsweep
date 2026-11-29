@@ -89,6 +89,8 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 
 ### Five-mode core
 
+- `crates/devsweep-core/src/ai/tool_versions.rs` resolves the Windows Copilot CLI and Cursor Agent distributions and checks live occupancy. The AI plan and execute modules own digest comparison and recoverable moves.
+
 - `crates/devsweep-core/src/analysis/largest.rs` - bounded size ranking of retained snapshot files.
 - `crates/devsweep-core/src/analysis/mod.rs` - bounded read-only Analyze walker and snapshots.
   The walker never creates cleanup authority.

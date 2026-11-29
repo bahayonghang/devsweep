@@ -1,4 +1,4 @@
-//! Opt-in classification for Claude Code, Codex, and Cursor homes.
+//! Opt-in classification of AI tool homes and Windows tool version caches.
 //!
 //! Scan, plan, preview, recovery listing, and restore planning do not mutate
 //! the home. Execute is the only mutation: a recovery bundle, then one
@@ -8,6 +8,7 @@
 mod execute;
 mod plan;
 mod scan;
+mod tool_versions;
 mod worktree;
 
 #[cfg(test)]
@@ -20,7 +21,7 @@ use sha2::{Digest, Sha256};
 
 pub use execute::{execute_ai, recovery_list, restore_plan};
 pub use plan::{plan_ai, preview_ai};
-pub use scan::{default_home_path, scan_ai};
+pub use scan::{default_home_path, default_home_path_with_local, scan_ai};
 
 /// Session directory entries examined before the observation is incomplete.
 pub(crate) const SESSION_ENUM_LIMIT: usize = 4096;
@@ -54,6 +55,12 @@ pub enum AiProvider {
     /// `%APPDATA%\Cursor` when `--home` is omitted.
     #[serde(rename = "cursor")]
     Cursor,
+    /// Architecture-separated packages under the Copilot CLI cache.
+    #[serde(rename = "github-copilot-cli")]
+    GithubCopilotCli,
+    /// Windows standalone Cursor Agent distribution.
+    #[serde(rename = "cursor-agent")]
+    CursorAgent,
 }
 
 impl AiProvider {
@@ -63,10 +70,22 @@ impl AiProvider {
             Self::ClaudeCode => "claude-code",
             Self::Codex => "codex",
             Self::Cursor => "cursor",
+            Self::GithubCopilotCli => "github-copilot-cli",
+            Self::CursorAgent => "cursor-agent",
         }
     }
 
-    pub(crate) const ALL: [Self; 3] = [Self::ClaudeCode, Self::Codex, Self::Cursor];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::ClaudeCode,
+        Self::Codex,
+        Self::Cursor,
+        Self::GithubCopilotCli,
+        Self::CursorAgent,
+    ];
+
+    pub(crate) fn versions_only(self) -> bool {
+        matches!(self, Self::GithubCopilotCli | Self::CursorAgent)
+    }
 }
 
 /// Closed class ids. `installed_tool` is never a cleanup target.
@@ -200,7 +219,7 @@ pub struct AiProviderObservation {
     pub session_bounded: bool,
 }
 
-/// `{provider, version, install_kind}` from `install.json` or `unknown`.
+/// `{provider, version, install_kind}` from install metadata or a reviewed active launcher.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiInstalledTool {
@@ -208,7 +227,7 @@ pub struct AiInstalledTool {
     pub provider: AiProvider,
     /// Version token, or `unknown`.
     pub version: String,
-    /// `install_json` or `unknown`.
+    /// `install_json`, `launcher`, or `unknown`.
     pub install_kind: String,
 }
 
@@ -255,7 +274,7 @@ impl AiObservationV1 {
 /// Explicit home or the production default. Tests pass an explicit absolute home.
 #[derive(Debug, Clone)]
 pub struct AiScanRequest {
-    /// `None` with no home observes all three production defaults.
+    /// `None` with no home observes all production defaults.
     pub provider: Option<AiProvider>,
     /// `None` uses the production default. An explicit path must be absolute.
     pub home: Option<std::path::PathBuf>,

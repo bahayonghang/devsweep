@@ -325,6 +325,8 @@ fn provider_of(value: AiProviderArg) -> AiProvider {
         AiProviderArg::ClaudeCode => AiProvider::ClaudeCode,
         AiProviderArg::Codex => AiProvider::Codex,
         AiProviderArg::Cursor => AiProvider::Cursor,
+        AiProviderArg::GithubCopilotCli => AiProvider::GithubCopilotCli,
+        AiProviderArg::CursorAgent => AiProvider::CursorAgent,
     }
 }
 
