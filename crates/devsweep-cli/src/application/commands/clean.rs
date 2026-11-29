@@ -21,6 +21,8 @@ use crate::i18n::{Locale, catalogue};
 
 #[path = "clean_ai.rs"]
 mod clean_ai;
+#[path = "clean_roots.rs"]
+mod clean_roots;
 
 #[cfg(test)]
 pub(super) struct Route;
@@ -32,6 +34,7 @@ pub(super) fn run(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
             CleanCommand::Plan(command) => run_plan(command, locale),
             CleanCommand::Preview(command) => run_preview(command, locale, cli),
             CleanCommand::Execute(command) => run_execute(command, locale, cli),
+            CleanCommand::Roots(group) => clean_roots::run(cli, locale, &group.command),
             CleanCommand::Protect(_) => super::protect::run(cli, locale),
             CleanCommand::Rules(_) => super::rules::run(cli, locale),
             CleanCommand::Ai(_) => clean_ai::run(cli, locale),
@@ -52,7 +55,7 @@ fn run_scan(command: &CleanScanCommand, locale: Locale, cli: &Cli) -> Result<(),
     let options = ScanOptions {
         include_projects: matches!(command.scope, CleanScope::Projects | CleanScope::All),
         include_global: matches!(command.scope, CleanScope::Global | CleanScope::All),
-        roots: command.roots.clone(),
+        roots: clean_roots::effective_roots(command, locale)?,
     };
     let mut progress = |_event| {};
     let sweeper = Sweeper::default().with_progress_policy(ScanProgressPolicy::TerminalOnly);

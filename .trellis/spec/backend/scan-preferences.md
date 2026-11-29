@@ -1,15 +1,18 @@
-# Desktop Clean scan-root preferences
+# Shared Clean scan-root preferences
 
 ## 1. Scope / Trigger
 
-Use when changing remembered desktop scan roots or scope editing. Core `scan_preferences` owns validation and stored bytes.
+Use when changing remembered CLI or desktop scan roots or scope editing. Core `scan_preferences` owns validation and stored bytes.
 Preferences select read-only discovery scope; they never authorize cleanup and
 never change the CLI's explicit/default root semantics.
 
 ## 2. Signatures
 
-Core exposes `load_scan_roots`, `save_scan_roots`, `validate_scan_roots`, and
-`scan_root_suggestions`. The GPUI desktop calls them in process.
+CLI and GPUI share `load_scan_roots_at` and `update_scan_roots_at`.
+`clean roots list` reports existence, readability, reparse status and uncovered
+suggestions. Add/remove require an absolute path and explicit confirmation.
+`clean scan --saved-roots` uses the saved scope and conflicts with an explicit
+`--root`. Omitting both retains the CLI default of the current directory.
 
 The fixed Windows settings file is
 `%LOCALAPPDATA%/DevSweep/settings/clean-scan-roots-v1.json`:
@@ -30,8 +33,11 @@ The fixed Windows settings file is
   it from a remaining parent root. This feature has no exclusion grammar.
 - Reading creates no file. A missing file yields an empty list. Preserve valid
   stored paths that no longer exist so the user can inspect/remove them.
-- Save validates the complete replacement, rereads existing bytes under the
-  shared settings transaction lock, and uses the existing flushed atomic replace
+- Each edit rereads under the lock and validates new roots. CLI edits merge one
+  path. A whole-list desktop edit compares its original list with current storage;
+  a stale edit reloads current roots. Retained missing paths remain removable.
+  Persistence uses the
+  shared settings transaction lock and flushed atomic replace
   primitive. No generic preference-store framework or appearance reset behavior
   changes are needed.
 - Corrupt, unknown-field, unsupported-version, or unreadable documents remain

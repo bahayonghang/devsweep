@@ -69,8 +69,10 @@ pub(super) enum CleanCommand {
     Preview(PlanPresentationCommand),
     /// Execute a saved cleanup plan after explicit confirmation.
     Execute(PlanExecutionCommand),
+    /// Manage saved project scan roots.
+    Roots(CommandGroup<PathListCommand>),
     /// Manage the persistent path-protection list.
-    Protect(CommandGroup<ProtectCommand>),
+    Protect(CommandGroup<PathListCommand>),
     /// Inspect cleanup rules.
     Rules(CommandGroup<RulesCommand>),
     /// Inspect and plan opt-in AI-tool cleanup.
@@ -82,6 +84,9 @@ pub(super) struct CleanScanCommand {
     /// Root to scan. Repeat to preserve multiple roots in command-line order.
     #[arg(long = "root", value_name = "PATH", action = clap::ArgAction::Append, default_value = ".")]
     pub(super) roots: Vec<PathBuf>,
+    /// Scan the roots saved in desktop preferences.
+    #[arg(long, conflicts_with = "roots")]
+    pub(super) saved_roots: bool,
     /// Select the project/global discovery scope.
     #[arg(long, value_enum, default_value_t = CleanScope::All)]
     pub(super) scope: CleanScope,
@@ -137,21 +142,21 @@ pub(super) struct PlanExecutionCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub(super) enum ProtectCommand {
-    /// List protected paths.
+pub(super) enum PathListCommand {
+    /// List saved paths.
     List(SnapshotOutputArgs),
-    /// Add one protected path.
-    Add(ProtectMutationCommand),
-    /// Remove one protected path.
-    Remove(ProtectMutationCommand),
+    /// Add one saved path.
+    Add(PathMutationCommand),
+    /// Remove one saved path.
+    Remove(PathMutationCommand),
 }
 
 #[derive(Debug, Args)]
-pub(super) struct ProtectMutationCommand {
-    /// Path whose protection entry is changed.
+pub(super) struct PathMutationCommand {
+    /// Absolute path to add or remove.
     #[arg(long, value_name = "PATH")]
     pub(super) path: PathBuf,
-    /// Confirm the persistent protection-list mutation.
+    /// Confirm the persistent path-list change.
     #[arg(long, required = true, action = clap::ArgAction::SetTrue)]
     pub(super) confirm: bool,
     #[command(flatten)]
@@ -1049,7 +1054,7 @@ impl Cli {
                 }
                 CleanCommand::Preview(command) => validate_plan_output(command)?,
                 CleanCommand::Execute(command) => validate_execution_output(command)?,
-                CleanCommand::Protect(_) | CleanCommand::Rules(_) => {}
+                CleanCommand::Roots(_) | CleanCommand::Protect(_) | CleanCommand::Rules(_) => {}
                 CleanCommand::Ai(group) => match &group.command {
                     CleanAiCommand::Scan(command) => {
                         if command.home.is_some() && command.provider.is_none() {
@@ -1271,10 +1276,15 @@ impl Cli {
                 CleanCommand::Plan(_) => "clean.plan",
                 CleanCommand::Preview(_) => "clean.preview",
                 CleanCommand::Execute(_) => "clean.execute",
+                CleanCommand::Roots(group) => match &group.command {
+                    PathListCommand::List(_) => "clean.roots.list",
+                    PathListCommand::Add(_) => "clean.roots.add",
+                    PathListCommand::Remove(_) => "clean.roots.remove",
+                },
                 CleanCommand::Protect(group) => match &group.command {
-                    ProtectCommand::List(_) => "clean.protect.list",
-                    ProtectCommand::Add(_) => "clean.protect.add",
-                    ProtectCommand::Remove(_) => "clean.protect.remove",
+                    PathListCommand::List(_) => "clean.protect.list",
+                    PathListCommand::Add(_) => "clean.protect.add",
+                    PathListCommand::Remove(_) => "clean.protect.remove",
                 },
                 CleanCommand::Rules(group) => match &group.command {
                     RulesCommand::List(_) => "clean.rules.list",
@@ -1384,9 +1394,9 @@ impl Cli {
                 CleanCommand::Plan(_) => ResultFormat::PlanJson,
                 CleanCommand::Preview(command) => command.output.format.into(),
                 CleanCommand::Execute(command) => command.output.format.into(),
-                CleanCommand::Protect(group) => match &group.command {
-                    ProtectCommand::List(output) => output.format.into(),
-                    ProtectCommand::Add(command) | ProtectCommand::Remove(command) => {
+                CleanCommand::Roots(group) | CleanCommand::Protect(group) => match &group.command {
+                    PathListCommand::List(output) => output.format.into(),
+                    PathListCommand::Add(command) | PathListCommand::Remove(command) => {
                         command.output.format.into()
                     }
                 },
@@ -1499,9 +1509,9 @@ impl Cli {
                 CleanCommand::Plan(command) => Some(command.output.as_path()),
                 CleanCommand::Preview(command) => command.output.output.as_deref(),
                 CleanCommand::Execute(command) => command.output.output.as_deref(),
-                CleanCommand::Protect(group) => match &group.command {
-                    ProtectCommand::List(output) => output.output.as_deref(),
-                    ProtectCommand::Add(command) | ProtectCommand::Remove(command) => {
+                CleanCommand::Roots(group) | CleanCommand::Protect(group) => match &group.command {
+                    PathListCommand::List(output) => output.output.as_deref(),
+                    PathListCommand::Add(command) | PathListCommand::Remove(command) => {
                         command.output.output.as_deref()
                     }
                 },
@@ -1622,9 +1632,9 @@ impl Cli {
                 CleanCommand::Scan(command) => command.output.format == SnapshotFormat::Human,
                 CleanCommand::Preview(command) => command.output.format == SnapshotFormat::Human,
                 CleanCommand::Execute(command) => command.output.format == SnapshotFormat::Human,
-                CleanCommand::Protect(group) => match &group.command {
-                    ProtectCommand::List(output) => output.format == SnapshotFormat::Human,
-                    ProtectCommand::Add(command) | ProtectCommand::Remove(command) => {
+                CleanCommand::Roots(group) | CleanCommand::Protect(group) => match &group.command {
+                    PathListCommand::List(output) => output.format == SnapshotFormat::Human,
+                    PathListCommand::Add(command) | PathListCommand::Remove(command) => {
                         command.output.format == SnapshotFormat::Human
                     }
                 },
@@ -1941,6 +1951,10 @@ fn chinese_command_description(path: &[String]) -> &'static str {
         "clean plan" => "根据观察文档创建保存的清理计划。",
         "clean preview" => "实时预览保存的清理计划并计算摘要。",
         "clean execute" => "在明确确认后执行保存的清理计划。",
+        "clean roots" => "管理已保存的项目扫描根。",
+        "clean roots list" => "列出根目录状态和未覆盖的建议。",
+        "clean roots add" => "添加一个项目扫描根。",
+        "clean roots remove" => "移除一个已保存的扫描根。",
         "clean protect" => "管理持久路径保护列表。",
         "clean protect list" => "列出受保护路径。",
         "clean protect add" => "添加一条路径保护。",
@@ -2030,6 +2044,7 @@ fn chinese_argument_description(id: &str) -> &'static str {
         "language" => "人类可读输出语言",
         "roots" | "root" => "输入根目录",
         "scope" => "扫描范围",
+        "saved_roots" => "使用已保存的项目根，与显式 --root 互斥",
         "rescan_target" => "重新测量的稳定目标 ID",
         "format" => "结果格式",
         "output" => "新建输出文件",
@@ -2038,7 +2053,7 @@ fn chinese_argument_description(id: &str) -> &'static str {
         "plan" => "保存的版本化计划 JSON 文件",
         "preview_digest" => "实时预览输出的 sha256 摘要",
         "confirm" => "明确确认无提示派发",
-        "path" => "保护列表路径",
+        "path" => "要添加或移除的路径",
         "id" => "稳定规则 ID",
         "source" => "软件盘点来源",
         "inventory" => "保存的软件盘点 JSON 文件",
@@ -2144,6 +2159,7 @@ fn chinese_context_constraints(path: &[String]) -> &'static [&'static str] {
             "必须同时提供保存计划、sha256: 加 64 位小写十六进制摘要和 --confirm。",
             "计划输入与可选输出路径必须不同；命令不会从 stdin 提示。",
         ],
+        "clean roots add" | "clean roots remove" => &["变更扫描根必须提供 --path 和 --confirm。"],
         "clean protect add" | "clean protect remove" => {
             &["持久保护变更必须提供 --path 和 --confirm。"]
         }
@@ -2678,6 +2694,23 @@ mod tests {
 
         let digest = format!("sha256:{}", "a".repeat(64));
         let cases = [
+            (vec!["clean", "scan"], vec!["--saved-roots".to_string()]),
+            (
+                vec!["clean", "roots", "add"],
+                vec![
+                    "--path".to_string(),
+                    "C:/projects".to_string(),
+                    "--confirm".to_string(),
+                ],
+            ),
+            (
+                vec!["clean", "roots", "remove"],
+                vec![
+                    "--path".to_string(),
+                    "C:/projects".to_string(),
+                    "--confirm".to_string(),
+                ],
+            ),
             (
                 vec!["clean", "execute"],
                 vec![
@@ -2859,7 +2892,7 @@ mod tests {
         discovered.sort();
         let mut expected = cases
             .iter()
-            .map(|(path, _)| format!("devsweep {} --confirm", path.join(" ")))
+            .map(|(path, tail)| format!("devsweep {} {}", path.join(" "), tail.last().unwrap()))
             .collect::<Vec<_>>();
         expected.sort();
         assert_eq!(
@@ -2870,6 +2903,7 @@ mod tests {
         for (path, tail) in cases {
             let mut valid = vec!["devsweep".to_string()];
             valid.extend(path.iter().map(ToString::to_string));
+            let flag = tail.last().unwrap().clone();
             valid.extend(tail);
             Cli::try_parse_from(&valid).unwrap_or_else(|error| {
                 panic!("value-less flag should parse for {path:?}: {error}")
@@ -2877,8 +2911,8 @@ mod tests {
 
             let confirm = valid
                 .iter()
-                .position(|value| value == "--confirm")
-                .expect("case contains --confirm");
+                .position(|value| value == &flag)
+                .expect("case contains the flag");
             let mut invalid = valid.clone();
             invalid.insert(confirm + 1, "true".to_string());
             let error = Cli::try_parse_from(&invalid)
@@ -2895,10 +2929,10 @@ mod tests {
             let help = chinese_help_for(&help_args).expect("contextual Chinese help");
             let confirm_line = help
                 .lines()
-                .find(|line| line.starts_with("  ") && line.contains("--confirm"))
+                .find(|line| line.starts_with("  ") && line.contains(&flag))
                 .expect("Chinese help contains --confirm");
-            assert!(confirm_line.contains("；必需"));
-            assert!(!confirm_line.contains("<CONFIRM>"));
+            assert_eq!(confirm_line.contains("；必需"), flag == "--confirm");
+            assert!(!confirm_line.contains(&format!("<{}>", flag[2..].to_uppercase())));
             assert!(!confirm_line.contains("；默认 false"));
             assert!(!confirm_line.contains("；取值 true|false"));
         }
@@ -3178,7 +3212,9 @@ mod tests {
 
         fn context_constraint_codes(path: &str) -> &'static str {
             match path.strip_prefix("devsweep ").unwrap_or("") {
-                "clean scan" => "language_human,create_new,rescan_single_project_root",
+                "clean scan" => {
+                    "language_human,create_new,rescan_single_project_root,root_saved_roots_conflict"
+                }
                 "clean plan"
                 | "software plan"
                 | "optimize plan"
@@ -3223,9 +3259,11 @@ mod tests {
                 | "status process terminate" => {
                     "language_human,create_new,input_output_distinct,digest_confirm,no_prompt"
                 }
-                "clean protect add" | "clean protect remove" | "status keep-awake run" => {
-                    "language_human,create_new,confirm"
-                }
+                "clean protect add"
+                | "clean protect remove"
+                | "clean roots add"
+                | "clean roots remove"
+                | "status keep-awake run" => "language_human,create_new,confirm",
                 "status live" => "language_human,create_new,human_tty_output_conflict",
                 "" => "bare_stdin_stdout_tty,language_session_only",
                 _ => "language_human,create_new",
