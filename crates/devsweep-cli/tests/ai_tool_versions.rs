@@ -43,8 +43,8 @@ fn scan(home: &Path, provider: &str, selected: &Path) -> Vec<String> {
         .collect()
 }
 
-fn copilot_package(home: &Path, version: &str) {
-    let dir = home.join("pkg/win32-x64").join(version);
+fn copilot_package(home: &Path, arch: &str, version: &str) {
+    let dir = home.join("pkg").join(arch).join(version);
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("package.json"),
@@ -77,7 +77,8 @@ fn scan_authorizes_only_complete_inactive_packages_and_stops_on_ambiguous_roots(
         fs::create_dir(&home).unwrap();
         let (dir, old, active) = if provider == "github-copilot-cli" {
             for v in ["1.0.9", "1.0.10"] {
-                copilot_package(&home, v);
+                copilot_package(&home, "win32-x64", v);
+                copilot_package(&home, "win32-arm64", v);
             }
             ("pkg/win32-x64", "1.0.9", "1.0.10")
         } else {
@@ -94,6 +95,15 @@ fn scan_authorizes_only_complete_inactive_packages_and_stops_on_ambiguous_roots(
         assert!(scan(&home, provider, &home.join("absent")).is_empty());
         if provider == "cursor-agent" {
             pin_cursor(&home, active);
+        } else {
+            assert_eq!(
+                scan(&home, provider, &home.join("pkg/win32-arm64").join(active)),
+                [format!("pkg/win32-arm64/{old}")]
+            );
+            let marker = home.join(dir).join(old).join("inuse.123.hold");
+            fs::write(&marker, b"").unwrap();
+            assert!(scan(&home, provider, &selected).is_empty());
+            fs::remove_file(marker).unwrap();
         }
         assert_eq!(scan(&home, provider, &selected), [format!("{dir}/{old}")]);
         // Preview reopens the saved, normalized Windows home. Preserve identity

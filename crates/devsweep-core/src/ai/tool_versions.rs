@@ -182,6 +182,14 @@ fn available_version(
     path: &Path,
     remaining: std::time::Duration,
 ) -> Result<(), &'static str> {
+    if provider == AiProvider::GithubCopilotCli
+        && entries(path)
+            .ok_or("version_occupancy_unknown")?
+            .iter()
+            .any(|name| name.starts_with("inuse."))
+    {
+        return Err("version_busy");
+    }
     if provider == AiProvider::CursorAgent {
         let running = path.join(".running");
         match fs::symlink_metadata(&running) {
