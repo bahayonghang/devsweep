@@ -100,7 +100,7 @@ the public sampler's `Default + Send + Sync` guarantees.
   separators and wire prefixes; changing the SHA-2 library must not change
   persisted fingerprints or confirmation digests.
 - Put every built-in rule id, catalogue fact, and declarative rule table in
-  `crates/devsweep-core/src/rules/definitions.rs`. `rules/mod.rs` exposes catalogue/lookup
+  `crates/devsweep-core/src/rules/definitions.rs` or its catalogue submodules. `rules/mod.rs` exposes catalogue/lookup
   operations, while private `rules/registry.rs` reconstructs trusted
   actions for plan validation. Scanner and provider implementations consume
   rule facts; rules must not import those implementations.

@@ -1,23 +1,8 @@
 use crate::model::{Ecosystem, RiskLevel, TargetKind};
 
-use super::windows_caches::WindowsCacheFamily;
+pub(crate) mod cache_profiles;
 use super::{GlobalCacheRule, KnownCacheAction, ProjectDirRule, ProjectMarker, RuleDoc, RuleScope};
-
-pub(crate) const WINDOWS_CACHE_RULES: &[(&str, WindowsCacheFamily)] = &[
-    ("windows.chrome.cache", WindowsCacheFamily::Chrome),
-    ("windows.edge.cache", WindowsCacheFamily::Edge),
-    ("windows.firefox.cache", WindowsCacheFamily::Firefox),
-    ("windows.vscode.cache", WindowsCacheFamily::VsCode),
-    ("windows.cursor.cache", WindowsCacheFamily::Cursor),
-    ("windows.user_temp.stale", WindowsCacheFamily::UserTemp),
-    ("windows.chrome_beta.cache", WindowsCacheFamily::ChromeBeta),
-    (
-        "windows.chrome_canary.cache",
-        WindowsCacheFamily::ChromeCanary,
-    ),
-    ("windows.edge_beta.cache", WindowsCacheFamily::EdgeBeta),
-    ("windows.edge_dev.cache", WindowsCacheFamily::EdgeDev),
-];
+pub(crate) use cache_profiles::WINDOWS_CACHE_RULES;
 
 /// Global-scan coverage only. These ids are not rules and never become targets.
 pub(crate) const WINDOWS_CACHE_COVERAGE_OMISSIONS: &[(&str, &str)] = &[

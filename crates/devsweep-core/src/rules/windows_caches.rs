@@ -14,28 +14,9 @@ use crate::{
     model::ScanCoverageStatus,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WindowsCacheFamily {
-    Chrome,
-    ChromeBeta,
-    ChromeCanary,
-    Edge,
-    EdgeBeta,
-    EdgeDev,
-    Firefox,
-    VsCode,
-    Cursor,
-    UserTemp,
-}
-
-impl WindowsCacheFamily {
-    pub(super) fn is_chromium_preview_channel(self) -> bool {
-        matches!(
-            self,
-            Self::ChromeBeta | Self::ChromeCanary | Self::EdgeBeta | Self::EdgeDev
-        )
-    }
-}
+use super::definitions::cache_profiles::{
+    AppData, CacheLayout, OwnerProof, Retention, WindowsCacheProfile,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnerState {
@@ -66,7 +47,6 @@ type Check<T> = Result<T, Failure>;
 const CHILD_LIMIT: usize = 4096;
 const PROFILE_LIMIT: usize = 128;
 const METADATA_LIMIT: u64 = 1024 * 1024;
-const MIN_TEMP_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 struct Budget {
     entries: usize,
@@ -116,19 +96,10 @@ impl Roots {
                 .any(|name| env::var_os(name).is_some()),
         }
     }
-    fn root(&self, family: WindowsCacheFamily) -> Check<PathBuf> {
-        use WindowsCacheFamily::*;
-        let (base, relative) = match family {
-            Chrome => (&self.local, "Google/Chrome/User Data"),
-            ChromeBeta => (&self.local, "Google/Chrome Beta/User Data"),
-            ChromeCanary => (&self.local, "Google/Chrome SxS/User Data"),
-            Edge => (&self.local, "Microsoft/Edge/User Data"),
-            EdgeBeta => (&self.local, "Microsoft/Edge Beta/User Data"),
-            EdgeDev => (&self.local, "Microsoft/Edge Dev/User Data"),
-            Firefox => (&self.local, "Mozilla/Firefox"),
-            VsCode => (&self.roaming, "Code"),
-            Cursor => (&self.roaming, "Cursor"),
-            UserTemp => (&self.local, "Temp"),
+    fn root(&self, family: &WindowsCacheProfile) -> Check<PathBuf> {
+        let base = match family.base {
+            AppData::Local => &self.local,
+            AppData::Roaming => &self.roaming,
         };
         let base = base
             .as_ref()
@@ -137,8 +108,8 @@ impl Roots {
                 ScanCoverageStatus::OwnershipUnknown,
                 "current-user application-data root unavailable",
             ))?;
-        let path = base.join(relative);
-        if family == UserTemp
+        let path = base.join(family.relative);
+        if matches!(family.layout, CacheLayout::TempEntries)
             && self
                 .temp_override
                 .as_ref()
@@ -153,19 +124,14 @@ impl Roots {
     }
 }
 
-fn owner_names(family: WindowsCacheFamily) -> &'static [&'static str] {
-    use WindowsCacheFamily::*;
-    match family {
-        Chrome | ChromeBeta | ChromeCanary => &["chrome.exe"],
-        Edge | EdgeBeta | EdgeDev => &["msedge.exe"],
-        Firefox => &["firefox.exe"],
-        VsCode => &["Code.exe"],
-        Cursor => &["Cursor.exe"],
-        UserTemp => &[],
+fn current_activity(proof: OwnerProof) -> OwnerState {
+    match proof {
+        OwnerProof::Processes { names, .. } => owner_state(names),
+        OwnerProof::TempEntry { .. } | OwnerProof::FileOccupancy => OwnerState::Unknown,
     }
 }
 
-pub(crate) fn discover_windows_caches(family: WindowsCacheFamily) -> WindowsCacheDiscovery {
+pub(crate) fn discover_windows_caches(family: &WindowsCacheProfile) -> WindowsCacheDiscovery {
     if !cfg!(windows) {
         return WindowsCacheDiscovery {
             candidates: vec![],
@@ -179,14 +145,14 @@ pub(crate) fn discover_windows_caches(family: WindowsCacheFamily) -> WindowsCach
     discover(
         &Roots::current(),
         family,
-        owner_state(owner_names(family)),
+        current_activity(family.owner),
         None,
     )
 }
 
 /// The registry and live execution guard both call this; scan facts are not authority.
 pub(crate) fn validate_windows_cache(
-    family: WindowsCacheFamily,
+    family: &WindowsCacheProfile,
     path: &Path,
 ) -> anyhow::Result<()> {
     if !cfg!(windows) {
@@ -195,7 +161,7 @@ pub(crate) fn validate_windows_cache(
     let outcome = discover(
         &Roots::current(),
         family,
-        owner_state(owner_names(family)),
+        current_activity(family.owner),
         Some(path),
     );
     if let Some(issue) = outcome
@@ -218,7 +184,7 @@ pub(crate) fn validate_windows_cache(
 /// Reconstruct only the closed footprint. Dynamic activity remains a preview/live
 /// refusal so one running application cannot invalidate unrelated plan targets.
 pub(crate) fn validate_windows_cache_location(
-    family: WindowsCacheFamily,
+    family: &WindowsCacheProfile,
     path: &Path,
 ) -> anyhow::Result<()> {
     if !cfg!(windows) {
@@ -247,7 +213,7 @@ pub(crate) fn validate_windows_cache_location(
 
 fn discover(
     roots: &Roots,
-    family: WindowsCacheFamily,
+    family: &WindowsCacheProfile,
     owner: OwnerState,
     only: Option<&Path>,
 ) -> WindowsCacheDiscovery {
@@ -260,21 +226,37 @@ fn discover(
             return result;
         }
     };
+    if matches!(family.owner, OwnerProof::FileOccupancy) {
+        issue(
+            &mut result,
+            root,
+            Failure(
+                ScanCoverageStatus::Unsupported,
+                "file occupancy proof unavailable",
+            ),
+        );
+        return result;
+    }
     // These channels share executable names with other installations. With
     // no idle proof, report coverage without reading any profile or cache.
-    let owner_check = match owner {
-        OwnerState::Idle => Ok(()),
-        OwnerState::Busy => Err(Failure(
+    let owner_check = match (family.owner, owner) {
+        (OwnerProof::TempEntry { .. }, _) | (_, OwnerState::Idle) => Ok(()),
+        (_, OwnerState::Busy) => Err(Failure(
             ScanCoverageStatus::Busy,
             "application is running; close it and rescan",
         )),
-        OwnerState::Unknown => Err(Failure(
+        (_, OwnerState::Unknown) => Err(Failure(
             ScanCoverageStatus::OwnershipUnknown,
             "application activity could not be verified; close the application and rescan",
         )),
     };
-    if family.is_chromium_preview_channel()
-        && let Err(error) = owner_check
+    if matches!(
+        family.owner,
+        OwnerProof::Processes {
+            coverage_only_when_unavailable: true,
+            ..
+        }
+    ) && let Err(error) = owner_check
     {
         issue(
             &mut result,
@@ -301,22 +283,11 @@ fn discover(
             issue(&mut result, path, error);
             continue;
         }
-        let state = if family == WindowsCacheFamily::UserTemp {
-            Ok(())
-        } else {
-            owner_check
-        };
-        let checked = state.and_then(|()| {
-            verify_tree(
-                &path,
-                family == WindowsCacheFamily::UserTemp,
-                SystemTime::now(),
-                &mut budget,
-            )
-        });
+        let checked =
+            owner_check.and_then(|()| verify_tree(&path, family, cache_clock(), &mut budget));
         if let Err(error) = checked {
             // Unproven UserTemp ownership is coverage-only; it is not a cleanup candidate.
-            if family != WindowsCacheFamily::UserTemp
+            if !matches!(family.owner, OwnerProof::TempEntry { .. })
                 || error.0 != ScanCoverageStatus::OwnershipUnknown
             {
                 result.candidates.push(path.clone());
@@ -343,11 +314,11 @@ fn safe_entry(path: &Path) -> Check<crate::filesystem::InspectedEntry> {
 
 fn cache_location_entry(
     path: &Path,
-    family: WindowsCacheFamily,
+    family: &WindowsCacheProfile,
     probe: &dyn crate::filesystem::PathReparseProbe,
 ) -> Check<()> {
     let entry = safe_entry_with_probe(path, probe)?;
-    if family != WindowsCacheFamily::UserTemp && !entry.is_dir {
+    if !matches!(family.owner, OwnerProof::TempEntry { .. }) && !entry.is_dir {
         return Err(Failure(
             ScanCoverageStatus::OwnershipUnknown,
             "application cache child is not a directory",
@@ -504,8 +475,20 @@ fn children(path: &Path, limit: usize, budget: &mut Budget) -> Check<Vec<PathBuf
     Ok(paths)
 }
 
-fn cache_children(root: &Path, names: &[&str], paths: &mut Vec<PathBuf>) -> Check<()> {
+fn cache_children(
+    root: &Path,
+    names: &[&str],
+    retained: &Retention,
+    paths: &mut Vec<PathBuf>,
+) -> Check<()> {
     for name in names {
+        if retained
+            .siblings
+            .iter()
+            .any(|keep| keep.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
         let path = root.join(name);
         match fs::symlink_metadata(&path) {
             Ok(_) => paths.push(path), // Keep unsafe/busy observations; verification refuses them.
@@ -523,16 +506,18 @@ fn cache_children(root: &Path, names: &[&str], paths: &mut Vec<PathBuf>) -> Chec
 
 fn resolve(
     roots: &Roots,
-    family: WindowsCacheFamily,
+    family: &WindowsCacheProfile,
     root: &Path,
     budget: &mut Budget,
     result: &mut WindowsCacheDiscovery,
 ) -> Check<Vec<PathBuf>> {
     directory(root)?;
     let mut paths = Vec::new();
-    use WindowsCacheFamily::*;
-    match family {
-        Chrome | ChromeBeta | ChromeCanary | Edge | EdgeBeta | EdgeDev => {
+    match family.layout {
+        CacheLayout::Chromium {
+            require_object,
+            leaves,
+        } => {
             let metadata = json_metadata(&root.join("Local State"))?;
             let profiles = metadata
                 .pointer("/profile/info_cache")
@@ -557,7 +542,7 @@ fn resolve(
                 }
                 let profile = root.join(name);
                 let checked = (|| {
-                    if family.is_chromium_preview_channel() && !registration.is_object() {
+                    if require_object && !registration.is_object() {
                         return Err(Failure(
                             ScanCoverageStatus::OwnershipUnknown,
                             "registered Chromium profile metadata is invalid",
@@ -570,19 +555,14 @@ fn resolve(
                             "profile preferences are invalid",
                         ));
                     }
-                    let names: &[&str] = if family.is_chromium_preview_channel() {
-                        &["Cache", "Code Cache"]
-                    } else {
-                        &["Cache", "Code Cache", "GPUCache"]
-                    };
-                    cache_children(&profile, names, &mut paths)
+                    cache_children(&profile, leaves, &family.retained, &mut paths)
                 })();
                 if let Err(error) = checked {
                     issue(result, profile, error);
                 }
             }
         }
-        Firefox => {
+        CacheLayout::Firefox { leaves } => {
             let roaming = roots
                 .roaming
                 .as_ref()
@@ -590,7 +570,7 @@ fn resolve(
                     ScanCoverageStatus::OwnershipUnknown,
                     "Firefox roaming profile root unavailable",
                 ))?
-                .join("Mozilla/Firefox");
+                .join(family.relative);
             let bytes = read_metadata(&roaming.join("profiles.ini"))?;
             let text = std::str::from_utf8(&bytes).map_err(|_| {
                 Failure(
@@ -612,14 +592,19 @@ fn resolve(
                 let checked = (|| {
                     directory(&roaming.join("Profiles").join(&name))?;
                     directory(&profile)?;
-                    cache_children(&profile, &["cache2"], &mut paths)
+                    cache_children(&profile, leaves, &family.retained, &mut paths)
                 })();
                 if let Err(error) = checked {
                     issue(result, profile, error);
                 }
             }
         }
-        VsCode | Cursor => {
+        CacheLayout::Editor {
+            installation,
+            executable,
+            product,
+            leaves,
+        } => {
             if roots.editor_override {
                 return Err(Failure(
                     ScanCoverageStatus::Unsupported,
@@ -627,19 +612,15 @@ fn resolve(
                 ));
             }
             directory(&root.join("User"))?;
-            if !editor_installed(roots, family) {
+            if !editor_installed(roots, installation, executable, product) {
                 return Err(Failure(
                     ScanCoverageStatus::OwnershipUnknown,
                     "matching standard editor installation metadata unavailable",
                 ));
             }
-            cache_children(
-                root,
-                &["Cache", "Code Cache", "GPUCache", "CachedData"],
-                &mut paths,
-            )?;
+            cache_children(root, leaves, &family.retained, &mut paths)?;
         }
-        UserTemp => {
+        CacheLayout::TempEntries => {
             // Also prove the root belongs to the current token before enumerating.
             native_temp_probe(root, false)?;
             paths = children(root, CHILD_LIMIT, budget)?;
@@ -765,12 +746,7 @@ fn firefox_profiles(text: &str) -> Check<FirefoxProfiles> {
     Ok(profiles)
 }
 
-fn editor_installed(roots: &Roots, family: WindowsCacheFamily) -> bool {
-    let (directory_name, exe, application) = if family == WindowsCacheFamily::VsCode {
-        ("Microsoft VS Code", "Code.exe", "code")
-    } else {
-        ("cursor", "Cursor.exe", "cursor")
-    };
+fn editor_installed(roots: &Roots, directory_name: &str, exe: &str, application: &str) -> bool {
     let mut installs: Vec<PathBuf> = roots
         .local
         .iter()
@@ -793,56 +769,41 @@ fn editor_installed(roots: &Roots, family: WindowsCacheFamily) -> bool {
     })
 }
 
-fn retained_name(path: &Path) -> bool {
+fn retained_name(path: &Path, retained: &Retention) -> bool {
     let name = path
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        ".git"
-            | ".hg"
-            | ".svn"
-            | "cookies"
-            | "login data"
-            | "history"
-            | "bookmarks"
-            | "indexeddb"
-            | "local storage"
-            | "service worker"
-            | "user"
-            | "backups"
-            | "extensions"
-            | "workspacestorage"
-            | "globalstorage"
-            | "state.vscdb"
-            | "id_rsa"
-            | "id_ed25519"
-            | "credentials.toml"
-            | ".npmrc"
-            | ".pypirc"
-            | ".netrc"
-    ) || name.starts_with(".env")
-        || name.ends_with(".pem")
-        || name.ends_with(".key")
-        || name.ends_with(".pfx")
-        || name.ends_with(".p12")
+    retained.names.contains(&name.as_str())
+        || retained
+            .prefixes
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        || retained
+            .suffixes
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
 }
 
-fn verify_tree(path: &Path, temporary: bool, now: SystemTime, budget: &mut Budget) -> Check<()> {
-    verify_tree_with_probe(path, temporary, now, budget, &SystemPathReparseProbe)
+fn verify_tree(
+    path: &Path,
+    family: &WindowsCacheProfile,
+    now: SystemTime,
+    budget: &mut Budget,
+) -> Check<()> {
+    verify_tree_with_probe(path, family, now, budget, &SystemPathReparseProbe)
 }
 
 fn verify_tree_with_probe(
     path: &Path,
-    temporary: bool,
+    family: &WindowsCacheProfile,
     now: SystemTime,
     budget: &mut Budget,
     probe: &dyn crate::filesystem::PathReparseProbe,
 ) -> Check<()> {
     safe_ancestors(path)?;
-    if !temporary && !safe_entry(path)?.is_dir {
+    if !matches!(family.owner, OwnerProof::TempEntry { .. }) && !safe_entry(path)?.is_dir {
         return Err(Failure(
             ScanCoverageStatus::OwnershipUnknown,
             "application cache child is not a directory",
@@ -858,17 +819,17 @@ fn verify_tree_with_probe(
             ));
         }
         let entry = safe_entry_with_probe(&current, probe)?;
-        if retained_name(&current) {
+        if retained_name(&current, &family.retained) {
             return Err(Failure(
                 ScanCoverageStatus::Protected,
                 "entry contains persistent, repository or secret material",
             ));
         }
-        if temporary {
+        if let OwnerProof::TempEntry { minimum_age } = family.owner {
             if entry
                 .modified
                 .and_then(|modified| now.duration_since(modified).ok())
-                .is_none_or(|age| age < MIN_TEMP_AGE)
+                .is_none_or(|age| age < minimum_age)
             {
                 return Err(Failure(
                     ScanCoverageStatus::Skipped,
@@ -911,6 +872,23 @@ thread_local! { static TEST_OWNER_STATE: std::cell::Cell<Option<OwnerState>> = c
 thread_local! {
     static TEST_EXPECTED_OWNER_SID: std::cell::RefCell<Option<Vec<u32>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+fn cache_clock() -> SystemTime {
+    #[cfg(all(test, windows))]
+    if let Some(now) = TEST_CACHE_CLOCK.with(|clock| clock.get()) {
+        return now;
+    }
+    SystemTime::now()
+}
+
+#[cfg(all(test, windows))]
+thread_local! { static TEST_CACHE_CLOCK: std::cell::Cell<Option<SystemTime>> = const { std::cell::Cell::new(None) }; }
+
+/// Used only by an isolated test subprocess, whose lifetime bounds the override.
+#[cfg(all(test, windows))]
+pub(crate) fn set_fixture_cache_clock(now: SystemTime) {
+    TEST_CACHE_CLOCK.with(|clock| clock.set(Some(now)));
 }
 
 /// Test-only observation seam; root, profile, path, content and executor checks remain real.
@@ -1185,6 +1163,16 @@ mod tests {
     use crate::test_support::tempdir;
     use tempfile::TempDir;
 
+    fn profile(id: &str) -> &'static WindowsCacheProfile {
+        crate::rules::windows_cache_family(id).unwrap()
+    }
+    fn owner_names(profile: &WindowsCacheProfile) -> &[&str] {
+        match profile.owner {
+            OwnerProof::Processes { names, .. } => names,
+            _ => panic!("expected a process-owned profile"),
+        }
+    }
+
     fn fixture() -> (TempDir, Roots) {
         let directory = tempdir().unwrap();
         let roots = Roots {
@@ -1200,7 +1188,7 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
     }
-    fn chromium(roots: &Roots, family: WindowsCacheFamily) -> PathBuf {
+    fn chromium(roots: &Roots, family: &WindowsCacheProfile) -> PathBuf {
         let root = roots.root(family).unwrap();
         file(
             &root.join("Local State"),
@@ -1227,8 +1215,29 @@ mod tests {
     }
 
     #[test]
+    fn reserved_file_occupancy_policy_cannot_grant_a_candidate() {
+        let (_directory, roots) = fixture();
+        let reserved = WindowsCacheProfile {
+            owner: OwnerProof::FileOccupancy,
+            ..*profile("windows.chrome.cache")
+        };
+        let root = chromium(&roots, &reserved);
+        let result = discover(&roots, &reserved, OwnerState::Idle, None);
+        assert!(result.candidates.is_empty());
+        assert_eq!(result.unavailable.len(), 1);
+        assert_eq!(result.unavailable[0].path, root);
+        assert_eq!(
+            result.unavailable[0].status,
+            ScanCoverageStatus::Unsupported
+        );
+    }
+
+    #[test]
     fn registered_chromium_profiles_only_and_persistent_sentinels_survive() {
-        for family in [WindowsCacheFamily::Chrome, WindowsCacheFamily::Edge] {
+        for family in [
+            profile("windows.chrome.cache"),
+            profile("windows.edge.cache"),
+        ] {
             let (_directory, roots) = fixture();
             let root = chromium(&roots, family);
             let result = discover(&roots, family, OwnerState::Idle, None);
@@ -1254,12 +1263,27 @@ mod tests {
 
     #[test]
     fn chromium_preview_channels_require_registered_profiles_exact_leaves_and_idle_owner() {
-        use WindowsCacheFamily::{ChromeBeta, ChromeCanary, EdgeBeta, EdgeDev};
         for (family, relative, owner) in [
-            (ChromeBeta, "Google/Chrome Beta", "chrome.exe"),
-            (ChromeCanary, "Google/Chrome SxS", "chrome.exe"),
-            (EdgeBeta, "Microsoft/Edge Beta", "msedge.exe"),
-            (EdgeDev, "Microsoft/Edge Dev", "msedge.exe"),
+            (
+                profile("windows.chrome_beta.cache"),
+                "Google/Chrome Beta",
+                "chrome.exe",
+            ),
+            (
+                profile("windows.chrome_canary.cache"),
+                "Google/Chrome SxS",
+                "chrome.exe",
+            ),
+            (
+                profile("windows.edge_beta.cache"),
+                "Microsoft/Edge Beta",
+                "msedge.exe",
+            ),
+            (
+                profile("windows.edge_dev.cache"),
+                "Microsoft/Edge Dev",
+                "msedge.exe",
+            ),
         ] {
             let (_directory, roots) = fixture();
             let root = chromium(&roots, family);
@@ -1342,12 +1366,12 @@ mod tests {
     #[test]
     fn busy_and_unknown_are_visible_and_profile_failure_does_not_hide_healthy_profile() {
         let (_directory, roots) = fixture();
-        let root = chromium(&roots, WindowsCacheFamily::Chrome);
+        let root = chromium(&roots, profile("windows.chrome.cache"));
         for (state, expected) in [
             (OwnerState::Busy, ScanCoverageStatus::Busy),
             (OwnerState::Unknown, ScanCoverageStatus::OwnershipUnknown),
         ] {
-            let result = discover(&roots, WindowsCacheFamily::Chrome, state, None);
+            let result = discover(&roots, profile("windows.chrome.cache"), state, None);
             assert_eq!(result.candidates.len(), 6);
             assert_eq!(result.unavailable.len(), 6);
             assert!(
@@ -1358,13 +1382,18 @@ mod tests {
             );
         }
         file(&root.join("Profile 1/Preferences"), "invalid");
-        let result = discover(&roots, WindowsCacheFamily::Chrome, OwnerState::Idle, None);
+        let result = discover(
+            &roots,
+            profile("windows.chrome.cache"),
+            OwnerState::Idle,
+            None,
+        );
         assert_eq!(result.candidates.len(), 3);
         assert_eq!(result.unavailable[0].path, root.join("Profile 1"));
         assert!(
             discover(
                 &roots,
-                WindowsCacheFamily::Chrome,
+                profile("windows.chrome.cache"),
                 OwnerState::Idle,
                 Some(&root.join("Default/History"))
             )
@@ -1376,14 +1405,19 @@ mod tests {
     #[test]
     fn profile_path_traversal_foreign_names_and_oversized_metadata_fail_closed() {
         let (_directory, roots) = fixture();
-        let root = chromium(&roots, WindowsCacheFamily::Chrome);
+        let root = chromium(&roots, profile("windows.chrome.cache"));
         for contents in [
             r#"{"profile":{"info_cache":{"../foreign":{}}}}"#,
             r#"{"profile":{"info_cache":{"C:\\foreign":{}}}}"#,
             "{}",
         ] {
             file(&root.join("Local State"), contents);
-            let result = discover(&roots, WindowsCacheFamily::Chrome, OwnerState::Idle, None);
+            let result = discover(
+                &roots,
+                profile("windows.chrome.cache"),
+                OwnerState::Idle,
+                None,
+            );
             assert!(result.candidates.is_empty());
             assert_eq!(
                 result.unavailable[0].status,
@@ -1395,16 +1429,21 @@ mod tests {
             &" ".repeat(METADATA_LIMIT as usize + 1),
         );
         assert!(
-            discover(&roots, WindowsCacheFamily::Chrome, OwnerState::Idle, None)
-                .candidates
-                .is_empty()
+            discover(
+                &roots,
+                profile("windows.chrome.cache"),
+                OwnerState::Idle,
+                None
+            )
+            .candidates
+            .is_empty()
         );
     }
 
     #[test]
     fn firefox_registration_and_local_roaming_separation_are_required() {
         let (_directory, roots) = fixture();
-        let root = roots.root(WindowsCacheFamily::Firefox).unwrap();
+        let root = roots.root(profile("windows.firefox.cache")).unwrap();
         let roaming = roots.roaming.as_ref().unwrap().join("Mozilla/Firefox");
         file(
             &roaming.join("profiles.ini"),
@@ -1419,7 +1458,12 @@ mod tests {
             &root.join("Profiles/foreign/cache2/entries/payload"),
             "keep",
         );
-        let result = discover(&roots, WindowsCacheFamily::Firefox, OwnerState::Idle, None);
+        let result = discover(
+            &roots,
+            profile("windows.firefox.cache"),
+            OwnerState::Idle,
+            None,
+        );
         assert_eq!(
             result.candidates,
             vec![root.join("Profiles/abc.default/cache2")]
@@ -1441,7 +1485,12 @@ mod tests {
         assert!(firefox_profiles("[Profile0\nPath=Profiles/a").is_err());
         let mixed = "[Profile0]\nIsRelative=1\nPath=Profiles/abc.default\n[Profile1]\nIsRelative=0\nPath=C:/foreign\n[Profile2]\nIsRelative=1\nPath=Profiles/a\nPath=Profiles/b\n";
         file(&roaming.join("profiles.ini"), mixed);
-        let result = discover(&roots, WindowsCacheFamily::Firefox, OwnerState::Idle, None);
+        let result = discover(
+            &roots,
+            profile("windows.firefox.cache"),
+            OwnerState::Idle,
+            None,
+        );
         assert_eq!(
             result.candidates,
             vec![root.join("Profiles/abc.default/cache2")]
@@ -1473,12 +1522,17 @@ mod tests {
     fn editors_require_matching_installation_and_keep_user_agent_state() {
         for (family, directory_name, exe, application) in [
             (
-                WindowsCacheFamily::VsCode,
+                profile("windows.vscode.cache"),
                 "Microsoft VS Code",
                 "Code.exe",
                 "code",
             ),
-            (WindowsCacheFamily::Cursor, "cursor", "Cursor.exe", "cursor"),
+            (
+                profile("windows.cursor.cache"),
+                "cursor",
+                "Cursor.exe",
+                "cursor",
+            ),
         ] {
             let (_directory, mut roots) = fixture();
             let root = roots.root(family).unwrap();
@@ -1545,9 +1599,14 @@ mod tests {
             let candidate = directory.path().join(name.replace('/', "-"));
             file(&candidate.join(name), "keep");
             assert_eq!(
-                verify_tree(&candidate, false, SystemTime::now(), &mut Budget::new())
-                    .unwrap_err()
-                    .0,
+                verify_tree(
+                    &candidate,
+                    profile("windows.chrome.cache"),
+                    SystemTime::now(),
+                    &mut Budget::new()
+                )
+                .unwrap_err()
+                .0,
                 ScanCoverageStatus::Protected
             );
         }
@@ -1556,9 +1615,14 @@ mod tests {
             started: Instant::now(),
         };
         assert_eq!(
-            verify_tree(directory.path(), false, SystemTime::now(), &mut budget)
-                .unwrap_err()
-                .0,
+            verify_tree(
+                directory.path(),
+                profile("windows.chrome.cache"),
+                SystemTime::now(),
+                &mut budget
+            )
+            .unwrap_err()
+            .0,
             ScanCoverageStatus::BudgetLimited
         );
     }
@@ -1597,9 +1661,15 @@ mod tests {
                 visited: std::sync::Mutex::new(Vec::new()),
             };
             assert_eq!(
-                verify_tree_with_probe(&root, false, SystemTime::now(), &mut Budget::new(), &probe)
-                    .unwrap_err()
-                    .0,
+                verify_tree_with_probe(
+                    &root,
+                    profile("windows.chrome.cache"),
+                    SystemTime::now(),
+                    &mut Budget::new(),
+                    &probe
+                )
+                .unwrap_err()
+                .0,
                 ScanCoverageStatus::Protected
             );
             assert!(
@@ -1619,7 +1689,7 @@ mod tests {
                 visited: std::sync::Mutex::new(Vec::new()),
             };
             assert_eq!(
-                cache_location_entry(&root, WindowsCacheFamily::Chrome, &root_probe)
+                cache_location_entry(&root, profile("windows.chrome.cache"), &root_probe)
                     .unwrap_err()
                     .0,
                 ScanCoverageStatus::Protected
@@ -1645,7 +1715,7 @@ mod tests {
     fn stale_owned_temp_is_individual_and_recent_nested_or_locked_files_are_unavailable() {
         use std::os::windows::fs::OpenOptionsExt;
         let (_directory, roots) = fixture();
-        let root = roots.root(WindowsCacheFamily::UserTemp).unwrap();
+        let root = roots.root(profile("windows.user_temp.stale")).unwrap();
         let old = SystemTime::now() - Duration::from_secs(9 * 24 * 60 * 60);
         file(&root.join("old.tmp"), "stale owned fixture");
         file(&root.join("recent.tmp"), "recent fixture");
@@ -1665,7 +1735,7 @@ mod tests {
             .unwrap();
         let result = discover(
             &roots,
-            WindowsCacheFamily::UserTemp,
+            profile("windows.user_temp.stale"),
             OwnerState::Unknown,
             None,
         );
@@ -1697,7 +1767,7 @@ mod tests {
         assert!(
             discover(
                 &roots,
-                WindowsCacheFamily::UserTemp,
+                profile("windows.user_temp.stale"),
                 OwnerState::Unknown,
                 Some(&root.join("locked.tmp"))
             )
@@ -1714,7 +1784,7 @@ mod tests {
             CreateWellKnownSid, IsValidSid, SECURITY_MAX_SID_SIZE, WinLocalSystemSid,
         };
         let (_directory, roots) = fixture();
-        let root = roots.root(WindowsCacheFamily::UserTemp).unwrap();
+        let root = roots.root(profile("windows.user_temp.stale")).unwrap();
         let stale = root.join("old.tmp");
         file(&stale, "stale owned fixture");
         age(
@@ -1740,7 +1810,7 @@ mod tests {
         let result = with_expected_owner_sid_for_test(&sid, || {
             discover(
                 &roots,
-                WindowsCacheFamily::UserTemp,
+                profile("windows.user_temp.stale"),
                 OwnerState::Unknown,
                 None,
             )
@@ -1760,7 +1830,7 @@ mod tests {
         );
         let owned = discover(
             &roots,
-            WindowsCacheFamily::UserTemp,
+            profile("windows.user_temp.stale"),
             OwnerState::Unknown,
             None,
         );

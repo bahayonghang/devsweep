@@ -89,7 +89,8 @@ fn add_windows_cache_targets(
     cancel: Option<&Arc<FlagCancelObserver>>,
     on_target: &mut dyn FnMut(CleanTarget),
 ) {
-    for &(id, family) in crate::rules::WINDOWS_CACHE_RULES {
+    for profile in crate::rules::WINDOWS_CACHE_RULES {
+        let id = profile.id;
         if cancel_requested(cancel) {
             record_provider_coverage(
                 &mut outcome.health,
@@ -100,7 +101,7 @@ fn add_windows_cache_targets(
             );
             continue;
         }
-        let found = crate::rules::windows_caches::discover_windows_caches(family);
+        let found = crate::rules::windows_caches::discover_windows_caches(profile);
         let status = found
             .unavailable
             .iter()
@@ -192,7 +193,7 @@ fn add_windows_cache_targets(
                 last_modified: estimate.last_modified,
                 risk: RiskLevel::Medium,
                 reversible: true,
-                selected_by_default: false,
+                selected_by_default: refusal.is_none() && profile.selected_by_default,
                 evidence: vec![
                     Evidence::KnownCacheDir {
                         source: "verified current-user application layout".to_string(),

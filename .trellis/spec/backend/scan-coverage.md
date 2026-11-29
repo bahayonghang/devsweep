@@ -65,6 +65,13 @@ embedded untrusted cleanup plan remains version 2.
 - An unsafe Windows cache root that cannot be represented by the trusted rule
   registry belongs in typed coverage, not in an invalid Inspect Only target
   that would make healthy siblings fail whole-plan validation.
+- Built-in Windows cache profiles live in `rules/definitions/cache_profiles.rs`.
+  Discovery, saved-plan reconstruction and live checks consume the same profile.
+  Each profile declares its application-data root, registration and leaf/entry
+  scope, owner proof, retained data, default selection and bilingual rebuild cost.
+  User Temp proves the current token's SID, seven-day age and exclusive access
+  per entry. The reserved file-occupancy policy yields unsupported coverage
+  until a live verifier is connected.
 - The Windows cache catalogue covers Chrome and Edge stable, Firefox, VS Code,
   Cursor, stale user Temp and four Chromium preview channels. Chrome Beta,
   Chrome Canary (Chrome SxS), Edge Beta and Edge Dev cover only the direct
