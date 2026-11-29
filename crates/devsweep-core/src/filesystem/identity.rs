@@ -96,16 +96,15 @@ pub(crate) fn capture_path_identity(path: &Path) -> io::Result<PathIdentity> {
 #[cfg(windows)]
 fn capture_windows_file_id(path: &Path) -> io::Result<PathIdentity> {
     use std::{
-        mem::MaybeUninit,
-        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        os::windows::io::{FromRawHandle, OwnedHandle},
         ptr,
     };
 
     use windows_sys::Win32::{
-        Foundation::{HANDLE, INVALID_HANDLE_VALUE},
+        Foundation::INVALID_HANDLE_VALUE,
         Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE,
-            FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING,
+            CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, OPEN_EXISTING,
         },
     };
 
@@ -128,7 +127,18 @@ fn capture_windows_file_id(path: &Path) -> io::Result<PathIdentity> {
     }
     // SAFETY: raw is a valid open handle exclusive to this function.
     let handle = unsafe { OwnedHandle::from_raw_handle(raw as _) };
-    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    windows_handle_identity(&handle)
+}
+
+#[cfg(windows)]
+pub(super) fn windows_handle_identity(
+    handle: &impl std::os::windows::io::AsRawHandle,
+) -> io::Result<PathIdentity> {
+    use windows_sys::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+    };
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
     // SAFETY: handle is open; info is written fully on success.
     let ok =
         unsafe { GetFileInformationByHandle(handle.as_raw_handle() as HANDLE, info.as_mut_ptr()) };

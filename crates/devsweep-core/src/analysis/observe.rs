@@ -23,8 +23,6 @@ pub const ANALYZE_OBSERVE_VERSION: u32 = 1;
 pub const ANALYZE_LIST_DEFAULT_LIMIT: u32 = 100;
 /// Upper page size for one node's children. No flag raises this cap.
 pub const ANALYZE_LIST_MAX_LIMIT: u32 = 1_000;
-/// Restart Manager owner rows returned for one path.
-const LOCK_OWNER_CAP: u32 = 32;
 
 /// One closed storage class. Size is not a variant and cannot select one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -643,18 +641,47 @@ fn is_cloud_reparse_tag(tag: u32) -> bool {
 }
 
 fn lock_report(path: &Path) -> AnalyzeLockReportV1 {
-    if path.symlink_metadata().is_err() {
-        return empty_lock_report(false);
-    }
-    query_lock_owners(path)
-}
+    use crate::filesystem::occupancy::{
+        FileOccupancy, OccupancyBudget, UnknownReason, query_file_occupancy,
+    };
 
-fn empty_lock_report(supported: bool) -> AnalyzeLockReportV1 {
+    let (_, fact) = query_file_occupancy([path], OccupancyBudget::default())
+        .next()
+        .expect("one result per input path");
+    let (supported, truncated, owners) = match fact {
+        FileOccupancy::Idle => (true, false, vec![]),
+        FileOccupancy::Occupied(owners) => (true, false, owners),
+        FileOccupancy::Unknown {
+            reason,
+            observed_owners,
+        } => {
+            // V1 conveys the available Restart Manager rows even when the shared
+            // query could not prove that those rows cover every process.
+            let supported = matches!(
+                reason,
+                UnknownReason::FinalListFailed
+                    | UnknownReason::IncompleteList
+                    | UnknownReason::OwnerIdentityUnverified
+                    | UnknownReason::IncompletePidList
+            );
+            (
+                supported,
+                reason == UnknownReason::IncompleteList,
+                observed_owners,
+            )
+        }
+    };
     AnalyzeLockReportV1 {
         supported,
         terminates_process: false,
-        truncated: false,
-        owners: Vec::new(),
+        truncated,
+        owners: owners
+            .into_iter()
+            .map(|owner| AnalyzeLockOwnerV1 {
+                pid: owner.pid,
+                name: owner.name,
+            })
+            .collect(),
     }
 }
 
@@ -744,127 +771,6 @@ fn recall_attribute(path: &Path) -> bool {
 #[cfg(not(windows))]
 fn recall_attribute(_path: &Path) -> bool {
     false
-}
-
-#[cfg(windows)]
-fn query_lock_owners(path: &Path) -> AnalyzeLockReportV1 {
-    use std::os::windows::ffi::OsStrExt;
-
-    use windows_sys::Win32::{
-        Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS},
-        System::RestartManager::{
-            CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources,
-            RmStartSession,
-        },
-    };
-
-    struct Session(u32);
-
-    impl Drop for Session {
-        fn drop(&mut self) {
-            // SAFETY: the handle was returned by RmStartSession in this process.
-            // RmEndSession releases the session. It does not shut processes down.
-            unsafe {
-                let _ = RmEndSession(self.0);
-            }
-        }
-    }
-
-    let mut session = 0_u32;
-    let mut key = [0_u16; (CCH_RM_SESSION_KEY as usize) + 1];
-    // SAFETY: `session` and `key` are valid outputs. This starts a query session only.
-    let started = unsafe { RmStartSession(&mut session, 0, key.as_mut_ptr()) };
-    if started != ERROR_SUCCESS {
-        return empty_lock_report(false);
-    }
-    let session = Session(session);
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    wide.push(0);
-    let name = wide.as_ptr();
-    // SAFETY: `name` points at a NUL-terminated path that outlives the call.
-    let registered = unsafe {
-        RmRegisterResources(
-            session.0,
-            1,
-            &name,
-            0,
-            std::ptr::null(),
-            0,
-            std::ptr::null(),
-        )
-    };
-    if registered != ERROR_SUCCESS {
-        return empty_lock_report(false);
-    }
-    let mut needed = 0_u32;
-    let mut count = 0_u32;
-    let mut reasons = 0_u32;
-    // SAFETY: a zero count and a null process buffer asks for the required size only.
-    let listed = unsafe {
-        RmGetList(
-            session.0,
-            &mut needed,
-            &mut count,
-            std::ptr::null_mut(),
-            &mut reasons,
-        )
-    };
-    if listed != ERROR_SUCCESS && listed != ERROR_MORE_DATA {
-        return empty_lock_report(false);
-    }
-    if needed == 0 {
-        return empty_lock_report(true);
-    }
-    let truncated = needed > LOCK_OWNER_CAP;
-    let rows = needed.min(LOCK_OWNER_CAP);
-    let mut infos = vec![RM_PROCESS_INFO::default(); rows as usize];
-    count = rows;
-    // SAFETY: `infos` is writable for `count` records. RmGetList does not terminate processes.
-    let listed = unsafe {
-        RmGetList(
-            session.0,
-            &mut needed,
-            &mut count,
-            infos.as_mut_ptr(),
-            &mut reasons,
-        )
-    };
-    if listed != ERROR_SUCCESS && listed != ERROR_MORE_DATA {
-        return AnalyzeLockReportV1 {
-            supported: true,
-            terminates_process: false,
-            truncated,
-            owners: Vec::new(),
-        };
-    }
-    let owners = infos
-        .iter()
-        .take(count as usize)
-        .map(|info| AnalyzeLockOwnerV1 {
-            pid: info.Process.dwProcessId,
-            name: wide_lossy(&info.strAppName),
-        })
-        .collect();
-    AnalyzeLockReportV1 {
-        supported: true,
-        terminates_process: false,
-        truncated: truncated || listed == ERROR_MORE_DATA,
-        owners,
-    }
-}
-
-#[cfg(windows)]
-fn wide_lossy(units: &[u16]) -> String {
-    let end = units
-        .iter()
-        .position(|unit| *unit == 0)
-        .unwrap_or(units.len());
-    String::from_utf16_lossy(&units[..end])
-}
-
-#[cfg(not(windows))]
-fn query_lock_owners(_path: &Path) -> AnalyzeLockReportV1 {
-    empty_lock_report(false)
 }
 
 #[cfg(test)]
