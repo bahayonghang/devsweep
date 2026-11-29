@@ -262,6 +262,7 @@ const fn stable_browser(
                 AppData::Local => &["Cache", "Code Cache"],
                 // Opera's HTTP cache is in Local; its code cache accompanies Preferences.
                 AppData::Roaming => &["Code Cache"],
+                AppData::LocalLow => panic!("stable browsers have no registered LocalLow layout"),
             },
         },
         retained: Retention {
