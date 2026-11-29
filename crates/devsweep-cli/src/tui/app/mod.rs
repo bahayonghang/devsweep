@@ -41,6 +41,21 @@ mod worker;
 pub(super) use events::{Effect, JobId, UiEvent, WorkerEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModeTransition {
+    Switch(ModeId),
+    ReviewInClean,
+}
+
+impl ModeTransition {
+    fn destination(self) -> ModeId {
+        match self {
+            Self::Switch(mode) => mode,
+            Self::ReviewInClean => ModeId::Clean,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SelectionOverride {
     Selected,
     Deselected,
@@ -56,7 +71,7 @@ pub(super) struct App {
     pub(super) optimize: OptimizeModeState,
     pub(super) status: StatusModeState,
     pub(super) review: review::ReviewState,
-    pub(super) pending_mode: Option<ModeId>,
+    pending_mode: Option<ModeTransition>,
     pub(super) targets: Vec<CleanTarget>,
     pub(super) scan_health: ScanHealth,
     /// Read-only capacity observations kept separate from cleanup targets.

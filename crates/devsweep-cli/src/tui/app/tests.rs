@@ -13,6 +13,23 @@ use crate::model::{
 use crate::tui::test_support::{key, plan_with_targets, render_text, representative_plan, target};
 
 #[test]
+fn analyze_review_handoff_waits_for_active_work_before_starting_clean() {
+    let mut app = App::with_plan(representative_plan());
+    app.shell.activate(ModeId::Analyze);
+    app.update(key(KeyCode::F(2)));
+    let job_id = app.start_job(JobKind::Inventory, "Inventory");
+    assert_eq!(
+        app.update(key(KeyCode::Char('c'))),
+        [Effect::CancelJob { job_id }]
+    );
+    assert_eq!(app.shell.active, ModeId::Analyze);
+    let effects = app.update(UiEvent::Worker(WorkerEvent::JobCanceled { job_id }));
+    assert!(matches!(effects.as_slice(), [Effect::StartScan { job_id: next }] if *next != job_id));
+    assert_eq!(app.shell.active, ModeId::Clean);
+    assert!(app.selected_ids.is_empty());
+}
+
+#[test]
 fn chinese_clean_has_no_q_accelerator_and_q_remains_exclusively_quit() {
     let shell = ShellComposition::for_locale(Locale::ZhCn).unwrap();
     assert_eq!(shell.active_label, "清理");
