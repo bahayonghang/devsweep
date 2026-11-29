@@ -206,7 +206,7 @@ fn category(kind: &TargetKind) -> FootprintCategory {
             FootprintCategory::Artifact
         }
         TargetKind::DependencyDirectory | TargetKind::VirtualEnv => FootprintCategory::Dependency,
-        TargetKind::PackageCache => FootprintCategory::Other,
+        TargetKind::PackageCache | TargetKind::InstallerPackage => FootprintCategory::Other,
     }
 }
 

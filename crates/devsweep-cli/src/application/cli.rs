@@ -117,12 +117,12 @@ pub(super) enum CleanCommand {
 #[derive(Debug, Args)]
 pub(super) struct CleanScanCommand {
     /// Root to scan. Repeat to preserve multiple roots in command-line order.
-    #[arg(long = "root", value_name = "PATH", action = clap::ArgAction::Append, default_value = ".")]
+    #[arg(long = "root", value_name = "PATH", action = clap::ArgAction::Append, default_value = ".", default_value_if("scope", "downloads", None))]
     pub(super) roots: Vec<PathBuf>,
     /// Scan the roots saved in desktop preferences.
     #[arg(long, conflicts_with = "roots")]
     pub(super) saved_roots: bool,
-    /// Select the project/global discovery scope.
+    /// Select projects, global caches, both (all), or the separate Downloads installer review.
     #[arg(long, value_enum, default_value_t = CleanScope::All)]
     pub(super) scope: CleanScope,
     /// Re-estimate one target using the bounded review budget.
@@ -137,6 +137,7 @@ pub(super) enum CleanScope {
     Projects,
     Global,
     All,
+    Downloads,
 }
 
 #[derive(Debug, Args)]
@@ -1114,6 +1115,13 @@ impl Cli {
         match self.command.as_ref() {
             Some(Command::Clean(group)) => match &group.command {
                 CleanCommand::Scan(command) => {
+                    if command.scope == CleanScope::Downloads
+                        && (!command.roots.is_empty()
+                            || command.saved_roots
+                            || command.rescan_target.is_some())
+                    {
+                        return Err("Downloads uses its Windows known folder; omit --root, --saved-roots and --rescan-target".into());
+                    }
                     if command.rescan_target.is_some()
                         && (command.roots.len() != 1 || command.scope == CleanScope::Global)
                     {
@@ -2373,6 +2381,23 @@ mod tests {
     }
 
     #[test]
+    fn explicitly_requested_downloads_scope_parses() {
+        let parse = |args: &[&str]| {
+            let mut argv = vec!["devsweep", "clean", "scan", "--scope", "downloads"];
+            argv.extend_from_slice(args);
+            Cli::try_parse_from(argv).unwrap().validate()
+        };
+        assert!(parse(&[]).is_ok());
+        for flags in [
+            &["--root", "."][..],
+            &["--saved-roots"],
+            &["--rescan-target", "x"],
+        ] {
+            assert!(parse(flags).is_err());
+        }
+    }
+
+    #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
     }
@@ -3333,7 +3358,7 @@ mod tests {
             match path.strip_prefix("devsweep ").unwrap_or("") {
                 "completion" => "script_stdout,no_language",
                 "clean scan" => {
-                    "language_human,create_new,rescan_single_project_root,root_saved_roots_conflict"
+                    "language_human,create_new,rescan_single_project_root,root_saved_roots_conflict,downloads_known_folder"
                 }
                 "clean plan"
                 | "software plan"

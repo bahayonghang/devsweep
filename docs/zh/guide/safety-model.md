@@ -47,3 +47,11 @@ Clean V1 存储 `%LOCALAPPDATA%\DevSweep\audit\v1\clean.jsonl` 追加 JSONL 审�
 使用 [`clean protect`](/zh/guide/protection) 把现有路径加入持久保护列表。变更
 必须同时提供 `--path` 和 `--confirm`。保护列表读取失败时会拒绝继续，而不会静默
 退化为空列表。
+
+## 下载目录与回收站（C5）
+
+| 能力 | 入口 | 授权与结果 |
+| --- | --- | --- |
+| 审阅旧 MSI | 桌面清理页的“下载目录”，或 `clean scan --scope downloads` | 仅列出已知文件夹的直接子文件。创建和写入均已满 14 天、内容确认是 MSI 且空闲才成为候选。默认未勾选。 |
+| 移入回收站 | 选择候选项、预览计划并确认 | 移动前重新核对目录、文件身份、时间、内容、占用及路径保护。 |
+| 清空回收站 | 无 | DevSweep 不提供此操作。 |

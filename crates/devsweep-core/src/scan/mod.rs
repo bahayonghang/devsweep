@@ -8,6 +8,7 @@ use std::{
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
+pub mod downloads;
 mod global;
 mod project;
 mod ranking;

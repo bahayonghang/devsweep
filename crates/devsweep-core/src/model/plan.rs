@@ -211,6 +211,8 @@ pub enum Ecosystem {
 pub enum TargetKind {
     /// Package-manager cache.
     PackageCache,
+    /// User-reviewed Windows Installer database.
+    InstallerPackage,
     /// Compiler or build output.
     BuildArtifacts,
     /// Installed dependency directory.

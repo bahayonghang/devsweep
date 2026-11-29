@@ -684,6 +684,14 @@ pub fn clean_group_title(
         TargetKind::DependencyDirectory => pick(locale, "Dependencies", "依赖目录"),
         TargetKind::VirtualEnv => pick(locale, "Environment", "虚拟环境"),
         TargetKind::TestCache => pick(locale, "Test cache", "测试缓存"),
+        TargetKind::InstallerPackage => {
+            return pick(
+                locale,
+                "Downloads · Windows Installer",
+                "下载目录 · Windows Installer 安装包",
+            )
+            .to_owned();
+        }
         TargetKind::ToolCache => pick(locale, "Tool cache", "工具缓存"),
     };
     format!("{ecosystem} · {kind}")
@@ -853,6 +861,14 @@ pub fn clean_protection_session_only(locale: Locale) -> &'static str {
 /// rule; unknown rule ids get an honest generic sentence, never a claim about
 /// work the tool did not observe.
 pub fn clean_row_rebuild_cost(locale: Locale, rule_id: &str) -> String {
+    if rule_id == "windows.downloads.old_msi" {
+        return pick(
+            locale,
+            "You can restore this installer from the Recycle Bin.",
+            "移入回收站后，你可以从中还原此安装包。",
+        )
+        .to_owned();
+    }
     let language = match locale {
         Locale::En => devsweep_core::presentation_settings::PresentationLanguageTag::En,
         Locale::ZhCn => devsweep_core::presentation_settings::PresentationLanguageTag::ZhCn,
@@ -1474,6 +1490,7 @@ pub fn clean_map_card_blocked(locale: Locale) -> &'static str {
 
 pub fn clean_map_count(locale: Locale, count: usize) -> String {
     match locale {
+        Locale::En if count == 1 => "1 item".to_owned(),
         Locale::En => format!("{count} items"),
         Locale::ZhCn => format!("{count} 项"),
     }
@@ -2285,6 +2302,11 @@ pub fn optimize_class_label(locale: Locale, class: &str) -> &'static str {
 #[must_use]
 pub fn clean_scope_detail(locale: Locale, scope: &str) -> &'static str {
     match scope {
+        "downloads" => pick(
+            locale,
+            "Review idle Windows Installer files at least 14 days old directly inside Downloads. Select individual files to preview a move to the Recycle Bin.",
+            "审阅下载目录中至少 14 天未变动且空闲的 Windows Installer 安装包。逐个选中后可预览移入回收站。",
+        ),
         "all" => pick(
             locale,
             "Explicit project folders. Global caches are included only after a new confirmation.",
@@ -2335,6 +2357,13 @@ pub fn windows_update_values(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_recovery_copy_names_the_recycle_bin_in_both_languages() {
+        let rule_id = "windows.downloads.old_msi";
+        assert!(clean_row_rebuild_cost(Locale::En, rule_id).contains("Recycle Bin"));
+        assert!(clean_row_rebuild_cost(Locale::ZhCn, rule_id).contains("回收站"));
+    }
 
     #[test]
     fn mode_order_copy_is_bilingual_and_offline() {

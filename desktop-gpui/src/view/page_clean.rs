@@ -88,7 +88,12 @@ impl ShellView {
             CleanPhase::Found | CleanPhase::AllClean | CleanPhase::Completed | CleanPhase::Failed
         ) && !(phase == CleanPhase::Found && self.session.clean_workbench().reviewing())
         {
-            if self.session.clean_workbench().selected_scope() != CleanScope::Global {
+            if self
+                .session
+                .clean_workbench()
+                .selected_scope()
+                .uses_projects()
+            {
                 actions.push(ui::any(
                     ui::icon_button(
                         t,
@@ -176,7 +181,16 @@ impl ShellView {
         // has been scanned.
         let status = clean_phase_line(&self.session).or_else(|| {
             (phase == CleanPhase::Landing).then(|| {
-                let project = self.session.clean_workbench().selected_scope() != CleanScope::Global;
+                let scope = self.session.clean_workbench().selected_scope();
+                if scope == CleanScope::Downloads {
+                    return copy::pick(
+                        locale,
+                        "Downloads review is ready.",
+                        "可以开始审阅下载目录。",
+                    )
+                    .into();
+                }
+                let project = scope.uses_projects();
                 copy::clean_landing_status(locale, project, self.session.shell().scan_roots().len())
             })
         });
@@ -268,7 +282,7 @@ impl ShellView {
     fn clean_landing(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let locale = self.session.locale();
         let workbench = self.session.clean_workbench();
-        let project = workbench.selected_scope() != CleanScope::Global;
+        let project = workbench.selected_scope().uses_projects();
         // Two papers on the field: what the scope covers, then the folders
         // and the action that starts the scan.
         let mut scope = ui::paper(t)
@@ -356,11 +370,15 @@ impl ShellView {
                                 locale,
                                 if project {
                                     "Scan projects"
+                                } else if workbench.selected_scope() == CleanScope::Downloads {
+                                    "Review installers"
                                 } else {
                                     "Scan global caches"
                                 },
                                 if project {
                                     "扫描项目"
+                                } else if workbench.selected_scope() == CleanScope::Downloads {
+                                    "审阅安装包"
                                 } else {
                                     "扫描全局缓存"
                                 },
@@ -390,7 +408,13 @@ impl ShellView {
                     .role(gpui::Role::TabList)
                     .aria_label(copy::clean_scope_prompt(locale))
                     .children(
-                        [CleanScope::Project, CleanScope::Global, CleanScope::All].map(|scope| {
+                        [
+                            CleanScope::Project,
+                            CleanScope::Global,
+                            CleanScope::All,
+                            CleanScope::Downloads,
+                        ]
+                        .map(|scope| {
                             ui::segment(
                                 t,
                                 ElementId::Name(SharedString::from(format!(
@@ -400,6 +424,9 @@ impl ShellView {
                                 match scope {
                                     CleanScope::Project => copy::clean_scope_project(locale),
                                     CleanScope::Global => copy::clean_scope_global(locale),
+                                    CleanScope::Downloads => {
+                                        copy::pick(locale, "Downloads", "下载目录")
+                                    }
                                     CleanScope::All => copy::clean_scope_all(locale),
                                 },
                                 self.session.clean_workbench().selected_scope() == scope,
@@ -1244,7 +1271,11 @@ impl ShellView {
             group.title(locale),
             group.capacity.label(locale),
             group.ids.len(),
-            copy::pick(locale, "targets in full scope", "个目标（完整范围）")
+            match (locale, group.ids.len()) {
+                (copy::Locale::En, 1) => "target in full scope",
+                (copy::Locale::En, _) => "targets in full scope",
+                (copy::Locale::ZhCn, _) => "个目标（完整范围）",
+            }
         );
         let selection_label = match group.selection {
             GroupSelection::None => copy::pick(locale, "None selected", "未选"),

@@ -187,6 +187,114 @@ mod windows_cache_pipeline {
         }
     }
 
+    #[test]
+    fn downloads_saved_plan_revalidates_at_dispatch() {
+        use crate::scan::downloads::{
+            self,
+            fixture::{database, date},
+            set_fixture_folder,
+        };
+        let tmp = crate::test_support::tempdir().unwrap();
+        let folder = tmp.path().join("redirected downloads");
+        fs::create_dir(&folder).unwrap();
+        set_fixture_folder(Some(folder.clone()));
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                set_fixture_folder(None);
+            }
+        }
+        let _reset = Reset;
+        let target = folder.join("bundle.data");
+        database(&target);
+        let old = SystemTime::now() - Duration::from_secs(16 * 86400);
+        date(&target, old, old);
+        let crate::scan::ScanReportRunOutcome::Completed(report) = downloads::scan(None).unwrap()
+        else {
+            panic!("canceled")
+        };
+        assert_eq!(report.plan.targets.len(), 1);
+        let saved = tmp.path().join("saved.json");
+        fs::write(&saved, serde_json::to_vec(&report.plan).unwrap()).unwrap();
+        let plan =
+            validate_plan(&serde_json::from_slice(&fs::read(saved).unwrap()).unwrap()).unwrap();
+        let selected = vec![report.plan.targets[0].id.clone()];
+        let trash = IsolatedRenameTrashRunner::default();
+        let executor = test_executor(RecordingCommandRunner::default(), trash.clone());
+        let preview =
+            || executor.run_plan(&plan, request(selected.clone(), false, None, tmp.path()));
+        let digest = preview().unwrap().confirmation_digest;
+        let confirmed = || request(selected.clone(), true, Some(digest.clone()), tmp.path());
+        let mut protections = UserProtectionList::empty_in_memory_for_tests_only();
+        protections.add(&folder).unwrap();
+        let protected = test_executor(RecordingCommandRunner::default(), trash.clone())
+            .with_safety_policy(SafetyPolicy::from_user_list(protections));
+        let refusal = protected.run_plan(&plan, confirmed()).unwrap();
+        assert_eq!(refusal.failed, 1);
+        assert!(matches!(&refusal.outcomes[0].status, OutcomeStatus::Failed { message }
+            if message.contains("user-protected")));
+        assert!(trash.destinations().is_empty() && target.is_file());
+
+        let bytes = fs::read(&target).unwrap();
+        fs::write(&target, vec![0; bytes.len()]).unwrap();
+        date(&target, old, old);
+        assert!(executor.run_plan(&plan, confirmed()).is_err());
+        fs::write(&target, bytes).unwrap();
+        date(&target, old, old);
+        let held = fs::File::open(&target).unwrap();
+        assert!(executor.run_plan(&plan, confirmed()).is_err());
+        drop(held);
+        let uninspectable = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&target)
+            .unwrap();
+        assert!(executor.run_plan(&plan, confirmed()).is_err());
+        drop(uninspectable);
+        date(&target, old, SystemTime::now());
+        assert!(preview().is_err());
+        assert!(executor.run_plan(&plan, confirmed()).is_err());
+        assert!(trash.destinations().is_empty() && target.is_file());
+        date(&target, old, old);
+        let backup = tmp.path().join("original");
+        fs::rename(&target, &backup).unwrap();
+        fs::copy(&backup, &target).unwrap();
+        date(&target, old, old);
+        assert!(executor.run_plan(&plan, confirmed()).is_err());
+        fs::remove_file(&target).unwrap();
+        fs::rename(backup, &target).unwrap();
+        set_fixture_folder(Some(tmp.path().to_owned()));
+        assert!(executor.run_plan(&plan, confirmed()).is_err());
+        set_fixture_folder(Some(folder));
+        struct HoldOnStart {
+            path: PathBuf,
+            handle: Option<fs::File>,
+        }
+        impl JournalIo for HoldOnStart {
+            fn write_line(&mut self, _: &str) -> Result<()> {
+                Ok(())
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn sync_data(&mut self) -> Result<()> {
+                self.handle = Some(fs::File::open(&self.path)?);
+                Ok(())
+            }
+        }
+        let late = test_executor(RecordingCommandRunner::default(), trash.clone()).with_journal_io(
+            Box::new(HoldOnStart {
+                path: target.clone(),
+                handle: None,
+            }),
+        );
+        assert_eq!(late.run_plan(&plan, confirmed()).unwrap().skipped, 1);
+        drop(late);
+        assert!(trash.destinations().is_empty() && target.is_file());
+        assert_eq!(executor.run_plan(&plan, confirmed()).unwrap().succeeded, 1);
+        assert_eq!(trash.destinations().len(), 1);
+    }
+
     fn sha256_hex(bytes: &[u8]) -> String {
         Sha256::digest(bytes)
             .iter()
