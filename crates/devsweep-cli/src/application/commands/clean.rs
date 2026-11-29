@@ -310,7 +310,12 @@ fn emit_scan(cli: &Cli, locale: Locale, report: &ScanReport) -> Result<(), Appli
                         locale,
                         &format!("clean.v1.coverage.{}", status.as_str().unwrap())
                     ),
-                    unit.detail
+                    devsweep_core::rules::owner_coverage_detail(
+                        &unit.id,
+                        &unit.detail,
+                        locale.into()
+                    )
+                    .unwrap_or(&unit.detail)
                 ));
             }
             for diagnostic in &report.health.diagnostics {
@@ -502,6 +507,12 @@ fn render_targets(locale: Locale, plan: &UntrustedPlan) -> String {
                 .unwrap_or_else(|| human_message(locale, "clean.v1.detail.unknown"))
         ));
         for evidence in &target.evidence {
+            if target.rule_id == "mise.cache.clear"
+                && let devsweep_core::model::Evidence::KnownCacheDir { path, .. } = evidence
+                && target.path.as_ref() != Some(path)
+            {
+                result.push_str(&format!("\n  {}", path.display()));
+            }
             if let devsweep_core::model::Evidence::ProjectOccupancy { observation } = evidence {
                 result.push_str(&format!("\n  {}", occupancy_message(locale, observation)));
             }

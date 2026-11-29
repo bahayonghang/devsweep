@@ -67,8 +67,8 @@ identity, skip hashing, introduce a shell or widen the supported-version range.
 On Unix, a supported Node entry must also use the closed package path and exact
 `#!/usr/bin/env node` declaration. Resolve a native interpreter explicitly and
 bind both its identity and the entry script; do not let an implicit shebang
-interpreter escape the preview digest. Corepack and arbitrary wrappers remain
-unsupported. Cross-platform source/tests do not substitute for native platform
+interpreter escape the preview digest. Corepack proxies for Yarn and pnpm and arbitrary wrappers remain
+unsupported. The Corepack cache rule below owns a separate fixed entry. Cross-platform source/tests do not substitute for native platform
 execution evidence.
 
 Yarn discovery and execution share `rules::yarn_configuration()`. Include the
@@ -140,6 +140,14 @@ Classic fixtures also cover the extra user/platform/explicit config sources,
 same-path content changes, relative selectors and rc argument refusal. Record
 all simulated provider calls so discovery and preview tests prove refusal
 before even a version/cache query, not merely before simulated cleanup.
+
+### Reviewed multi-root and interpreter-backed caches
+
+Conda and Poetry rebuild a fixed isolated Python module invocation with plugins and bytecode writes disabled. Bind the discovered entry, interpreter, module entry and cleanup implementation. A Poetry virtual environment also binds its base interpreter and configuration. A tarball-only conda dry-run must agree with its single configured package directory and the live files. Poetry permits only the exact PyPI repository and checks virtual environment separation. NuGet binds the named SDK assemblies, four distinct named cache results and the selected HTTP or temp leaf.
+
+Mise's global clear also affects its environment and task-artifact state. Require explicit roots, completed migrations, a contained effective task cache and both reviewed state leaves. Store the secondary paths in observation evidence, recompute them from live configuration at preview and before dispatch, and apply user protections to each. Run mise offline with automatic pruning, hooks and file configuration disabled. Deno's mixed storage yields coverage only.
+
+Corepack's package entry invokes a second implementation file. Bind the native Node interpreter, fixed entry, implementation bundle and any Windows shim. Verify each supported single-file Yarn release against its local Corepack marker and SHA-512 hash before allowing the versioned cache directory. Unrecognized entries or overlapping retained data prevent dispatch. See the [bilingual rule reference](../../../docs/reference/rules.md) for the reviewed versions and arguments.
 
 ## Desktop software authority
 

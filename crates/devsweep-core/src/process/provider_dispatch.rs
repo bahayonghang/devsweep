@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 
 use crate::digest_encoding::hex_digest;
 
+mod owner;
+
 pub(crate) type ProviderDispatch = (PathBuf, Vec<String>, Vec<(PathBuf, String)>);
 
 pub(crate) fn resolve_provider_dispatch(resolved: &Path, rule: &str) -> Result<ProviderDispatch> {
@@ -19,6 +21,9 @@ pub(crate) fn resolve_provider_dispatch(resolved: &Path, rule: &str) -> Result<P
     let executable = resolved
         .canonicalize()
         .context("provider executable cannot be resolved")?;
+    if let Some(owner) = crate::rules::owner_command(rule) {
+        return owner::resolve(&executable, owner.program);
+    }
     let extension = executable
         .extension()
         .map(|value| value.to_string_lossy().to_ascii_lowercase())

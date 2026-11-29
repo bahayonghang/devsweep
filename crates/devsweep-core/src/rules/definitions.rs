@@ -1,6 +1,7 @@
 use crate::model::{Ecosystem, RiskLevel, TargetKind};
 
 pub(crate) mod cache_profiles;
+pub(crate) mod owner_commands;
 use super::{GlobalCacheRule, KnownCacheAction, ProjectDirRule, ProjectMarker, RuleDoc, RuleScope};
 pub(crate) use cache_profiles::WINDOWS_CACHE_RULES;
 
