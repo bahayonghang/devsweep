@@ -46,8 +46,8 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &App) {
             ModeId::Optimize => (
                 tr("Optimize batch", "优化批次"),
                 tr("Space Mark   p Preview batch", "空格 标记   p 预览批次"),
-                app.optimize
-                    .focused_entry()
+                app.review
+                    .focused_batch_entry()
                     .map(|e| {
                         format!(
                             "{} {}   {}: {}",

@@ -975,3 +975,42 @@ fn protected_process_has_no_review_authority_and_v1_confirmation_keeps_its_keys(
     assert!(app.update(key(KeyCode::Char('Y'))).is_empty());
     assert!(render_text_with_size(&app, 48, 19).contains("Protected process"));
 }
+
+#[test]
+fn batch_keyboard_reaches_new_catalogue_rows_without_changing_the_v1_workbench() {
+    use crate::tui::{
+        app::{Effect, review::ReviewRequest},
+        modes::optimize::OptimizeAction,
+        shell::ModeId,
+    };
+    use devsweep_core::optimize::{catalogue_entries, published_entries};
+    let mut app = App::with_plan(representative_plan());
+    app.shell.activate(ModeId::Optimize);
+    app.optimize.reduce(OptimizeAction::ListStarted(1));
+    app.optimize.reduce(OptimizeAction::ListFinished {
+        job_id: 1,
+        entries: catalogue_entries().to_vec(),
+    });
+    app.update(key(KeyCode::F(2)));
+    app.update(key(KeyCode::Char(' ')));
+    let expected = vec!["dns.flush", "maintenance.clock_probe"];
+    for row in published_entries().iter().skip(1) {
+        app.update(key(KeyCode::Down));
+        if row.id.starts_with("settings.") || row.id == "maintenance.clock_probe" {
+            app.update(key(KeyCode::Char(' ')));
+        }
+        if row.id == "maintenance.clock_probe" {
+            break;
+        }
+    }
+    let screen = render_text_with_size(&app, 48, 19);
+    assert!(
+        screen.contains("[x] maintenance.clock_probe") && screen.contains("Marked: 2"),
+        "{screen}"
+    );
+    let effects = app.update(key(KeyCode::Char('p')));
+    assert!(
+        matches!(effects.as_slice(), [Effect::Review { request: ReviewRequest::Batch(ids), .. }] if ids == &expected)
+    );
+    assert_eq!(app.optimize.focused_entry().unwrap().id, expected[0]);
+}

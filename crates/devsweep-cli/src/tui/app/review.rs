@@ -1,6 +1,9 @@
 //! Keyboard adapter for the reviewed Analyze, Status, Optimize and History services.
 use super::*;
-use devsweep_core::analysis::AnalyzeSnapshotV1;
+use devsweep_core::{
+    analysis::AnalyzeSnapshotV1,
+    optimize::{MaintenanceCatalogueEntryV1, published_entries},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::tui) enum ReviewRequest {
@@ -27,10 +30,19 @@ pub(in crate::tui) struct ReviewState {
     pub history: bool,
     pub nodes: Vec<u32>,
     pub operations: Vec<String>,
+    batch_cursor: usize,
     pub pending: Option<JobId>,
     pub preview_id: Option<JobId>,
     pub output: ReviewOutput,
     pub scroll: u16,
+}
+
+impl ReviewState {
+    pub(in crate::tui) fn focused_batch_entry(
+        &self,
+    ) -> Option<&'static MaintenanceCatalogueEntryV1> {
+        published_entries().get(self.batch_cursor)
+    }
 }
 
 fn toggle<T: Eq>(items: &mut Vec<T>, item: T) {
@@ -103,7 +115,13 @@ impl App {
         if let Some(delta) = delta {
             match self.shell.active {
                 ModeId::Analyze => self.analyze.reduce(AnalyzeAction::MoveCursor(delta)),
-                ModeId::Optimize => self.optimize.reduce(OptimizeAction::MoveCursor(delta)),
+                ModeId::Optimize => {
+                    self.review.batch_cursor = self
+                        .review
+                        .batch_cursor
+                        .saturating_add_signed(delta)
+                        .min(published_entries().len().saturating_sub(1));
+                }
                 ModeId::Status => self
                     .status
                     .reduce(crate::tui::modes::status::StatusAction::MoveCursor(delta)),
@@ -157,7 +175,7 @@ impl App {
             },
             ModeId::Optimize => match key.code {
                 KeyCode::Char(' ') => {
-                    if let Some(entry) = self.optimize.focused_entry()
+                    if let Some(entry) = self.review.focused_batch_entry()
                         && entry.action_class
                             == devsweep_core::optimize::MaintenanceActionClass::Execute
                     {
