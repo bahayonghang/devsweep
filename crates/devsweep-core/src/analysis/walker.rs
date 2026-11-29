@@ -442,13 +442,12 @@ pub fn analyze_path(
     cancel: Option<&FlagCancelObserver>,
     progress: Option<&mut dyn FnMut(AnalyzeProgressV1)>,
 ) -> Result<AnalyzeRunOutcome> {
-    let mut fs = NativeFs {
+    let fs = NativeFs {
+        coverage: super::coverage::CleanCoverage::for_walk(root, cancel),
         access_volume: super::access_time::recording_volume(root),
         scope: Some(root.to_owned()),
         ..Default::default()
     };
-    fs.coverage.downloads = crate::scan::downloads::AnalyzeFiles::for_scope(root);
-    fs.coverage.observe_cargo_ancestors(root);
     let outcome = analyze_with_fs(root, &fs, cancel, progress)?;
     let AnalyzeRunOutcome::Completed { mut snapshot } = outcome else {
         return Ok(outcome);

@@ -17,6 +17,7 @@ pub(crate) struct CleanCoverage {
     archives: Vec<ReviewedArchives>,
     global: Vec<(PathBuf, &'static str)>,
     checked: HashMap<PathBuf, Option<&'static str>>,
+    cancel: FlagCancelObserver,
     cargo_targets: std::sync::Mutex<HashMap<PathBuf, Option<PathBuf>>>,
 }
 
@@ -46,7 +47,19 @@ impl ReviewedArchives {
 }
 
 impl CleanCoverage {
-    pub(crate) fn for_scope(scope: &Path) -> Self {
+    pub(super) fn for_walk(scope: &Path, cancel: Option<&FlagCancelObserver>) -> Self {
+        let mut coverage = Self {
+            cancel: cancel.cloned().unwrap_or_default(),
+            ..Self::default()
+        };
+        if !coverage.cancel.is_cancel_requested() {
+            coverage.downloads = crate::scan::downloads::AnalyzeFiles::for_scope(scope);
+            coverage.observe_cargo_ancestors(scope);
+        }
+        coverage
+    }
+
+    pub(super) fn for_scope(scope: &Path, cancel: Option<&FlagCancelObserver>) -> Self {
         use crate::{
             execution::resolve_home_dir,
             rules::{configured_cache_path, global_cache_rules},
@@ -72,20 +85,18 @@ impl CleanCoverage {
         global.extend(crate::rules::windows_caches::analyze_cache_footprints(
             scope,
         ));
-        let this = Self {
-            downloads: crate::scan::downloads::AnalyzeFiles::for_scope(scope),
+        Self {
             global,
-            archives: Vec::new(),
-            checked: HashMap::new(),
-            cargo_targets: Default::default(),
-        };
-        this.observe_cargo_ancestors(scope);
-        this
+            ..Self::for_walk(scope, cancel)
+        }
     }
 
     /// Capture configured provider roots once for this projection.
     pub(crate) fn for_observation(scope: &Path, cancel: Option<&FlagCancelObserver>) -> Self {
-        let mut coverage = Self::for_scope(scope);
+        if cancel.is_some_and(CancelObserver::is_cancel_requested) {
+            return Self::for_walk(scope, cancel);
+        }
+        let mut coverage = Self::for_scope(scope, cancel);
         if !cancel.is_some_and(CancelObserver::is_cancel_requested) {
             coverage.add_providers(scope, cancel);
         }
@@ -198,20 +209,28 @@ impl CleanCoverage {
     }
 
     pub(crate) fn observe_cargo(&self, root: &Path) {
+        if self.cancel.is_cancel_requested() {
+            return;
+        }
         let mut cache = self
             .cargo_targets
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         cache.entry(root.to_owned()).or_insert_with(|| {
-            crate::scan::analyze_cargo_target(root)
+            crate::scan::analyze_cargo_target(root, &self.cancel)
                 .and_then(|p| crate::filesystem::normalize_absolute_path(&p).ok())
                 .map(PathBuf::from)
         });
     }
 
     pub(crate) fn observe_cargo_ancestors(&self, path: &Path) {
-        for root in path.ancestors().filter(|p| p.join("Cargo.toml").is_file()) {
-            self.observe_cargo(root);
+        for root in path.ancestors() {
+            if self.cancel.is_cancel_requested() {
+                break;
+            }
+            if root.join("Cargo.toml").is_file() {
+                self.observe_cargo(root);
+            }
         }
     }
 
@@ -359,4 +378,23 @@ fn project_owner(mut rules: impl Iterator<Item = &'static str>) -> Option<&'stat
             .last()
             .unwrap_or(nearest),
     )
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+
+    #[test]
+    fn canceled_analysis_leaves_cargo_ancestors_unqueried() {
+        let temp = tempfile::tempdir().unwrap();
+        let nested = temp.path().join("inner");
+        fs::create_dir(&nested).unwrap();
+        for manifest in [temp.path(), nested.as_path()] {
+            fs::write(manifest.join("Cargo.toml"), "[workspace]\n").unwrap();
+        }
+        let cancel = FlagCancelObserver::new();
+        cancel.request_cancel();
+        let coverage = CleanCoverage::for_observation(&nested, Some(&cancel));
+        assert!(coverage.cargo_targets.lock().unwrap().is_empty());
+    }
 }

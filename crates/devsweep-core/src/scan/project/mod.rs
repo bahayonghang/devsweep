@@ -1097,13 +1097,16 @@ pub(crate) fn rescan_target_size_with_probe(
     Ok(())
 }
 
-pub(crate) fn analyze_cargo_target(root: &Path) -> Option<PathBuf> {
+pub(crate) fn analyze_cargo_target(
+    root: &Path,
+    cancel: &dyn crate::process::CancelObserver,
+) -> Option<PathBuf> {
     let probe = &SystemPathReparseProbe;
     if !is_real_file(&root.join("Cargo.toml"), probe) {
         return None;
     }
     // The Clean scanner also retains local target/ when metadata is unavailable.
-    let path = crate::cargo_metadata::read_only_target_directory(root)
+    let path = crate::cargo_metadata::read_only_target_directory(root, cancel)
         .unwrap_or_else(|| root.join("target"));
     is_real_dir(&path, probe).then_some(path)
 }

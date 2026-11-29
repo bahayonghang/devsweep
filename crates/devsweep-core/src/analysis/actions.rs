@@ -515,7 +515,7 @@ pub(super) fn select<'a>(
     let mut seen = HashSet::new();
     let mut accepted = Vec::new();
     let mut refused = Vec::new();
-    let mut coverage = super::coverage::CleanCoverage::for_scope(&index.base);
+    let mut coverage = super::coverage::CleanCoverage::for_scope(&index.base, None);
     if environment.profile.is_some() {
         coverage.add_providers(&index.base, None);
     }
