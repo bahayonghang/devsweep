@@ -50,7 +50,9 @@ impl BoundFile {
                 return Err(());
             }
         }
-        let mut held = Vec::new();
+        let held = Vec::new();
+        #[cfg(windows)]
+        let mut held = held;
         for ancestor in path.ancestors().filter(|path| !path.as_os_str().is_empty()) {
             let entry = inspect_entry_no_follow(ancestor, probe).map_err(|_| ())?;
             if entry.safety != PathSafety::Safe || (ancestor != path && !entry.is_dir) {
