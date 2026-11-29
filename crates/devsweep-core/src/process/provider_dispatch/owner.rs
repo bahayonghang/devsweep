@@ -11,13 +11,6 @@ pub(super) fn resolve(entry: &Path, name: &str) -> Result<ProviderDispatch> {
         "custom provider shim is unsupported"
     );
     let mut support = Vec::new();
-    let mut bind = |p: &Path| -> Result<()> {
-        let p = p
-            .canonicalize()
-            .context("fixed provider support file unavailable")?;
-        support.push((p.clone(), provider_file_digest(&p)?));
-        Ok(())
-    };
     if name == "corepack" {
         ensure!(
             env::var_os("NODE_OPTIONS").is_none()
@@ -32,8 +25,28 @@ pub(super) fn resolve(entry: &Path, name: &str) -> Result<ProviderDispatch> {
                 .file_stem()
                 .is_some_and(|s| s.eq_ignore_ascii_case("corepack"))
         {
-            bind(entry)?;
-            parent.join("node_modules/corepack/dist/corepack.js")
+            // npm's Windows shim and Corepack's own Node-distribution shim
+            // both name the package entry beside the launcher. A custom shim
+            // cannot select an adjacent package by coincidence.
+            ensure!(
+                entry.metadata()?.len() <= 4096,
+                "custom Corepack launcher is unsupported"
+            );
+            let digest = provider_file_digest(entry)?;
+            let relative = match digest.as_str() {
+                "fdf01bccf1eab797e7399733b773838df1f7047a27fb6beada1e7eb0b8938c79"
+                | "920630a1d1ec47aedea7345e3c868ecdc07e191373497bbf47fbbf5942fbad4f" => {
+                    "node_modules/corepack/dist/corepack.js"
+                }
+                "c50dc5168eff5c1e8dd07e179635924b344dd67bf58a69526d44f26803fa199f"
+                    if parent.ends_with("corepack/shims") =>
+                {
+                    "../dist/corepack.js"
+                }
+                _ => bail!("custom Corepack launcher is unsupported"),
+            };
+            support.push((entry.to_owned(), digest));
+            parent.join(relative)
         } else if entry.ends_with("corepack/dist/corepack.js") {
             entry.to_owned()
         } else {
@@ -46,13 +59,16 @@ pub(super) fn resolve(entry: &Path, name: &str) -> Result<ProviderDispatch> {
             canonical.ends_with("corepack/dist/corepack.js"),
             "redirected Corepack package entry"
         );
+        let digest = provider_file_digest(&canonical)?;
         ensure!(
-            provider_file_digest(&canonical)?
-                == "3655bc798f300951f2070fee411b337d626b0c3ae80c2d24c46ccac4595d4bf9",
+            digest == "3655bc798f300951f2070fee411b337d626b0c3ae80c2d24c46ccac4595d4bf9",
             "unknown Corepack entry script"
         );
-        bind(&canonical)?;
-        bind(&canonical.parent().unwrap().join("lib/corepack.cjs"))?;
+        support.push((canonical.clone(), digest));
+        bind(
+            &mut support,
+            &canonical.parent().unwrap().join("lib/corepack.cjs"),
+        )?;
         let adjacent = parent.join("node.exe");
         let node = if cfg!(windows) && adjacent.is_file() {
             adjacent
@@ -104,11 +120,11 @@ pub(super) fn resolve(entry: &Path, name: &str) -> Result<ProviderDispatch> {
             (parent.join("python"), lib[0].clone())
         };
         ensure!(native_binary(&python)?, "Python interpreter is unavailable");
-        bind(entry)?;
+        bind(&mut support, entry)?;
         // venv's redirector reads the base interpreter from this file on Windows.
         if name == "poetry" {
             let cfg = install.join("pyvenv.cfg");
-            bind(&cfg)?;
+            bind(&mut support, &cfg)?;
             let data = std::fs::read_to_string(cfg)?;
             ensure!(
                 data.lines().any(|s| s
@@ -125,14 +141,17 @@ pub(super) fn resolve(entry: &Path, name: &str) -> Result<ProviderDispatch> {
             } else {
                 "python3"
             });
-            bind(&base)?;
+            bind(&mut support, &base)?;
         }
-        bind(&site.join(name).join("__main__.py"))?;
+        bind(&mut support, &site.join(name).join("__main__.py"))?;
         if name == "conda" {
-            bind(&site.join("conda/cli/main_clean.py"))?;
+            bind(&mut support, &site.join("conda/cli/main_clean.py"))?;
         } else {
-            bind(&site.join("poetry/console/commands/cache/clear.py"))?;
-            bind(&site.join("poetry/config/config.py"))?;
+            bind(
+                &mut support,
+                &site.join("poetry/console/commands/cache/clear.py"),
+            )?;
+            bind(&mut support, &site.join("poetry/config/config.py"))?;
         }
         return Ok((
             python,
@@ -163,4 +182,13 @@ pub(super) fn resolve(entry: &Path, name: &str) -> Result<ProviderDispatch> {
         );
     }
     Ok((entry.to_owned(), vec![], support))
+}
+
+fn bind(files: &mut Vec<(PathBuf, String)>, path: &Path) -> Result<()> {
+    let path = path
+        .canonicalize()
+        .context("fixed provider support file unavailable")?;
+    let bytes = provider_file_digest(&path)?;
+    files.push((path, bytes));
+    Ok(())
 }

@@ -147,7 +147,7 @@ Conda and Poetry rebuild a fixed isolated Python module invocation with plugins 
 
 Mise's global clear also affects its environment and task-artifact state. Require explicit roots, completed migrations, a contained effective task cache and both reviewed state leaves. Store the secondary paths in observation evidence, recompute them from live configuration at preview and before dispatch, and apply user protections to each. Run mise offline with automatic pruning, hooks and file configuration disabled. Deno's mixed storage yields coverage only.
 
-Corepack's package entry invokes a second implementation file. Bind the native Node interpreter, fixed entry, implementation bundle and any Windows shim. Verify each supported single-file Yarn release against its local Corepack marker and SHA-512 hash before allowing the versioned cache directory. Unrecognized entries or overlapping retained data prevent dispatch. See the [bilingual rule reference](../../../docs/reference/rules.md) for the reviewed versions and arguments.
+Corepack's package entry invokes a second implementation file. Bind the native Node interpreter, fixed entry, implementation bundle and the recognized Windows launcher bytes. A custom launcher beside a valid package is refused before version discovery. Verify each supported single-file Yarn release against its local Corepack marker and SHA-512 hash before allowing the versioned cache directory. Unrecognized entries or overlapping retained data prevent dispatch. See the [bilingual rule reference](../../../docs/reference/rules.md) for the reviewed versions and arguments.
 
 ## Desktop software authority
 

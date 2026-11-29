@@ -272,7 +272,16 @@ fn case(name: &str, escaped: bool) -> Case {
                 b"bound implementation",
             );
             #[cfg(windows)]
-            file(&cli.bin, "corepack.cmd", b"THIS FILE MUST NEVER RUN");
+            // Stock Windows launcher from Corepack 0.36.0 shims/nodewin.
+            file(&cli.bin,"corepack.cmd",concat!(
+                    "@SETLOCAL\r\n",
+                    "@IF EXIST \"%~dp0\\node.exe\" (\r\n",
+                    "  \"%~dp0\\node.exe\"  \"%~dp0\\node_modules\\corepack\\dist\\corepack.js\" %*\r\n",
+                    ") ELSE (\r\n",
+                    "  @SET PATHEXT=%PATHEXT:;.JS;=;%\r\n",
+                    "  node  \"%~dp0\\node_modules\\corepack\\dist\\corepack.js\" %*\r\n",
+                    ")\r\n",
+                ).as_bytes());
             #[cfg(unix)]
             std::os::unix::fs::symlink(&entry, cli.bin.join("corepack")).unwrap();
             let p = root(".cache/node/corepack");
@@ -614,6 +623,19 @@ fn empty_conda_archive_set_is_complete_and_partial_or_inconsistent_archives_are_
 fn pending_mise_migration_is_coverage_only_before_any_probe() {
     let c = case("mise", false);
     file(&c.cli.home, ".config/mise/trusted-configs/keep", b"keep");
+    assert_eq!(coverage(&c)["status"], "unsupported");
+    assert!(!c.cli.bin.join("provider-calls.jsonl").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn unknown_corepack_shim_beside_a_real_package_is_not_a_discovery_entry() {
+    let c = case("corepack", false);
+    file(
+        &c.cli.bin,
+        "corepack.cmd",
+        b"@echo off\r\ncustom-wrapper.cmd %*\r\n",
+    );
     assert_eq!(coverage(&c)["status"], "unsupported");
     assert!(!c.cli.bin.join("provider-calls.jsonl").exists());
 }

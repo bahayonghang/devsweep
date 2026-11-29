@@ -89,6 +89,7 @@ pub fn owner_coverage_detail<'a>(
         | "cache exceeds complete layout inspection budget" => "缓存超出完整核验的预算。",
         "unknown Corepack entrypoint; a fixed corepack/dist/corepack.js package is required"
         | "redirected Corepack package entry"
+        | "custom Corepack launcher is unsupported"
         | "unknown Corepack entry script"
         | "Node delegation or external compile cache is unsupported"
         | "Node unavailable"
