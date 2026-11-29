@@ -28,3 +28,11 @@ devsweep optimize run --plan dns-plan.json --preview-digest sha256:DIGEST --conf
 派发前取消、失败、超时以及派发后未知是不同的终态。恢复只读取优化审计日志，不会再次派发。日志只写入 `%LOCALAPPDATA%\DevSweep\audit\v1\optimize.jsonl`。不会使用或导入遗留的 `%APPDATA%\devsweep\audit.jsonl`。
 
 TUI 与桌面端使用相同的阶段性状态：检查、就绪、已选择、预览中、预览就绪、确认中、运行中（仅 DNS）或启动中（仅设置），然后进入终态或未知。底部摘要绝不会把设置启动或指引显示称为已完成的优化。
+
+## 本机 Windows 更新状态
+
+运行 `devsweep optimize updates` 或在桌面 Optimize 中点击“查看本机 Windows 更新状态”。数量包括本机缓存中尚未安装且可见的更新。DevSweep 先确认本地目录和 Windows Update Agent 的上次成功搜索记录；随后关闭联网搜索及代理自动升级。只有完整成功且无警告的搜索才报告数量，包括零。缺少本机数据、访问被拒绝、平台不支持和结果不完整各有原因码。目录项 `maintenance.windows_updates` 为只读。
+
+待重启状态分别读取组件维护、Windows Update 和延迟文件重命名指示。JSON 保留每项读取结果。一项肯定证据即可确认待重启，三项均完整且为否才能报告无需重启。
+
+[Offline search](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-uamg/86ef745a-c8bd-4285-9859-9467b9677bb0) · [Last successful search](https://learn.microsoft.com/en-us/windows/win32/wua_sdk/iautomaticupdatesresults-properties) · [Pending restart checks](https://learn.microsoft.com/mem/configmgr/core/servers/deploy/install/list-of-prerequisite-checks) · [Pending file operations](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexa)

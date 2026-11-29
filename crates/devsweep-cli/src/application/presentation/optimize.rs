@@ -44,6 +44,9 @@ pub(crate) fn list(
             MaintenanceActionClass::Execute => {
                 static_text(locale, "optimize.v1.predicate.maintenance")?
             }
+            MaintenanceActionClass::Observe if entry.id == "maintenance.windows_updates" => {
+                static_text(locale, "optimize.updates.title")?
+            }
             MaintenanceActionClass::Observe => {
                 static_text(locale, "optimize.v1.predicate.observe")?
             }
@@ -136,6 +139,46 @@ fn action_key(action_class: MaintenanceActionClass) -> &'static str {
         MaintenanceActionClass::Guidance => "optimize.v1.action.guidance",
         MaintenanceActionClass::Observe => "optimize.v1.action.observe",
     }
+}
+
+pub(crate) fn updates(
+    locale: crate::i18n::Locale,
+    report: &devsweep_core::optimize::WindowsUpdateObservation,
+) -> Result<String, CatalogueError> {
+    use devsweep_core::optimize::{UpdateEvidence, UpdateEvidenceGap};
+    let missing = |reason| {
+        static_text(
+            locale,
+            match reason {
+                UpdateEvidenceGap::NoLocalData => "optimize.updates.no_data",
+                UpdateEvidenceGap::AccessDenied => "optimize.updates.denied",
+                UpdateEvidenceGap::ReadFailed => "optimize.updates.failed",
+                UpdateEvidenceGap::Incomplete => "optimize.updates.incomplete",
+                UpdateEvidenceGap::UnsupportedPlatform => "optimize.updates.unsupported",
+            },
+        )
+    };
+    let count = match report.pending_updates {
+        UpdateEvidence::Known { value } => value.to_string(),
+        UpdateEvidence::Unknown { reason } => missing(reason)?,
+    };
+    let reboot = match report.reboot_required {
+        UpdateEvidence::Known { value } => static_text(
+            locale,
+            if value {
+                "optimize.updates.yes"
+            } else {
+                "optimize.updates.no"
+            },
+        )?,
+        UpdateEvidence::Unknown { reason } => missing(reason)?,
+    };
+    render(
+        locale,
+        "optimize.updates.summary",
+        &[("pending", &count), ("reboot", &reboot)],
+        None,
+    )
 }
 
 pub(crate) fn health(

@@ -14,6 +14,11 @@ mod catalogue;
 mod execution;
 mod maintenance;
 mod plan;
+mod updates;
+pub use updates::{
+    RebootIndicator, UpdateEvidence, UpdateEvidenceGap, UpdateObservationStatus,
+    WindowsUpdateObservation, observe_windows_updates,
+};
 #[cfg(test)]
 mod tests;
 mod windows;

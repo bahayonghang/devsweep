@@ -2260,6 +2260,7 @@ pub fn optimize_task_title(locale: Locale, id: &str) -> String {
         "maintenance.image_scan" => ("Scan Windows image", "扫描 Windows 映像"),
         "maintenance.image_repair" => ("Repair Windows image", "修复 Windows 映像"),
         "maintenance.dead_startup" => ("Broken startup entries", "失效的启动项"),
+        "maintenance.windows_updates" => ("Cached Windows updates", "Windows 本机更新"),
         "maintenance.disk_health" => ("Disk health", "磁盘健康"),
         "maintenance.update_cache" => ("Windows Update cache", "Windows 更新缓存"),
         "maintenance.icon_cache" => ("Icon cache", "图标缓存"),
@@ -2301,6 +2302,35 @@ pub fn clean_scope_detail(locale: Locale, scope: &str) -> &'static str {
             "用户目录中的包管理器与工具缓存。审阅之前不会选中任何项。",
         ),
     }
+}
+
+pub fn windows_update_values(
+    locale: Locale,
+    report: &devsweep_core::optimize::WindowsUpdateObservation,
+) -> (String, String) {
+    use devsweep_core::optimize::{UpdateEvidence, UpdateEvidenceGap};
+    let gap = |reason| {
+        match reason {
+            UpdateEvidenceGap::AccessDenied => pick(locale, "Access denied", "访问被拒绝"),
+            UpdateEvidenceGap::NoLocalData => pick(locale, "No local data", "无本机数据"),
+            UpdateEvidenceGap::ReadFailed => pick(locale, "Read failed", "读取失败"),
+            UpdateEvidenceGap::Incomplete => pick(locale, "Incomplete evidence", "证据不完整"),
+            UpdateEvidenceGap::UnsupportedPlatform => {
+                pick(locale, "Unsupported platform", "平台不支持")
+            }
+        }
+        .to_owned()
+    };
+    let pending = match report.pending_updates {
+        UpdateEvidence::Known { value } => value.to_string(),
+        UpdateEvidence::Unknown { reason } => gap(reason),
+    };
+    let reboot = match report.reboot_required {
+        UpdateEvidence::Known { value: true } => pick(locale, "Yes", "是").to_owned(),
+        UpdateEvidence::Known { value: false } => pick(locale, "No", "否").to_owned(),
+        UpdateEvidence::Unknown { reason } => gap(reason),
+    };
+    (pending, reboot)
 }
 
 #[cfg(test)]

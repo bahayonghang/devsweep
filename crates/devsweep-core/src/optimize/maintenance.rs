@@ -1172,7 +1172,7 @@ mod tests {
     #[test]
     fn published_catalogue_lists_v1_and_v2_classes() {
         let entries = published_entries();
-        assert_eq!(entries.len(), 19);
+        assert_eq!(entries.len(), 20);
         assert_eq!(entries[0].id, "dns.flush");
         assert_eq!(entries[0].action_class, MaintenanceActionClass::Execute);
         assert_eq!(catalogue_generation("dns.flush"), Some(1));

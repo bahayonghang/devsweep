@@ -41,7 +41,7 @@ use crate::{
 
 mod host_review;
 #[cfg(all(windows, test))]
-pub(crate) use host_review::receipt::run_host_receipt;
+pub(crate) use host_review::receipt::{run_host_receipt, run_update_receipt};
 mod page_analyze;
 mod page_clean;
 mod page_optimize;

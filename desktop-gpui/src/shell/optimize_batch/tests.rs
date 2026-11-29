@@ -96,3 +96,56 @@ fn unbacked_and_clean_fixture_sessions_cannot_run_maintenance() {
     session.review_batch();
     assert!(session.take_jobs().is_empty());
 }
+
+fn update_fixture() -> devsweep_core::optimize::WindowsUpdateObservation {
+    use devsweep_core::optimize::{
+        UpdateEvidence, UpdateEvidenceGap, UpdateObservationStatus, WindowsUpdateObservation,
+    };
+    WindowsUpdateObservation {
+        status: UpdateObservationStatus::Partial,
+        pending_updates: UpdateEvidence::Known { value: 3 },
+        reboot_required: UpdateEvidence::Unknown {
+            reason: UpdateEvidenceGap::AccessDenied,
+        },
+        reboot_indicators: Vec::new(),
+    }
+}
+
+#[test]
+fn update_observation_has_no_batch_or_dispatch_authority() {
+    let mut session = Session::unbacked();
+    session.update_probe = update_fixture;
+    let read = session.toggle_update_observation().unwrap();
+    assert!(session.toggle_update_observation().is_none());
+    session.finish_update_observation(read());
+    assert_eq!(
+        session.update_observation.as_ref().unwrap(),
+        &update_fixture()
+    );
+    assert!(session.batch().selected.is_empty());
+    assert!(session.batch().review.is_none());
+    assert!(session.toggle_update_observation().is_none());
+    assert!(session.update_observation.is_none());
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "opens an isolated native Optimize page for acceptance"]
+fn native_windows_update_receipt() {
+    let scene = std::env::var("DEVSWEEP_UPDATE_RECEIPT").unwrap();
+    let (language, theme) = scene.split_once(':').unwrap();
+    let mut session = Session::unbacked();
+    session.show_mode(Mode::Optimize);
+    session.update_probe = update_fixture;
+    session.set_locale(if language == "zh" {
+        Locale::ZhCn
+    } else {
+        Locale::En
+    });
+    session.set_theme(if theme == "dark" {
+        crate::preferences::DesktopTheme::Dark
+    } else {
+        crate::preferences::DesktopTheme::Light
+    });
+    crate::view::run_update_receipt(session);
+}

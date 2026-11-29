@@ -4,6 +4,21 @@ use devsweep_core::optimize::{
 };
 
 impl ShellView {
+    fn toggle_update_observation(&mut self, cx: &mut Context<Self>) {
+        if let Some(read) = self.session.toggle_update_observation() {
+            let task = cx.background_spawn(async move { read() });
+            cx.spawn(async move |this, cx| {
+                let report = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.session.finish_update_observation(report);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     pub(super) fn optimize_page(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let locale = self.session.locale();
         let zh = locale == copy::Locale::ZhCn;
@@ -114,6 +129,41 @@ impl ShellView {
         };
         let bar = page_bar(t, Some(status), Some(total), actions);
         let mut body = div().flex().flex_col().gap(ui::SPACE_2);
+        let update_label = if self.session.reading_updates {
+            pick("Reading local update data…", "正在读取本机更新数据…")
+        } else if self.session.update_observation.is_some() {
+            pick("Hide Windows update status", "收起 Windows 更新状态")
+        } else {
+            pick(
+                "Check local Windows update status",
+                "查看本机 Windows 更新状态",
+            )
+        };
+        let mut updates = ui::card(t).gap(ui::SPACE_1).child(
+            ui::button(
+                t,
+                "optimize-windows-updates",
+                update_label,
+                ButtonKind::Ghost,
+            )
+            .accessibility_id("optimize-windows-updates")
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_update_observation(cx)))
+            .on_a11y_action(
+                gpui::AccessibleAction::Click,
+                on_view_a11y(cx, |this, cx| this.toggle_update_observation(cx)),
+            ),
+        );
+        if let Some(report) = &self.session.update_observation {
+            let (pending, reboot) = copy::windows_update_values(locale, report);
+            updates = updates
+                .child(ui::two_line(
+                    t,
+                    pick("Pending updates in local cache", "本机缓存的待安装更新"),
+                    pending,
+                ))
+                .child(ui::two_line(t, pick("Reboot required", "需要重启"), reboot));
+        }
+        body = body.child(updates);
         if batch.fixture {
             body = body.child(
                 ui::muted(t, pick("Isolated maintenance fixture", "隔离维护夹具"))

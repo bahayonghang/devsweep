@@ -28,3 +28,19 @@ devsweep optimize run --plan dns-plan.json --preview-digest sha256:DIGEST --conf
 Cancellation before dispatch, failure, timeout, and unknown after dispatch are distinct terminals. Recovery reads the Optimize audit journal and does not redispatch. The journal is stored only at `%LOCALAPPDATA%\DevSweep\audit\v1\optimize.jsonl`. Legacy `%APPDATA%\devsweep\audit.jsonl` is not used or imported.
 
 TUI and Desktop follow the same staged states: checking, ready, selected, previewing, preview-ready, confirming, running (DNS only) or launching (Settings only), then terminal or unknown. The sticky summary never calls a Settings launch or guidance display a completed optimization.
+
+## Local Windows update status
+
+Run `devsweep optimize updates` or choose **Check local Windows update status** in desktop Optimize.
+The count includes locally cached, uninstalled, visible updates. DevSweep checks that the
+local catalogue exists and that Windows Update Agent reports a previous successful search.
+It sets the searcher offline and disables service upgrades before querying. Only a
+successful search without warnings can produce a count, including zero. An empty
+catalogue, denied access, unsupported platform, and incomplete results have distinct
+reasons. The catalogue entry `maintenance.windows_updates` is read-only.
+
+Reboot indicators come from Component Based Servicing, Windows Update and pending
+file rename operations. JSON retains each read result. A positive marker proves a
+pending reboot. Reporting no reboot requires a complete negative result for all three.
+
+[Offline search](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-uamg/86ef745a-c8bd-4285-9859-9467b9677bb0) · [Last successful search](https://learn.microsoft.com/en-us/windows/win32/wua_sdk/iautomaticupdatesresults-properties) · [Pending restart checks](https://learn.microsoft.com/mem/configmgr/core/servers/deploy/install/list-of-prerequisite-checks) · [Pending file operations](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexa)

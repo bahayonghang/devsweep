@@ -747,6 +747,8 @@ pub(super) enum OptimizeCommand {
     Run(PlanExecutionCommand),
     /// Print read-only disk health. This command does not repair.
     Health(SnapshotOutputArgs),
+    /// Inspect cached Windows updates and local reboot indicators.
+    Updates(SnapshotOutputArgs),
 }
 
 #[derive(Debug, Args)]
@@ -1230,7 +1232,8 @@ impl Cli {
                 OptimizeCommand::Run(command) => validate_execution_output(command)?,
                 OptimizeCommand::List(_)
                 | OptimizeCommand::Plan(_)
-                | OptimizeCommand::Health(_) => {}
+                | OptimizeCommand::Health(_)
+                | OptimizeCommand::Updates(_) => {}
             },
             Some(Command::Status(group)) => match &group.command {
                 StatusCommand::Live(command)
@@ -1368,6 +1371,7 @@ impl Cli {
                 OptimizeCommand::Preview(_) => "optimize.preview",
                 OptimizeCommand::Run(_) => "optimize.run",
                 OptimizeCommand::Health(_) => "optimize.health",
+                OptimizeCommand::Updates(_) => "optimize.updates",
             }),
             Command::Analyze(group) => Some(match &group.command {
                 AnalyzeCommand::Scan(_) => "analyze.scan",
@@ -1480,7 +1484,9 @@ impl Cli {
                 OptimizeCommand::Plan(_) => ResultFormat::PlanJson,
                 OptimizeCommand::Preview(command) => command.output.format.into(),
                 OptimizeCommand::Run(command) => command.output.format.into(),
-                OptimizeCommand::Health(output) => output.format.into(),
+                OptimizeCommand::Health(output) | OptimizeCommand::Updates(output) => {
+                    output.format.into()
+                }
             },
             Some(Command::Analyze(group)) => match &group.command {
                 AnalyzeCommand::Scan(command) => command.output.format.into(),
@@ -1607,7 +1613,9 @@ impl Cli {
                 OptimizeCommand::Plan(command) => Some(command.output.as_path()),
                 OptimizeCommand::Preview(command) => command.output.output.as_deref(),
                 OptimizeCommand::Run(command) => command.output.output.as_deref(),
-                OptimizeCommand::Health(output) => output.output.as_deref(),
+                OptimizeCommand::Health(output) | OptimizeCommand::Updates(output) => {
+                    output.output.as_deref()
+                }
             },
             Command::Analyze(group) => match &group.command {
                 AnalyzeCommand::Scan(command) => command.output.output.as_deref(),
@@ -1752,7 +1760,9 @@ impl Cli {
                 OptimizeCommand::List(output) => output.format == SnapshotFormat::Human,
                 OptimizeCommand::Preview(command) => command.output.format == SnapshotFormat::Human,
                 OptimizeCommand::Run(command) => command.output.format == SnapshotFormat::Human,
-                OptimizeCommand::Health(output) => output.format == SnapshotFormat::Human,
+                OptimizeCommand::Health(output) | OptimizeCommand::Updates(output) => {
+                    output.format == SnapshotFormat::Human
+                }
                 OptimizeCommand::Plan(_) => false,
             },
             Some(Command::Analyze(group)) => match &group.command {
@@ -2028,6 +2038,7 @@ fn chinese_command_description(path: &[String]) -> &'static str {
         "optimize plan" => "创建单项或有序批量维护计划。",
         "optimize preview" => "实时预览保存的优化计划并计算摘要。",
         "optimize run" => "运行已确认的优化计划。",
+        "optimize updates" => "观察本机更新缓存和待重启指示。",
         "optimize health" => "打印只读磁盘健康。此命令不修复。",
         "analyze" => "分析磁盘占用，并在明确确认后把选定节点移入回收站。",
         "analyze scan" => "分析一个磁盘根目录。",

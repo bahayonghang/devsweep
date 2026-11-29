@@ -26,6 +26,7 @@ pub(super) fn run(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
             OptimizeCommand::Preview(command) => run_preview(command, locale, cli),
             OptimizeCommand::Run(command) => run_run(command, locale, cli),
             OptimizeCommand::Health(_) => run_health(cli, locale),
+            OptimizeCommand::Updates(_) => run_updates(cli, locale),
         },
         _ => Err(mode_unavailable(cli, locale)),
     }
@@ -66,6 +67,18 @@ fn emit_list(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
             )
         }
     }
+}
+
+fn run_updates(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
+    let report = devsweep_core::optimize::observe_windows_updates();
+    if cli.result_format() == ResultFormat::Human {
+        let text = presentation::optimize::updates(locale, &report)
+            .map_err(|e| ApplicationError::failed("catalogue_render_failed", e.to_string()))?;
+        return write_human(cli, &text);
+    }
+    let data = serde_json::to_value(report)
+        .map_err(|e| ApplicationError::failed("output_serialize_failed", e.to_string()))?;
+    write_envelope(cli, "optimize.updates", "succeeded", data)
 }
 
 fn run_health(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
@@ -442,7 +455,7 @@ mod tests {
         assert_eq!(document["command"], "optimize.list");
         assert_eq!(document["data"]["catalogue_version"], 2);
         let entries = document["data"]["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 19);
+        assert_eq!(entries.len(), 20);
         assert_eq!(entries[0]["id"], "dns.flush");
         assert_eq!(entries[0]["action_class"], "execute");
         assert_eq!(entries[14]["id"], "maintenance.disk_health");

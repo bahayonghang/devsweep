@@ -14,6 +14,7 @@ roadmap. Rejected actions stay rejected.
 | Software startup toggle | Desktop | Current-user entry + explicit switch | Re-read state + Software audit record | Writes only the current-user `Explorer\StartupApproved` value. HKLM rows are view-only. No entry is deleted. |
 | Software leftover move | CLI and Desktop | Succeeded uninstall audit + leftover plan digest + confirm | Moved to the Recycle Bin + audit record | Name matches start unselected. Review shows protected paths, saved games, virtual disks, Steam libraries and incomplete checks as read-only. Recheck exclusions before each move. |
 | Optimize list / preview | CLI / TUI / Desktop | Closed eight-id catalogue | Digest for executable ids | Guidance cannot be planned. |
+| Local Windows update status | CLI / Desktop | Read-only cached WUA search and local reboot indicators | Counts or explicit evidence gaps | Online search and agent upgrades disabled. No download, installation, execution plan or audit mutation. |
 | Optimize DNS flush | CLI / TUI / Desktop | `dns.flush` digest + confirm | Succeeded / failed / unknown | Native System32 `ipconfig /flushdns` only. |
 | Optimize Settings launch | CLI / TUI / Desktop | Frozen URI + digest + confirm | **Launched**, not completed | Storage / Search / Energy only. OS Settings lifetime is not a DevSweep total. |
 | Analyze scan | CLI / TUI / Desktop | Read-only walker | Snapshot, never a cleanup plan | 250,000-node / 256 MiB accounted cap, two workers. Read-only by default. |
