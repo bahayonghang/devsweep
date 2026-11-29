@@ -383,10 +383,11 @@ const fn communication(
         },
         owner: OwnerProof::Processes {
             names: owners,
+            ambiguous: &[],
             coverage_only_when_unavailable: true,
         },
         retained: Retention {
-            browser_data: Some(&[
+            product_data: Some(&[
                 "Chat",
                 "Settings",
                 "settings.json",
