@@ -83,3 +83,15 @@ cargo test --locked -p devsweep-core --lib analysis::overview::tests::
 ## Canceling Cargo discovery
 
 Analyze carries the scan cancellation flag into the frozen Cargo metadata query for each manifest. A Windows run with two nested manifests and a process recorder observed zero launches when cancellation preceded the scan. Canceling while the first query was running returned a canceled scan after one launch and skipped the parent manifest. The regression `canceled_analysis_leaves_cargo_ancestors_unqueried` checks the pre-canceled case.
+
+## Registered Windows profile caches
+
+At `6d17664a83cc8c6e83171a9fc0eda073999f69f3`, the Windows CLI scanned an isolated Opera profile with separate Local and Roaming directories. A private `opera.exe` fixture process ran while the selected profile's cache stayed unchanged. After the snapshot, and on the first scan while the process was already running, the mixed preview refused the registered cache, its payload and its parent with `clean_managed` and `windows.opera.cache`. Both an ordinary nested `Cache` and a hand-created unregistered `Profile 1/Cache` remained selectable. English and Simplified Chinese previews sent all three refused nodes to Clean.
+
+Removing the registration before plan creation preserved the same three refusals. Removing it after the original preview also preserved its digest for the wholly refused selection. Confirming that plan moved zero nodes and left every fixture payload in place. The core regression also covered Chrome Beta, Discord, an unknown owner, sparse snapshot annotations and ownership first observed at plan time. The unknown owner and Discord installation registration used deterministic test inputs.
+
+```sh
+cargo test --locked -p devsweep-core --lib analyze_retains_registered_cache_ownership
+```
+
+The full core library suite passed 738 tests with four ignored. Clippy passed for all core targets, and VitePress built the bilingual reference with Node 22.23.5.
