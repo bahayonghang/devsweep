@@ -11,13 +11,13 @@ fn package_external_content(root: Option<&str>) -> Option<bool> {
     let bytes = super::file_authority::BoundFile::read_bounded(&path, 2 * 1024 * 1024)?;
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         let little_endian = bytes[0] == 0xff;
-        let pairs = bytes[2..].chunks_exact(2);
-        if !pairs.remainder().is_empty() {
+        let (pairs, remainder) = bytes[2..].as_chunks::<2>();
+        if !remainder.is_empty() {
             return None;
         }
         let units: Vec<u16> = pairs
-            .map(|pair| {
-                let word = [pair[0], pair[1]];
+            .iter()
+            .map(|&word| {
                 if little_endian {
                     u16::from_le_bytes(word)
                 } else {
