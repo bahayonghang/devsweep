@@ -22,6 +22,6 @@
 ## 复核命令与边界
 
 - `cargo test --locked -p devsweep-cli --test ai_tool_versions` 启动真正的 CLI，通过每个提供方扫描缺失的活动版本、有效版本、暂存和根目录联接。用保存计划重新预览，检查 Windows 规范化路径仍指向原包。补充提交 `04f8450a808ab82088cf95a668940f8f8b7e0568` 验证 x64 与 ARM64 夹具互不选中；带有 Copilot 使用中标记的旧版本受到保护。ARM64 使用目录夹具，实机处理器为 x64。
-- `cargo test --locked -p devsweep-core --lib ai::tests::version_tests` 在 Win32 中关闭原文件和 section 句柄、单独保留映射视图，整包依旧受到保护。另验证扫描后占用、520 个子目录使窗口不完整、主目录独占、预览后启动器改指原候选，及健康兄弟通过恢复包和单独预览还原。
+- `cargo test --locked -p devsweep-core --lib ai::tests::version_tests` 在 Win32 中关闭原文件和 section 句柄、单独保留映射视图，整包依旧受到保护。另验证扫描后占用、520 个子目录使窗口不完整、主目录独占、预览后启动器改指原候选，及健康兄弟通过恢复包和单独预览还原。第一项移动后才切换活动启动器时，第二项保留，部分结果仍列出第一项的移动和恢复包。
 - 真实 CLI 分别运行中英文人类输出、两种语言环境下的 JSON、两种启动器切换，以及只有内存映射的旧版本。一次真实的 `clean ai execute` 将唯一命名的临时旧版本移入 Windows 回收站。恢复列表、恢复计划、单独预览和执行均通过；恢复字节与原夹具相同，并核实该夹具在回收站中已无遗留。
 - 原生窗口可由桌面测试 `native_host_review_receipt` 打开，使用 `DEVSWEEP_NATIVE_HOST_RECEIPT=clean-versions:interactive:zh:dark`，语言可取 `en` 或 `zh`，主题可取 `light` 或 `dark`。将 `DEVSWEEP_AI_REVIEW_HOME` 指向临时目录中的独立 `devsweep-gpui-c11-*` 发行夹具。Copilot 场景另设 `COPILOT_CLI_DIST_DIR` 指向所选包，Cursor 场景使用复制到夹具中的官方启动器。

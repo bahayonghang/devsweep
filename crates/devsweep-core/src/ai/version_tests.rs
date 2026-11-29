@@ -162,3 +162,37 @@ fn late_launcher_switch_and_unreadable_home_refuse_without_dispatch() {
     assert!(locked.providers[0].rows.is_empty());
     drop(root_lock);
 }
+
+#[test]
+fn switch_between_two_trash_moves_reports_the_already_recoverable_sibling() {
+    struct SwitchingTrash<'a> {
+        home: &'a Path,
+        destination: &'a Path,
+    }
+    impl TrashRunner for SwitchingTrash<'_> {
+        fn move_to_trash(&self, path: &Path) -> anyhow::Result<()> {
+            fs::rename(path, self.destination.join(path.file_name().unwrap()))?;
+            pin(self.home, OLD);
+            Ok(())
+        }
+    }
+    let home = fixture();
+    let destination = TempDir::new().unwrap();
+    let plan = plan(home.path());
+    let preview = preview_ai(&plan).unwrap();
+    let trash = SwitchingTrash {
+        home: home.path(),
+        destination: destination.path(),
+    };
+    let report = execute_ai(&plan, &preview.digest, true, &NoopCancelObserver, &trash)
+        .expect("truthful partial report");
+    assert_eq!(report.outcome, "partial");
+    assert_eq!(report.code.as_deref(), Some("changed_identity"));
+    assert_eq!(report.moved, [plan.targets[0].id.clone()]);
+    assert_eq!(report.bundle_ids.len(), 1);
+    assert!(home.path().join("versions").join(OLD).exists());
+    assert_eq!(
+        super::super::recovery_list(home.path()).unwrap().bundles[0].id,
+        report.bundle_ids[0]
+    );
+}

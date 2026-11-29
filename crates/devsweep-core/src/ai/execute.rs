@@ -166,14 +166,18 @@ fn execute_cleanup(
     let mut moved = Vec::new();
     for target in &plan.targets {
         let source = super::plan::resolve_inside(&home, &target.relative_path)?;
-        if !source.exists() {
+        if plan.provider.versions_only() {
+            if let Err(error) = recheck_version(plan, target, cancel) {
+                if moved.is_empty() {
+                    return Err(error);
+                }
+                return Ok(report("partial", bundle_ids, moved, Some(error.code)));
+            }
+        } else if !source.exists() {
             return Err(AiError::unavailable(
                 "source_unavailable",
                 "AI target is unavailable",
             ));
-        }
-        if plan.provider.versions_only() {
-            recheck_version(plan, target, cancel)?;
         }
         let bundle_id = match write_bundle(&home, plan, target, &source) {
             Ok(bundle_id) => bundle_id,
