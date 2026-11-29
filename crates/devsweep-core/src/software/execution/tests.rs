@@ -319,6 +319,36 @@ fn execute_fixture(
 }
 
 #[test]
+fn old_msix_preview_loses_dispatch_authority_for_sparse_or_unreadable_manifest() {
+    let inventory = fixture_inventory();
+    let (plan, digest) = plan_and_digest(&inventory);
+    for hidden in [true, false] {
+        let temp = TempDir::new().unwrap();
+        let mut live = inventory.clone();
+        if hidden {
+            live.entries.clear();
+        } else {
+            live.entries[0].eligibility = SoftwareEligibility {
+                state: SoftwareEligibilityState::Manual,
+                reason: SoftwareEligibilityReason::MsixManifestUnavailable,
+            };
+        }
+        refresh_fingerprint(&mut live);
+        let (executor, calls, _) = test_executor_with_inventory(
+            temp.path().join("audit.jsonl"),
+            AdapterEvidence::success(),
+            SoftwareInstalledState::Absent,
+            live,
+        );
+        assert!(matches!(
+            execute_fixture(&executor, &plan, &digest, None),
+            Err(SoftwareExecutionError::Plan(_))
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
 fn missing_confirmation_fails_before_audit_and_adapter() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("software.jsonl");

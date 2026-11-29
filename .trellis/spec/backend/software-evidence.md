@@ -24,6 +24,14 @@ authority. Software inventory remains V1.
 
 ## 3. Contracts
 
+Current-user MSIX inventory reads the package manifest's
+`Package/Properties/uap10:AllowExternalContent` value. A confirmed external-content
+package stays outside the entry list and increments the source diagnostic
+`sparse_msix_external_content`. An unreadable or invalid manifest leaves a
+review-only row. The same live observation governs preview and uninstall.
+Installed-software search matches every whitespace-separated term literally,
+case-insensitively, across ID, name, publisher, version and source.
+
 Both new fields use `serde(default, skip_serializing_if = "Option::is_none")`.
 Absent fields and explicit null decode as `None`; serialization omits `None`.
 The fixed legacy inventory fixture must retain its exact fingerprint. Populated

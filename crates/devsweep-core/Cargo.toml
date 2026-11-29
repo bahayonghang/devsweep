@@ -22,6 +22,7 @@ trash = "5.2.9"
 tracing = "0.1.44"
 
 [target.'cfg(windows)'.dependencies]
+roxmltree = "0.21.1"
 windows-collections = "0.3.2"
 windows-future = "0.3.2"
 windows = { version = "=0.62.2", features = [

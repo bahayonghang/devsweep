@@ -489,6 +489,8 @@
     "software.v1.eligibility.system_or_update": { "forms": { "other": "System component or update" }, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never" },
     "software.v1.eligibility.dependency_package": { "forms": { "other": "Framework, resource, optional, or dependency package" }, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never" },
     "software.v1.eligibility.stub_package": { "forms": { "other": "MSIX stub package" }, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never" },
+    "software.v1.eligibility.msix_manifest_unavailable": {"forms":{"other":"MSIX manifest unavailable"},"placeholders":[],"count":"none","accelerator":null,"group":null,"truncation":"never"},
+    "software.v1.inventory.sparse_hidden": {"forms":{"other":"Hidden external-content packages: {count}"},"placeholders":["count"],"count":"none","accelerator":null,"group":null,"truncation":"never"},
     "software.v1.eligibility.unhealthy_package": { "forms": { "other": "MSIX package is not healthy" }, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never" },
     "software.v1.eligibility.msi_execution_not_supported_v1": { "forms": { "other": "MSI uninstall is manual in Software V1" }, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never" },
     "software.v1.eligibility.steam_invalid_app_id": {"forms": {"other": "Invalid numeric Steam App ID"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},

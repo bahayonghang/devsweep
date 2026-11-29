@@ -1,5 +1,13 @@
 # Software inventory and uninstall
 
+Use `devsweep software inventory --search "studio microsoft"` to match every word
+across the application's name, publisher, version, ID or source. The desktop
+search uses the same fields. Characters such as `*`, `?` and `[` are literal.
+Windows packages that declare external content are omitted from the uninstall
+list. The source diagnostics count them under `sparse_msix_external_content`.
+If the manifest cannot be verified, the application stays visible for review.
+[Microsoft package manifest property](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-uap10-allowexternalcontent)
+
 Software mode inventories installed-software evidence without turning display names, publisher text, registry uninstall strings, or installed paths into cleanup authority. Run it as a standard user. DevSweep does not request elevation for this flow.
 
 The CLI and desktop can review a healthy current-user MSIX, a positively verified unmanaged current-user MSI, or an eligible Steam game. Other ARP entries open Windows Settings. Machine and managed MSI require manual management. Each row labels reported estimates, measured installed-location evidence, partial lower bounds, or unknown size. Last-used information is always shown as unknown because V1 has no supported exact source.
