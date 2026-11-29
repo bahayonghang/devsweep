@@ -50,3 +50,25 @@ The child environment inherited Windows system and architecture variables. It us
 - At test commit `6d9c2b311ceca058f452fefa63ae682f0bb3af9b`, `cargo test --locked -p devsweep-cli english_and_chinese_references_exactly_match_the_clap_manifest`, `just ci` and `just gpui` passed in sequence. The core suite passed 699 tests with three ignored. The desktop binary passed 271 with six ignored, plus four material-gallery tests. The native fixture was separately run four times. The bilingual VitePress build passed on Node 22.23.5. The test-only commit uses the locale environment to verify JSON under each language, preserving the CLI contract for human language overrides.
 
 The Windows implementation calls the read-only [SHQueryRecycleBinW API](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shqueryrecyclebinw). The Windows Mole release notes describe its Analyze disk map and explicit project-folder cleanup option. The detailed categories and authorization boundaries above follow the DevSweep ticket. [Mole for Windows releases](https://mole.fit/windows/releases)
+
+
+## Cross-ticket verification
+
+At `6b683cab7dbe816e1837014319a1fe8a674d18a2`, the coordinator ran the mixed-selection TUI test with #35 enabled. Only the ordinary sibling reached preview. The marked directory and selected ancestor carried `clean_managed`, their rule ID and the fresh-review guidance. English and Simplified Chinese 120 × 30 native consoles accepted the regular item, refused the project-owned `node_modules` after Space/P, and exited without executing. The integrated Analyze CLI tests, 15 GPUI Analyze tests, all four #28 native navigation cases and the #30 native file-dialog retest passed. [TUI run and command](../35/README.md#combined-analyze-gate)
+
+| Case | Observation on Windows |
+| --- | --- |
+| #12, #21 and #28 at `443456573ebeba148e8fb073629f0d56f1b5ad96` | Before the change, a real MSI renamed to `.data` was accepted and a copied Node project inside Composer’s claimed `vendor` was reported as `node.node_modules`. The 14 saved-plan tests passed after the change. The real Clean scanner confirmed the generated and handwritten Composer cases. The outer rule stayed `composer.vendor` on its inspect-only tree. Removing the Composer marker exposed the nested Node rule. |
+| Redirected Downloads | The fixture redirected Downloads outside the profile. A genuine old MSI and its selected ancestor carried `windows.downloads.old_msi`. The renamed text file, recent MSI, nested MSI and independent file were accepted by the fixture trash adapter. Redirecting Downloads between preview and confirmation invalidated the old digest and retained the newly covered file. The 90-day storage row produced no MSI selection or plan. |
+| Current account Downloads | The location-only native probe resolved `C:\Users\lyh\Downloads` without listing entries. On this machine `RegGetValueW` returned 48 bytes for 22 path characters followed by two NULs when expanding the default registration. Both one and two terminal NULs decode correctly. Missing termination and nonzero text after a NUL are rejected. All three Downloads-native tests passed, including the direct-child and 14-day timestamp boundary fixture. |
+| #14 and #28 at `f8d58d497fa2581e14f25971b36fc3956bfbbaba` | The real CLI initially labeled all of Conda’s `pkgs` as `conda.tarballs` and missed mise’s state caches. Both provider fixture tests passed after the change. Conda reported seven archive bytes, kept the extracted package and unlisted archive independent, then refused the new archive when the dry-run changed after preview. Mise covered `env-cache` and `task-artifacts` plus their selected ancestor, and kept `history/keep` independent. |
+
+Reproduce the read-only path check and the isolated behavioral fixtures from the repository root:
+
+```sh
+cargo test --locked -p devsweep-core --lib scan::downloads::native::tests:: -- --include-ignored --nocapture
+cargo test --locked -p devsweep-core --lib analysis::saved::tests::
+cargo test --locked -p devsweep-cli --test provider_authority owner_cache::analyze_
+```
+
+The Downloads check queries the current Windows account’s folder location. The installer observations and all recorded trash moves use temporary fixture files. The native probe is opt-in because an account can have a missing or inconsistent Downloads registration.

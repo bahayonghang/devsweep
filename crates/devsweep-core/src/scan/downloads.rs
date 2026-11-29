@@ -527,6 +527,14 @@ mod native {
         }
 
         #[test]
+        #[ignore = "native Windows acceptance for an account with a configured Downloads folder"]
+        fn resolve_current_downloads_without_listing_entries() {
+            let root = known_folder().expect("current user's verified Downloads known folder");
+            assert!(root.is_absolute() && root.parent().is_some());
+            println!("Verified Downloads location: {}", root.display());
+        }
+
+        #[test]
         fn downloads_registration_accepts_terminal_padding_and_rejects_embedded_text() {
             let root = Path::new(r"C:\fixtures\redirected");
             let mut units: Vec<_> = root.as_os_str().encode_wide().collect();

@@ -1130,7 +1130,10 @@ mod tests {
                 downloads::set_fixture_folder(None);
             }
         }
-        let (_temp, root, environment) = fixture();
+        let (temp, root, mut environment) = fixture();
+        let profile = temp.path().join("profiles/account");
+        fs::create_dir_all(&profile).unwrap();
+        environment.profile = Some(profile);
         let folder = root.join("outside/redirected");
         fs::create_dir_all(folder.join("sub")).unwrap();
         downloads::set_fixture_folder(Some(folder.clone()));
