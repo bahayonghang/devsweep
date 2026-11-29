@@ -1,0 +1,32 @@
+{
+  "id": "gpui-material-recipe-spike",
+  "name": "gpui-material-recipe-spike",
+  "title": "在 Windows 上验证轻盈毛玻璃的材质配方",
+  "description": "用只依赖 gpui 的材质画廊，在钉住的 GPUI 版本和 Windows 上跑通色斑、纸、内容块、字体、窗口材质、深色六项画法，并给出可用性结论。",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "lyh",
+  "assignee": "lyh",
+  "createdAt": "2026-11-16",
+  "completedAt": "2026-11-19",
+  "branch": "feat/airy-glass-material-public",
+  "base_branch": "dev",
+  "worktree_path": null,
+  "commit": "a3e046638a5fc4d458f89315ab1ff2839fc0c214",
+  "pr_url": "https://github.com/bahayonghang/devsweep/pull/7",
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [
+    "desktop-gpui/examples/material_gallery.rs",
+    ".trellis/tasks/11-16-gpui-material-recipe-spike/evidence/conclusions.md"
+  ],
+  "notes": "交付 bahayonghang/devsweep#5（2026-11-19 关闭，completed），随 PR #7 合并到 dev（324e72b）。原 PRD、capture.txt、measurements.txt 与 shots/ 只在本地分支 feat/airy-glass-material，未推送；本 task.json 在归档时依据 issue 与 PR 补写。",
+  "meta": {
+    "issue": "https://github.com/bahayonghang/devsweep/issues/5",
+    "local_branch": "feat/airy-glass-material"
+  }
+}
