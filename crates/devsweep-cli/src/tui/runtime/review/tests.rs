@@ -230,7 +230,6 @@ fn review_analyze_trash_rechecks_saved_plan_and_reveal_calls_only_the_selected_n
 
 #[cfg(windows)]
 #[test]
-#[ignore = "joint acceptance requires the shared Clean ownership from #28"]
 fn analyze_review_mixed_clean_managed_selection_uses_the_shared_plan() {
     use crate::tui::{
         app::{App, Effect},
