@@ -4,6 +4,7 @@
 .codex/
 .codegraph/
 .reasonix/
+skills-lock.json
 
 # Not project adapters. Ignore them if a tool creates them locally.
 .grok/

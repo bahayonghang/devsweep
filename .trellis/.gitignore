@@ -37,3 +37,10 @@
 **/evidence/**/*.json.gz
 **/evidence/**/raw-*/
 **/evidence/**/raw-latest.txt
+
+# Archived migrated Trellis evidence and non-Markdown artifacts stay local-only
+# Keep archived Markdown notes trackable so `git mv` into research/archive/ still works.
+research/archive/**
+!research/archive/**/
+!research/archive/**/*.md
+research/archive/**/evidence/
