@@ -80,6 +80,8 @@ not parse display strings.
 
 ---
 
+Human CLI output escapes terminal controls and bidirectional formatting characters in paths, names and error details with `i18n::sanitize_terminal_data`. Catalogue placeholders already apply this conversion. Structured JSON retains the original values.
+
 ## Common Mistakes
 
 - Do not `unwrap()` in production code for filesystem, terminal, JSON, or user

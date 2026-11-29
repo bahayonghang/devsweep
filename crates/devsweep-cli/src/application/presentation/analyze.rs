@@ -6,7 +6,7 @@ use devsweep_core::analysis::{
 };
 
 use super::render;
-use crate::i18n::{CatalogueError, Locale, format_binary_bytes};
+use crate::i18n::{CatalogueError, Locale, format_binary_bytes, sanitize_terminal_data};
 
 #[cfg(test)]
 pub(super) struct Route;
@@ -17,7 +17,7 @@ pub(crate) fn comparison(
 ) -> Result<String, CatalogueError> {
     use devsweep_core::analysis::AnalyzeDifference;
     let label = |key: &str| render(locale, &format!("analyze.compare.{key}"), &[], None);
-    let mut lines = vec![report.root.clone()];
+    let mut lines = vec![sanitize_terminal_data(&report.root)];
     for (key, coverage) in [("before", report.before), ("after", report.after)] {
         let state = label(match coverage.completeness {
             AnalyzeCompleteness::Complete => "complete",
@@ -51,7 +51,10 @@ pub(crate) fn comparison(
             .delta_bytes
             .map(|n| format!("  {n:+} B"))
             .unwrap_or_default();
-        lines.push(format!("{change}  {}{delta}", row.path));
+        lines.push(format!(
+            "{change}  {}{delta}",
+            sanitize_terminal_data(&row.path)
+        ));
     }
     if report.truncated {
         lines.push(label("limited")?);
@@ -137,11 +140,11 @@ pub(crate) fn overview(
             }
             .into()
         };
-        let owner = row.rule_id.as_deref().unwrap_or(row.mode.as_str());
+        let owner = sanitize_terminal_data(row.rule_id.as_deref().unwrap_or(row.mode.as_str()));
         let path = row
             .path
             .as_deref()
-            .map(|p| format!(" · {}", p.display()))
+            .map(|p| format!(" · {}", sanitize_terminal_data(&p.to_string_lossy())))
             .unwrap_or_default();
         lines.push(format!(
             "{} · {amount} · {relation} · {owner}{path}",
@@ -258,6 +261,7 @@ pub(crate) fn largest(locale: Locale, report: &AnalyzeLargestV1) -> Result<Strin
 }
 
 pub(crate) fn clean_handoff(locale: Locale, rule: &str) -> String {
+    let rule = sanitize_terminal_data(rule);
     match locale {
         Locale::En => format!("Review in Clean · {rule}"),
         Locale::ZhCn => format!("前往清理审阅 · {rule}"),

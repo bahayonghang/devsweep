@@ -10,6 +10,7 @@ use super::{
     human_message, write_envelope, write_human,
 };
 use crate::application::cli::PathListCommand;
+use crate::i18n::sanitize_terminal_data;
 
 fn store_error(locale: Locale, error: anyhow::Error) -> ApplicationError {
     ApplicationError::new(
@@ -84,7 +85,7 @@ pub(super) fn run(
     for row in observations {
         lines.push(format!(
             "{}  {}={}  {}={}  {}={}",
-            row.path.display(),
+            sanitize_terminal_data(&row.path.to_string_lossy()),
             tr("clean.roots.exists"),
             state(row.exists),
             tr("clean.roots.readable"),
@@ -95,7 +96,11 @@ pub(super) fn run(
     }
     if !suggestions.is_empty() {
         lines.push(tr("clean.roots.suggestions"));
-        lines.extend(suggestions.iter().map(|path| path.display().to_string()));
+        lines.extend(
+            suggestions
+                .iter()
+                .map(|path| sanitize_terminal_data(&path.to_string_lossy())),
+        );
     }
     write_human(cli, &lines.join("\n"))
 }
