@@ -361,6 +361,84 @@ impl ShellView {
             .into_any_element()
     }
 
+    fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.session.diagnostics_text() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            self.session.diagnostics_copied = true;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn diagnostics_page(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use devsweep_core::doctor::CheckStatus;
+        let locale = self.session.locale();
+        let language = self.session.diagnostic_language();
+        let mut actions = vec![self.surface_back_button(t, cx)];
+        let body = if let Some(report) = &self.session.diagnostics {
+            let copy_label = if self.session.diagnostics_copied {
+                copy::pick(locale, "Copied", "已复制")
+            } else {
+                copy::pick(locale, "Copy report", "复制报告")
+            };
+            actions.push(ui::any(
+                ui::button(t, "doctor-copy", copy_label, ButtonKind::Primary)
+                    .accessibility_id("doctor-copy")
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_diagnostics(cx)))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, |this, cx| this.copy_diagnostics(cx)),
+                    ),
+            ));
+            let mut rows = ui::card(t).gap(ui::SPACE_1);
+            for (index, check) in report.checks.iter().enumerate() {
+                if index > 0 {
+                    rows = rows.child(ui::divider(t));
+                }
+                let tone = match check.status {
+                    CheckStatus::Available => Tone::Success,
+                    CheckStatus::Failed => Tone::Warning,
+                    CheckStatus::Unsupported => Tone::Neutral,
+                };
+                rows = rows.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(ui::SPACE_2)
+                        .py(ui::SPACE_1)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(check.title(language).to_owned()),
+                                )
+                                .child(ui::muted(t, check.detail(language))),
+                        )
+                        .child(ui::badge(t, check.status_label(language).to_owned(), tone)),
+                );
+            }
+            ui::any(rows)
+        } else {
+            let message = if self.session.diagnostics_job.is_some() {
+                copy::pick(locale, "Reading local evidence…", "正在读取本地信息…")
+            } else {
+                copy::pick(
+                    locale,
+                    "Diagnostic worker unavailable. Reopen Diagnostics to retry.",
+                    "诊断任务不可用。请重新打开环境诊断以重试。",
+                )
+            };
+            ui::any(ui::muted(t, message))
+        };
+        let bar = self.page_title(t, surface_title(locale, Surface::Diagnostics), actions);
+        sheet_frame(bar, body, None)
+    }
+
     fn surface_back_button(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let locale = self.session.locale();
         ui::any(
@@ -608,7 +686,30 @@ impl ShellView {
         let bar = self.page_title(
             t,
             copy::settings_title(locale),
-            vec![self.surface_back_button(t, cx), ui::any(save)],
+            vec![
+                self.surface_back_button(t, cx),
+                ui::any(
+                    ui::button(
+                        t,
+                        "settings-diagnostics",
+                        copy::pick(locale, "Diagnostics", "环境诊断"),
+                        ButtonKind::Secondary,
+                    )
+                    .accessibility_id("settings-diagnostics")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.session.open_diagnostics();
+                        cx.notify();
+                    }))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, |this, cx| {
+                            this.session.open_diagnostics();
+                            cx.notify();
+                        }),
+                    ),
+                ),
+                ui::any(save),
+            ],
         );
         let about = self.about_settings(t, cx);
         let fonts = self.font_settings(t, cx);

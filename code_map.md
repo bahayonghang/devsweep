@@ -23,6 +23,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 ### Core
 
 - `crates/devsweep-core/src/lib.rs` - public reusable core module boundary.
+- `crates/devsweep-core/src/doctor/` - offline environment checks and shared bilingual diagnostic report for CLI and desktop Settings.
 - `crates/devsweep-core/src/cargo_metadata.rs` - neutral Cargo scope probes, result classification,
   JSON parsing, and diagnostics shared by scanning and live authorization.
 - `crates/devsweep-core/src/digest_encoding.rs` - private lowercase hex encoding;
@@ -140,7 +141,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-cli/src/lib.rs` - CLI library boundary exporting only `run`.
 - `crates/devsweep-cli/src/application/mod.rs` - tracing initialization, `Cli::parse`, bare-TUI
   routing, and typed dispatch. Shipped roots: `clean`, `software`, `optimize`, `analyze`,
-  `status`, `history`, `completion`.
+  `status`, `history`, `completion`, `doctor`.
 - `crates/devsweep-cli/src/application/cli.rs` - private Clap definitions and command-surface tests.
 - `crates/devsweep-cli/src/application/output.rs` - V1 JSON/NDJSON envelopes, create-new sinks, and
   exit classes.

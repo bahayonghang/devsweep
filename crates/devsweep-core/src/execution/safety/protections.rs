@@ -255,6 +255,11 @@ impl UserProtectionList {
         Ok(app_data_dir()?.join("protected-paths.json"))
     }
 
+    /// Decode existing bytes without resolving paths or opening the store.
+    pub(crate) fn validate_document(path: &Path, bytes: &[u8]) -> bool {
+        decode_store_bytes(path, bytes).is_ok()
+    }
+
     /// Loads the persisted protection list or returns an empty list when absent.
     pub fn load() -> Result<Self, ProtectionError> {
         Self::load_from_path(Self::config_path()?)

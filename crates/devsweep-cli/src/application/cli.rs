@@ -57,6 +57,8 @@ pub(super) enum Command {
         #[arg(value_enum, value_name = "SHELL")]
         shell: CompletionShell,
     },
+    /// Inspect local environment evidence without writes or network requests.
+    Doctor(DoctorCommand),
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -77,6 +79,13 @@ impl From<CompletionShell> for clap_complete::Shell {
             CompletionShell::Fish => Self::Fish,
         }
     }
+}
+
+#[derive(Debug, Args)]
+pub(super) struct DoctorCommand {
+    /// Result document format.
+    #[arg(long, value_enum, default_value_t = SnapshotFormat::Human)]
+    pub(super) format: SnapshotFormat,
 }
 
 #[derive(Debug, Args)]
@@ -1264,7 +1273,7 @@ impl Cli {
                 AnalyzeCommand::TrashPreview(command) => validate_plan_output(command)?,
                 AnalyzeCommand::TrashExecute(command) => validate_execution_output(command)?,
             },
-            Some(Command::History(_) | Command::Completion { .. }) | None => {}
+            Some(Command::Doctor(_) | Command::History(_) | Command::Completion { .. }) | None => {}
         }
 
         Ok(())
@@ -1395,6 +1404,7 @@ impl Cli {
                     StatusKeepAwakeCommand::Stop(_) => "status.keep-awake.stop",
                 },
             }),
+            Command::Doctor(_) => Some("doctor"),
             Command::History(group) => Some(match &group.command {
                 HistoryCommand::List(_) => "history.list",
                 HistoryCommand::Show(_) => "history.show",
@@ -1511,6 +1521,7 @@ impl Cli {
                     | StatusKeepAwakeCommand::Stop(command) => command.output.format.into(),
                 },
             },
+            Some(Command::Doctor(command)) => command.format.into(),
             Some(Command::History(group)) => match &group.command {
                 HistoryCommand::List(command) => command.output.format.into(),
                 HistoryCommand::Show(command) => command.output.format.into(),
@@ -1635,6 +1646,7 @@ impl Cli {
                     | StatusKeepAwakeCommand::Stop(command) => command.output.output.as_deref(),
                 },
             },
+            Command::Doctor(_) => None,
             Command::History(group) => match &group.command {
                 HistoryCommand::List(command) => command.output.output.as_deref(),
                 HistoryCommand::Show(command) => command.output.output.as_deref(),
@@ -1793,6 +1805,7 @@ impl Cli {
                     }
                 },
             },
+            Some(Command::Doctor(command)) => command.format == SnapshotFormat::Human,
             Some(Command::History(group)) => match &group.command {
                 HistoryCommand::List(command) => command.output.format == SnapshotFormat::Human,
                 HistoryCommand::Show(command) => command.output.format == SnapshotFormat::Human,
@@ -2051,6 +2064,7 @@ fn chinese_command_description(path: &[String]) -> &'static str {
         "status keep-awake run" => "开始一个有限的内存保活租约。",
         "status keep-awake status" => "按所有者和令牌读取一个租约。",
         "status keep-awake stop" => "按所有者和令牌释放一个租约。",
+        "doctor" => "离线检查本地环境及可观察权限。",
         "history" => "读取固定的 DevSweep 审计存储。",
         "history list" => "列出审计操作。",
         "history show" => "显示一条审计操作。",
@@ -3268,6 +3282,7 @@ mod tests {
                 "clean protect add" | "clean protect remove" | "status keep-awake run" => {
                     "language_human,create_new,confirm"
                 }
+                "doctor" => "language_human,read_only_stdout",
                 "status live" => "language_human,create_new,human_tty_output_conflict",
                 "" => "bare_stdin_stdout_tty,language_session_only",
                 _ => "language_human,create_new",

@@ -15,6 +15,7 @@ use crate::i18n::{Locale, catalogue};
 
 mod analyze;
 mod clean;
+mod doctor;
 mod history;
 mod optimize;
 mod protect;
@@ -41,6 +42,9 @@ pub(super) fn dispatch(cli: &Cli, locale: Locale) -> Result<(), ApplicationError
     let command = cli
         .command_name()
         .expect("bare invocation is routed before command dispatch");
+    if command == "doctor" {
+        return doctor::run(cli, locale);
+    }
     if command.starts_with("clean.") {
         return clean::run(cli, locale);
     }

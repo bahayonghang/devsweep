@@ -134,3 +134,7 @@ icon. Verify with one tab selected and another focused in the native window.
 ## Optimize batch review
 
 The native batch catalogue initially checks no operation. The collapsed guidance and Settings section has no batch selectors. The review keeps the immutable V2 plan and live digest together in the session. Changing the selection discards the review. Confirmation is a separate control bound to its generation. Running batches process items on the shared desktop worker system, report the current operation and allow cancellation between items. A fixture-enabled build can use a fixed, isolated adapter which never calls the host maintenance implementation.
+
+## Settings diagnostics
+
+Settings opens Doctor as a background read. CLI human output and desktop clipboard text use the same core report and bilingual catalogue. Missing storage, an ACL denial and unavailable permission evidence have distinct reason codes. A permitted access check does not prove an append. Both frontends inspect local files and version metadata without starting providers, creating audit files or taking settings locks.

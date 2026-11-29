@@ -1,5 +1,7 @@
 //! Shared read-only physical-file binding for Software host commands.
 
+#[cfg(windows)]
+use crate::filesystem::local_disk_root;
 use crate::{
     digest_encoding::hex_digest,
     filesystem::{
@@ -152,20 +154,6 @@ fn reparse_introduced_before_names_are_retained_is_refused() {
         assert!(BoundFile::open_with_probe(&path, &probe).is_err());
     }
     assert!(BoundFile::open(&path).is_ok());
-}
-
-#[cfg(windows)]
-fn local_disk_root(path: &Path) -> Option<[u16; 4]> {
-    use std::path::{Component, Prefix};
-    match path.components().next()? {
-        Component::Prefix(prefix) => match prefix.kind() {
-            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) if letter.is_ascii_alphabetic() => {
-                Some([u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0])
-            }
-            _ => None,
-        },
-        _ => None,
-    }
 }
 
 #[cfg(all(test, windows))]

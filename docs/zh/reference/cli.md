@@ -12,6 +12,8 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 只有标准输入和标准输出均为交互式终端时，直接运行 `devsweep` 才会打开 TUI；
 发生重定向时必须选择明确命令。
 
+运行 `devsweep doctor` 查看离线环境诊断，或用 `devsweep doctor --format json` 获取各项的状态、原因和建议代码。命令只输出到标准输出。报告生成成功时退出 0，包括工具或存储缺失的情况。审计权限检查无法证明实际追加一定成功。桌面「设置 → 环境诊断」可查看并复制同一份报告。
+
 ## 全局行为
 
 - `--language <en|zh-CN>` 只控制人类可读输出。明确选项优先于受支持的
@@ -134,7 +136,7 @@ NDJSON 每行是一个完整的版本化事件，含 operation id 和单调递�
 
 <!-- cli-contract-manifest:start -->
 ```text
-devsweep|subcommands=analyze,clean,completion,history,optimize,software,status|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--version[action=version;names=-;required=false;default=-;values=-;range=-]|constraints=bare_stdin_stdout_tty,language_session_only
+devsweep|subcommands=analyze,clean,completion,doctor,history,optimize,software,status|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--version[action=version;names=-;required=false;default=-;values=-;range=-]|constraints=bare_stdin_stdout_tty,language_session_only
 devsweep clean|subcommands=ai,execute,plan,preview,protect,rules,scan|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-]|constraints=language_human,create_new
 devsweep clean scan|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--rescan-target[action=set;names=TARGET_ID;required=false;default=-;values=-;range=-];--root[action=append;names=PATH;required=false;default=.;values=-;range=-];--scope[action=set;names=SCOPE;required=false;default=all;values=projects,global,all;range=-]|constraints=language_human,create_new,rescan_single_project_root
 devsweep clean plan|subcommands=-|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--observation[action=set;names=FILE;required=true;default=-;values=-;range=-];--output[action=set;names=FILE;required=true;default=-;values=-;range=-];--select[action=append;names=TARGET_ID;required=true;default=-;values=-;range=-]|constraints=plan_only,no_language,no_format,create_new,input_output_distinct
@@ -219,5 +221,6 @@ devsweep history list|subcommands=-|options=--domain[action=set;names=DOMAIN;req
 devsweep history show|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--operation-id[action=set;names=ID;required=true;default=-;values=-;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-]|constraints=language_human,create_new
 devsweep history totals|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-]|constraints=language_human,create_new
 devsweep completion|subcommands=-|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];<shell>[action=set;names=SHELL;required=true;default=-;values=powershell,bash,zsh,fish;range=-]|constraints=script_stdout,no_language
+devsweep doctor|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-]|constraints=language_human,read_only_stdout
 ```
 <!-- cli-contract-manifest:end -->

@@ -42,8 +42,10 @@ use crate::{
 };
 use devsweep_core::{
     ai::{AiError, AiExecuteReportV1, AiExit},
+    doctor::DoctorReport,
     execution::ExecutionReport,
     optimize::PrecheckReason,
+    presentation_settings::PresentationLanguageTag,
     process::{CancelObserver as _, FlagCancelObserver},
     software::{AdapterOutcome, SoftwareExecutionOutcome, SoftwarePlanError},
     status::{LiveControl, StatusEventV1, StatusSnapshotV1},
@@ -109,6 +111,7 @@ impl Mode {
 pub enum Surface {
     Mode,
     Settings,
+    Diagnostics,
     Protection,
     Rules,
     History,
@@ -812,6 +815,8 @@ impl ShellState {
             NavKey::Escape => {
                 if self.menu_open {
                     self.menu_open = false;
+                } else if self.surface == Surface::Diagnostics {
+                    self.surface = Surface::Settings;
                 } else {
                     self.surface = Surface::Mode;
                 }
@@ -1136,6 +1141,9 @@ pub struct Session {
     language_blocked: bool,
     scan_blocked: bool,
     protection_blocked: bool,
+    pub(crate) diagnostics: Option<DoctorReport>,
+    pub(crate) diagnostics_job: Option<u64>,
+    pub(crate) diagnostics_copied: bool,
     notices: Vec<StoreName>,
     analyze_board: Option<AnalyzeBoard>,
     analyze_window: Option<AnalyzeWindow>,
@@ -1218,6 +1226,10 @@ impl Drop for Session {
 /// One slow operation run on a worker. Host dispatch holds an immutable
 /// reviewed plan; the other variants carry read-only observations.
 pub enum BackgroundJob {
+    Doctor {
+        generation: u64,
+        language: PresentationLanguageTag,
+    },
     OptimizeBatch(BatchJob),
     AwakeStatus {
         generation: u64,
@@ -1262,6 +1274,10 @@ pub enum BackgroundJob {
 
 /// The finished result of one [`BackgroundJob`].
 pub enum JobResult {
+    Doctor {
+        generation: u64,
+        report: Option<DoctorReport>,
+    },
     OptimizeBatch {
         generation: u64,
         result: Result<BatchDelivery, BatchError>,
@@ -1307,6 +1323,10 @@ pub enum JobResult {
 impl BackgroundJob {
     pub fn spawn_failure(&self) -> Option<JobResult> {
         match self {
+            Self::Doctor { generation, .. } => Some(JobResult::Doctor {
+                generation: *generation,
+                report: None,
+            }),
             Self::OptimizeBatch(job) => Some(job.failure(false)),
             Self::AwakeStatus { generation, .. } => Some(JobResult::AwakeStatus {
                 generation: *generation,
@@ -1369,6 +1389,13 @@ impl BackgroundJob {
     #[must_use]
     pub fn run(self) -> JobResult {
         match self {
+            Self::Doctor {
+                generation,
+                language,
+            } => JobResult::Doctor {
+                generation,
+                report: Some(devsweep_core::doctor::diagnose(language)),
+            },
             Self::OptimizeBatch(job) => job.run(),
             Self::AwakeStatus {
                 generation,
@@ -1558,6 +1585,9 @@ impl Session {
             clean_observations: None,
             clean_progress_seen: 0,
             protection_session_only: false,
+            diagnostics: None,
+            diagnostics_job: None,
+            diagnostics_copied: false,
             background_jobs: false,
             jobs: Vec::new(),
             job_generation: 0,
@@ -1620,6 +1650,17 @@ impl Session {
     /// the outstanding request (superseded or canceled) are dropped.
     pub fn apply_job(&mut self, result: JobResult) -> bool {
         match result {
+            JobResult::Doctor { generation, report } => {
+                if self.diagnostics_job != Some(generation) {
+                    return false;
+                }
+                self.diagnostics_job = None;
+                if self.shell.surface() != Surface::Diagnostics {
+                    return false;
+                }
+                self.diagnostics = report;
+                true
+            }
             JobResult::OptimizeBatch { generation, result } => self.apply_batch(generation, result),
             JobResult::AwakeStatus { generation, result } => {
                 if self.awake_poll_job != Some(generation) {
@@ -3585,6 +3626,35 @@ impl Session {
         self.note_history_opened(before);
     }
 
+    pub(crate) fn diagnostic_language(&self) -> PresentationLanguageTag {
+        match self.locale() {
+            Locale::En => PresentationLanguageTag::En,
+            Locale::ZhCn => PresentationLanguageTag::ZhCn,
+        }
+    }
+
+    pub(crate) fn open_diagnostics(&mut self) {
+        if self.shell.surface() != Surface::Settings {
+            return;
+        }
+        self.shell.open_surface(Surface::Diagnostics);
+        self.diagnostics = None;
+        self.diagnostics_copied = false;
+        let generation = self.next_generation();
+        self.diagnostics_job = Some(generation);
+        self.jobs.push(BackgroundJob::Doctor {
+            generation,
+            language: self.diagnostic_language(),
+        });
+    }
+
+    pub(crate) fn diagnostics_text(&self) -> Option<String> {
+        if self.shell.surface() != Surface::Diagnostics {
+            return None;
+        }
+        Some(self.diagnostics.as_ref()?.text(self.diagnostic_language()))
+    }
+
     pub fn open_settings(&mut self) {
         if self.clean.native_fixture().is_some() {
             return;
@@ -4705,6 +4775,49 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn doctor_session_copies_only_the_current_completed_core_report() {
+        use devsweep_core::doctor::{CheckStatus, DoctorCheck, DoctorReport};
+        let mut session = Session::unbacked();
+        session.open_settings();
+        session.open_diagnostics();
+        let BackgroundJob::Doctor {
+            generation,
+            language,
+        } = session.take_jobs().pop().unwrap()
+        else {
+            panic!("diagnostic read")
+        };
+        let report = DoctorReport {
+            checks: vec![DoctorCheck {
+                id: "audit.clean".into(),
+                status: CheckStatus::Unsupported,
+                reason: "permission_unknown",
+                next_step: "review_permissions",
+                value: None,
+                exists: Some(true),
+            }],
+        };
+        let expected = report.text(language);
+        assert!(session.diagnostics_text().is_none());
+        assert!(session.apply_job(JobResult::Doctor {
+            generation,
+            report: Some(report.clone())
+        }));
+        assert_eq!(
+            session.diagnostics_text().as_deref(),
+            Some(expected.as_str())
+        );
+        session.apply_key(NavKey::Escape);
+        assert_eq!(session.shell().surface(), Surface::Settings);
+        session.open_diagnostics();
+        assert!(!session.apply_job(JobResult::Doctor {
+            generation,
+            report: Some(report)
+        }));
+        assert!(session.diagnostics_text().is_none());
+    }
 
     #[test]
     fn partial_save_rebases_concurrent_untouched_fields_before_retry() {
