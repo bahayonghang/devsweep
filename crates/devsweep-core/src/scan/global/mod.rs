@@ -80,30 +80,32 @@ pub(crate) struct ProviderFootprint {
 
 /// Resolve each provider once for the projection. A displayed command root may
 /// contain retained siblings or have additional, disjoint state directories.
-pub(crate) fn provider_footprints() -> Vec<ProviderFootprint> {
-    let mut probe = SystemProviderProbe::with_cancel(None);
+pub(crate) fn provider_footprints(cancel: Option<&FlagCancelObserver>) -> Vec<ProviderFootprint> {
+    let cancel = cancel.cloned().map(Arc::new);
+    let mut probe = SystemProviderProbe::with_cancel(cancel.clone());
     probe.footprints_only = true;
     let mut owners = std::collections::HashMap::new();
-    let report = scan_with_owner_footprints(&probe, None, &mut |_| {}, &mut |id, proof| {
-        let (paths, archive_total) = if let Some(bytes) = proof.archive_bytes {
-            (
-                proof.archive_paths.clone(),
-                Some((proof.path.clone(), bytes)),
-            )
-        } else {
-            let mut roots = vec![proof.path.clone()];
-            roots.extend_from_slice(&proof.state_caches);
-            (roots, None)
-        };
-        owners.insert(
-            id,
-            ProviderFootprint {
-                rule_id: id,
-                paths,
-                archive_total,
-            },
-        );
-    });
+    let report =
+        scan_with_owner_footprints(&probe, cancel.as_ref(), &mut |_| {}, &mut |id, proof| {
+            let (paths, archive_total) = if let Some(bytes) = proof.archive_bytes {
+                (
+                    proof.archive_paths.clone(),
+                    Some((proof.path.clone(), bytes)),
+                )
+            } else {
+                let mut roots = vec![proof.path.clone()];
+                roots.extend_from_slice(&proof.state_caches);
+                (roots, None)
+            };
+            owners.insert(
+                id,
+                ProviderFootprint {
+                    rule_id: id,
+                    paths,
+                    archive_total,
+                },
+            );
+        });
     let catalogue = crate::rules::rule_catalogue();
     report
         .plan

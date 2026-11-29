@@ -98,6 +98,8 @@ fn analyze_overview_reports_disjoint_totals_old_downloads_and_review_destination
         (".codex/config", 7),
         (".m2/repository/item", 13),
         ("AppData/Local/Temp/data", 17),
+        ("AppData/Local/cursor-agent/version", 8),
+        ("AppData/Local/CopilotOverride/pkg/archive", 10),
         ("AppData/Local/wsl/distro/ext4.vhdx", 19),
         ("Documents/Hyper-V/Virtual Hard Disks/image.vhdx", 23),
         ("Documents/Hyper-V/Virtual Hard Disks/notes.txt", 29),
@@ -129,6 +131,7 @@ fn analyze_overview_reports_disjoint_totals_old_downloads_and_review_destination
             .env("HOME", &home)
             .env("APPDATA", &roaming)
             .env("LOCALAPPDATA", &local)
+            .env("COPILOT_PKG_CACHE_HOME", local.join("CopilotOverride"))
             .env("CARGO_HOME", home.join("absent-cargo"))
             .env("TEMP", &temp)
             .env("TMP", &temp)
@@ -161,7 +164,7 @@ fn analyze_overview_reports_disjoint_totals_old_downloads_and_review_destination
     assert_eq!(stable(&value), stable(&zh));
     let row = |kind: &str| rows.iter().find(|r| r["location"] == kind).unwrap();
     assert_eq!(row("home")["size"]["bytes"], 91);
-    assert_eq!(row("app_data")["size"]["bytes"], 36);
+    assert_eq!(row("app_data")["size"]["bytes"], 54);
     assert_eq!(
         row("old_downloads")["size"],
         serde_json::json!({"status":"lower_bound","bytes":11})
@@ -171,7 +174,16 @@ fn analyze_overview_reports_disjoint_totals_old_downloads_and_review_destination
     assert_eq!(row("user_temp")["included_in"], "app_data");
     assert_eq!(row("wsl_disk")["size"]["bytes"], 19);
     assert_eq!(row("hyper_v_disk")["size"]["bytes"], 23);
-    assert_eq!(row("ai_home")["size"]["bytes"], 7);
+    let mut ai_sizes = rows
+        .iter()
+        .filter(|r| r["location"] == "ai_home")
+        .map(|r| {
+            assert_eq!(r["mode"], "clean");
+            r["size"]["bytes"].as_u64().unwrap()
+        })
+        .collect::<Vec<_>>();
+    ai_sizes.sort_unstable();
+    assert_eq!(ai_sizes, [7, 8, 10]);
     assert_eq!(row("package_cache")["mode"], "clean");
     assert!(rows.iter().all(|r| {
         !r["path"]

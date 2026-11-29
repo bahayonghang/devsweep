@@ -424,7 +424,7 @@ pub fn list_analyze_children(
     let page = children.into_iter().skip(start).take(limit as usize);
     let parent_path =
         analyze_node_path(snapshot, parent_id).map_err(|_| AnalyzeObserveError::InvalidSnapshot)?;
-    let mut coverage = super::coverage::CleanCoverage::for_observation(&parent_path);
+    let mut coverage = super::coverage::CleanCoverage::for_observation(&parent_path, None);
     Ok(AnalyzeListV1 {
         version: ANALYZE_OBSERVE_VERSION,
         parent_id,
@@ -482,7 +482,7 @@ pub fn explain_analyze_node(
         class,
         evidence,
         disposable: false,
-        clean_rule_id: super::coverage::CleanCoverage::for_observation(&path)
+        clean_rule_id: super::coverage::CleanCoverage::for_observation(&path, None)
             .owner(&path)
             .map(str::to_owned),
         lock: lock_report(&path),

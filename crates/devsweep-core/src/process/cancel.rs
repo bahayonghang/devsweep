@@ -1,6 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(test)]
 use std::sync::Arc;
 
 /// Observes cooperative cancellation without owning the caller's token type.
@@ -20,16 +19,17 @@ impl CancelObserver for NoopCancelObserver {
 }
 
 /// Shared flag used by scan, inventory, execution, and TUI jobs.
-#[derive(Debug, Default)]
+/// Clones share cancellation with the originating job.
+#[derive(Clone, Debug, Default)]
 pub struct FlagCancelObserver {
-    flag: AtomicBool,
+    flag: Arc<AtomicBool>,
 }
 
 impl FlagCancelObserver {
     /// Creates a cancellation flag in the non-canceled state.
     pub fn new() -> Self {
         Self {
-            flag: AtomicBool::new(false),
+            flag: Arc::new(AtomicBool::new(false)),
         }
     }
 
