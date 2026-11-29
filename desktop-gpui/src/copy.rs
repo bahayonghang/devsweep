@@ -853,6 +853,14 @@ pub fn clean_protection_session_only(locale: Locale) -> &'static str {
 /// rule; unknown rule ids get an honest generic sentence, never a claim about
 /// work the tool did not observe.
 pub fn clean_row_rebuild_cost(locale: Locale, rule_id: &str) -> String {
+    use devsweep_core::presentation_settings::PresentationLanguageTag;
+    let language = match locale {
+        Locale::En => PresentationLanguageTag::En,
+        Locale::ZhCn => PresentationLanguageTag::ZhCn,
+    };
+    if let Some(note) = devsweep_core::rules::project_artifact_note(rule_id, language) {
+        return note.to_owned();
+    }
     let text = match locale {
         Locale::En => match rule_id {
             "python.pytest_cache" => "pytest recreates it on the next test run.",

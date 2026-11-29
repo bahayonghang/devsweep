@@ -101,7 +101,24 @@ impl RuleRegistry {
                 if rule_id != &target.rule_id {
                     bail!("intent rule id does not match target rule id")
                 }
-                self.resolve_trash(target)
+                if rule_id == "zig.out" {
+                    bail!("Zig install output has no project-bound output manifest");
+                }
+                let spec = self.resolve_trash(target)?;
+                // An edited scan document or changed output cannot turn an
+                // inspection into a saved selection.
+                if target.selected_by_default
+                    && super::project_layouts::has_tool_layout(rule_id)
+                    && let (Scope::Project { root }, Some(rule)) = (
+                        &target.scope,
+                        super::GENERATED_PROJECT_RULES
+                            .iter()
+                            .find(|r| r.id == rule_id),
+                    )
+                {
+                    super::validate_generated_artifact(root, rule)?;
+                }
+                Ok(spec)
             }
             CleanupIntent::RunBuiltInAction {
                 provider_id,

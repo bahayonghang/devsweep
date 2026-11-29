@@ -79,6 +79,20 @@ fn dotnet_marker(
 
 fn simple_generated_marker(root: &Path, rule: &GeneratedProjectRule) -> Option<PathBuf> {
     match rule.owner {
+        "android" => ["build.gradle", "build.gradle.kts"]
+            .iter()
+            .map(|name| root.join(name))
+            .find(|path| super::project_layouts::android_module(path)),
+        "dart" | "zig" | "terragrunt" | "swift" | "composer" => {
+            let name = match rule.owner {
+                "dart" => "pubspec.yaml",
+                "zig" => "build.zig",
+                "terragrunt" => "terragrunt.hcl",
+                "swift" => "Package.swift",
+                _ => "composer.json",
+            };
+            Some(root.join(name)).filter(|path| real_file(path))
+        }
         "maven" => ["pom.xml"]
             .iter()
             .map(|name| root.join(name))
@@ -126,6 +140,11 @@ pub(crate) fn validate_generated_artifact_with_cancel(
     rule: &GeneratedProjectRule,
     cancel: Option<&Arc<crate::process::FlagCancelObserver>>,
 ) -> Result<()> {
+    // These layouts use the shared exact-file occupancy check for the reviewed
+    // project tree. A Node/PHP/compiler process elsewhere cannot identify its owner.
+    if super::project_layouts::has_tool_layout(rule.id) {
+        return validate_generated_contents_with_cancel(root, rule, cancel);
+    }
     let names: &[&str] = match rule.owner {
         "maven" | "gradle" => &["java.exe", "javaw.exe"],
         "dotnet" => &["dotnet.exe", "MSBuild.exe", "VBCSCompiler.exe"],
@@ -170,6 +189,7 @@ fn validate_generated_contents_with_cancel(
     let mut pending = vec![path.clone()];
     let mut count = 0;
     let deadline = Instant::now() + Duration::from_secs(2);
+    let mut evidence_files = Vec::new();
     let mut specialized_evidence = !rule.evidence_file.is_empty();
     while let Some(current) = pending.pop() {
         count += 1;
@@ -220,6 +240,12 @@ fn validate_generated_contents_with_cancel(
         {
             specialized_evidence = true;
         }
+        if metadata.is_file() && super::project_layouts::candidate_file(rule.id, &path, &current) {
+            if evidence_files.len() >= 32 {
+                bail!("too many generated manifests to verify")
+            }
+            evidence_files.push(current.clone());
+        }
         if metadata.is_dir() {
             for entry in fs::read_dir(&current)? {
                 if pending.len() + count >= 50_000 || Instant::now() >= deadline {
@@ -232,7 +258,9 @@ fn validate_generated_contents_with_cancel(
             }
         }
     }
-    if !specialized_evidence {
+    if super::project_layouts::has_tool_layout(rule.id) {
+        super::project_layouts::verify(root, rule, &evidence_files)?;
+    } else if !specialized_evidence {
         bail!("tool-generated contents cannot be established; retained for inspection")
     }
     let ignored = git_output(
@@ -286,7 +314,11 @@ fn git_output(
         .unwrap_or(&noop);
     let result = ProcessRunner::default().run(&ProcessRequest {
         program: OsString::from("git"),
-        args: args.iter().map(OsString::from).collect(),
+        args: ["-c", "core.fsmonitor=false"]
+            .iter()
+            .chain(args)
+            .map(OsString::from)
+            .collect(),
         cwd: CwdPolicy::Explicit {
             path: root.to_path_buf(),
             reason: "read-only generated artifact ownership".to_string(),
@@ -362,6 +394,13 @@ pub(crate) mod tests {
     pub(crate) fn fixture(rule: &GeneratedProjectRule) -> (tempfile::TempDir, PathBuf, PathBuf) {
         let fixture = tempfile::TempDir::new().expect("fixture");
         let root = fixture.path();
+        if super::super::project_layouts::has_tool_layout(rule.id) {
+            let (marker, evidence) =
+                super::super::project_layouts::tests::write_layout(root, rule.id);
+            fs::write(root.join(".gitignore"), format!("/{}/\n", rule.relative)).unwrap();
+            git(root, &["init", "--quiet"]);
+            return (fixture, marker, evidence);
+        }
         let marker = root.join(match rule.owner {
             "maven" => "pom.xml",
             "gradle" => "build.gradle",
@@ -408,6 +447,10 @@ pub(crate) mod tests {
             let (fixture, marker, evidence) = fixture(rule);
             let root = fixture.path();
             let path = root.join(rule.relative);
+            if rule.id == "zig.out" {
+                assert!(validate_generated_contents(root, rule).is_err());
+                continue;
+            }
             validate_generated_contents(root, rule)
                 .unwrap_or_else(|error| panic!("{}: {error}", rule.id));
             let secret = path.join(".env.local");

@@ -62,6 +62,9 @@ pub(crate) fn show(locale: Locale, rule: &RuleProjectionV1) -> Result<String, Ca
 }
 
 fn rationale(locale: Locale, rule: &RuleProjectionV1) -> Result<String, CatalogueError> {
+    if let Some(note) = devsweep_core::rules::project_artifact_note(&rule.id, locale.into()) {
+        return Ok(note.into());
+    }
     if let Some(note) = devsweep_core::rules::windows_cache_coverage_note(&rule.id, locale.into()) {
         return Ok(note);
     }

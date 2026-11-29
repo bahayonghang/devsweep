@@ -28,6 +28,21 @@ providers include npm, pip, pnpm, Yarn, Go, Gradle, Maven, Ivy, NuGet,
 JetBrains, and Hugging Face. Cargo home and several caches stay inspect-only.
 Docker remains deferred.
 
+### Generated project directories
+
+All project artifacts start unchecked. The following medium-risk rules require the owning project marker, generated metadata, an ignored, untracked directory and a complete safety check. Scanning never runs the project's build scripts. Missing evidence keeps a safely representable directory available for inspection. A link at the target path produces only scan coverage. Nested repositories, secrets and tracked output prevent a move.
+
+| Rule and directory | Evidence used for review | Cost |
+| --- | --- | --- |
+| `dart.tool` · `.dart_tool/` | Pub's v2 package config points back to the package named in `pubspec.yaml`. | Run `dart pub get` again. |
+| `zig.cache` · `.zig-cache/` | A Zig 0.14.1 cache manifest has matching content hashes for this `build.zig` and its recorded `o/<hash>/dependencies.zig`. | Recompile on the next build. |
+| `zig.out` · `zig-out/` | The standard Zig install tree has no complete manifest tying installed files to this project. | Inspect only, including for a genuine install. |
+| `terragrunt.cache` · `.terragrunt-cache/` | Single local source declared in `terragrunt.hcl` with one `main.tf`. Download records, source version and copied files must match. Remote modules, mixed state and other layouts stay inspect-only. | Copy the module on the next run. |
+| `node.expo` · `.expo/` | The project declares Expo and contains Expo CLI device records with installation IDs and timestamps. | Reset local development sessions. |
+| `android.cxx` · `.cxx/` | Android module script declares external native CMake builds. The generated cache binds the variant/ABI directory and module source. | Reconfigure and rebuild native code. |
+| `swift.build` · `.build/` | SwiftPM workspace state and the build manifest name this package's `Package.swift`. Linked checkouts or output aliases keep the directory inspect-only. | Build again. |
+| `composer.vendor` · `vendor/` | `composer.json` and Composer's generated `autoload.php` reference a matching loader class in `composer/autoload_real.php`. | Reinstalling dependencies can require network access. |
+
 ### Windows developer caches
 
 Global scans check the following default directories under `%LOCALAPPDATA%`.

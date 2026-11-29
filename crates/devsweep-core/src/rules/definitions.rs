@@ -140,6 +140,62 @@ pub(crate) const GENERATED_PROJECT_RULES: &[super::GeneratedProjectRule] = &[
         evidence_file: "",
         ecosystem: Ecosystem::Python,
     },
+    super::GeneratedProjectRule {
+        id: "dart.tool",
+        relative: ".dart_tool",
+        owner: "dart",
+        evidence_file: "",
+        ecosystem: Ecosystem::Generic,
+    },
+    super::GeneratedProjectRule {
+        id: "zig.cache",
+        relative: ".zig-cache",
+        owner: "zig",
+        evidence_file: "",
+        ecosystem: Ecosystem::Generic,
+    },
+    super::GeneratedProjectRule {
+        id: "zig.out",
+        relative: "zig-out",
+        owner: "zig",
+        evidence_file: "",
+        ecosystem: Ecosystem::Generic,
+    },
+    super::GeneratedProjectRule {
+        id: "terragrunt.cache",
+        relative: ".terragrunt-cache",
+        owner: "terragrunt",
+        evidence_file: "",
+        ecosystem: Ecosystem::Generic,
+    },
+    super::GeneratedProjectRule {
+        id: "node.expo",
+        relative: ".expo",
+        owner: "expo",
+        evidence_file: "",
+        ecosystem: Ecosystem::Node,
+    },
+    super::GeneratedProjectRule {
+        id: "android.cxx",
+        relative: ".cxx",
+        owner: "android",
+        evidence_file: "",
+        ecosystem: Ecosystem::Generic,
+    },
+    super::GeneratedProjectRule {
+        id: "swift.build",
+        relative: ".build",
+        owner: "swift",
+        evidence_file: "",
+        ecosystem: Ecosystem::Generic,
+    },
+    super::GeneratedProjectRule {
+        id: "composer.vendor",
+        relative: "vendor",
+        owner: "composer",
+        evidence_file: "",
+        ecosystem: Ecosystem::Generic,
+    },
 ];
 
 pub(crate) const GRADLE_CACHES_RULE_ID: &str = "gradle.caches";
