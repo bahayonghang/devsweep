@@ -1140,6 +1140,7 @@ pub struct Session {
     desktop_blocked: bool,
     language_blocked: bool,
     scan_blocked: bool,
+    committed_scan_roots: Vec<String>,
     protection_blocked: bool,
     pub(crate) diagnostics: Option<DoctorReport>,
     pub(crate) diagnostics_job: Option<u64>,
@@ -1507,7 +1508,7 @@ impl Session {
             Some(LanguageTag::En) | None => Locale::En,
         };
         let mut shell = ShellState::from_preferences(loaded.desktop.clone(), locale);
-        shell.scan_roots = loaded.scan_roots;
+        shell.scan_roots = loaded.scan_roots.clone();
         shell.protections = loaded.protections;
         let mut clean = CleanWorkbench::new();
         clean.set_protected_paths(shell.protections.clone());
@@ -1541,6 +1542,7 @@ impl Session {
             desktop_blocked: loaded.desktop_blocked,
             language_blocked: loaded.language_blocked,
             scan_blocked: loaded.scan_blocked,
+            committed_scan_roots: loaded.scan_roots,
             protection_blocked: loaded.protection_blocked,
             notices,
             analyze_board: None,
@@ -3842,7 +3844,7 @@ impl Session {
             .set_scan_roots(vec![picked.display().to_string()]);
         let session_only = match self.save_scan_roots() {
             Ok(()) => false,
-            Err(StoreError::Unavailable) => true,
+            Err(StoreError::ScanRootsChanged) => return false,
             Err(_) => true,
         };
         self.clean.set_root_session_only(session_only);
@@ -4711,7 +4713,20 @@ impl Session {
         if self.scan_blocked {
             return Err(StoreError::Blocked);
         }
-        let roots = preferences::save_scan_roots(&files, self.shell.scan_roots())?;
+        let roots = match preferences::save_scan_roots(
+            &files,
+            &self.committed_scan_roots,
+            self.shell.scan_roots(),
+        ) {
+            Err(StoreError::ScanRootsChanged) => {
+                let latest = preferences::read_scan_roots(&files)?;
+                self.shell.scan_roots = latest.clone();
+                self.committed_scan_roots = latest;
+                return Err(StoreError::ScanRootsChanged);
+            }
+            result => result?,
+        };
+        self.committed_scan_roots = roots.clone();
         self.shell.scan_roots = roots;
         Ok(())
     }

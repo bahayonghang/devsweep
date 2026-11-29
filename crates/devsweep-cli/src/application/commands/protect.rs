@@ -5,7 +5,7 @@ use std::path::Path;
 use devsweep_core::execution::{ProtectionError, ProtectionMutationAction, UserProtectionList};
 
 use super::super::{
-    cli::{CleanCommand, Cli, Command, ProtectCommand},
+    cli::{CleanCommand, Cli, Command, PathListCommand},
     output::{ApplicationError, ExitClass, OutputSink, ResultFormat, write_json},
     presentation,
 };
@@ -18,11 +18,11 @@ pub(super) fn run(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
     match cli.command.as_ref() {
         Some(Command::Clean(group)) => match &group.command {
             CleanCommand::Protect(protect) => match &protect.command {
-                ProtectCommand::List(_) => run_list(cli, locale),
-                ProtectCommand::Add(command) => {
+                PathListCommand::List(_) => run_list(cli, locale),
+                PathListCommand::Add(command) => {
                     run_mutate(cli, locale, ProtectionMutationAction::Add, &command.path)
                 }
-                ProtectCommand::Remove(command) => {
+                PathListCommand::Remove(command) => {
                     run_mutate(cli, locale, ProtectionMutationAction::Remove, &command.path)
                 }
             },

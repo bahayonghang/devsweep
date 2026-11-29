@@ -1,4 +1,4 @@
-//! Narrow, desktop-only persistence for explicitly selected cleanup scan roots.
+//! Shared CLI and desktop storage for explicitly selected cleanup scan roots.
 
 use std::{
     collections::BTreeSet,
@@ -36,12 +36,60 @@ pub fn scan_roots_path() -> Result<PathBuf> {
 
 /// Load the selected roots without requiring them to still exist.
 pub fn load_scan_roots() -> Result<Vec<PathBuf>> {
-    load_from_path(&scan_roots_path()?)
+    load_scan_roots_at(&scan_roots_path()?)
 }
 
-/// Validate and commit an explicit replacement under the shared settings lock.
-pub fn save_scan_roots(roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
-    save_at_path(&scan_roots_path()?, roots)
+/// A whole-list edit carries the list that the caller originally read.
+pub enum ScanRootEdit<'a> {
+    Add(&'a Path),
+    Remove(&'a Path),
+    Replace {
+        expected: &'a [PathBuf],
+        roots: &'a [PathBuf],
+    },
+}
+
+#[derive(Debug)]
+pub struct ScanRootsChanged;
+
+impl std::fmt::Display for ScanRootsChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("saved scan roots changed; reload and retry")
+    }
+}
+
+impl std::error::Error for ScanRootsChanged {}
+
+/// Reread, apply the edit and atomically persist under one cross-process lock.
+pub fn update_scan_roots_at(path: &Path, edit: ScanRootEdit<'_>) -> Result<Vec<PathBuf>> {
+    edit_with_replace(path, replace_file, |mut current| match edit {
+        ScanRootEdit::Add(path) => {
+            let roots = validate_scan_roots(&[path.to_path_buf()])?;
+            for root in roots {
+                if !current.contains(&root) {
+                    current.push(root);
+                }
+            }
+            Ok(current)
+        }
+        ScanRootEdit::Remove(path) => {
+            let path = PathBuf::from(normalize_absolute_path(path)?);
+            current.retain(|root| root != &path);
+            Ok(current)
+        }
+        ScanRootEdit::Replace { expected, roots } => {
+            if normalize_roots(expected)? != current {
+                return Err(ScanRootsChanged.into());
+            }
+            let next = normalize_roots(roots)?;
+            for root in &next {
+                if !current.contains(root) {
+                    validate_scan_roots(std::slice::from_ref(root))?;
+                }
+            }
+            Ok(next)
+        }
+    })
 }
 
 /// Validate a session scope without reading or modifying preference storage.
@@ -81,6 +129,62 @@ pub fn scan_root_suggestions() -> Vec<PathBuf> {
     .collect()
 }
 
+#[derive(Debug, Serialize)]
+pub struct SavedRootObservation {
+    pub path: PathBuf,
+    pub exists: Option<bool>,
+    pub readable: Option<bool>,
+    pub reparse_point: Option<bool>,
+}
+
+/// Inspect ancestry before reading a directory. Unknown evidence stays absent.
+pub fn observe_saved_root(root: &Path) -> SavedRootObservation {
+    let mut row = SavedRootObservation {
+        path: root.to_owned(),
+        exists: None,
+        readable: None,
+        reparse_point: None,
+    };
+    for ancestor in root.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let entry = match inspect_entry_no_follow(ancestor, &SystemPathReparseProbe) {
+            Ok(entry) => entry,
+            Err(error) => {
+                if error.kind() == io::ErrorKind::NotFound {
+                    row.exists = Some(false);
+                } else if error.kind() == io::ErrorKind::PermissionDenied {
+                    row.readable = Some(false);
+                }
+                return row;
+            }
+        };
+        if ancestor == root {
+            row.exists = Some(true);
+            row.reparse_point = match entry.safety {
+                PathSafety::Safe => Some(false),
+                PathSafety::ReparsePoint { .. } => Some(true),
+                PathSafety::Unverified { .. } => None,
+            };
+        }
+        if entry.safety != PathSafety::Safe || !entry.is_dir {
+            return row;
+        }
+    }
+    row.readable = match fs::read_dir(root) {
+        Ok(_) => Some(true),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Some(false),
+        Err(_) => None,
+    };
+    row
+}
+
+/// Inputs from the persisted list and suggestions are already normalized.
+pub fn uncovered_root_suggestions(saved: &[PathBuf]) -> Vec<PathBuf> {
+    scan_root_suggestions()
+        .into_iter()
+        .filter(|candidate| !saved.iter().any(|parent| candidate.starts_with(parent)))
+        .collect()
+}
+
 fn normalize_roots(roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
@@ -93,7 +197,8 @@ fn normalize_roots(roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(result)
 }
 
-fn load_from_path(path: &Path) -> Result<Vec<PathBuf>> {
+/// Read the saved list at a desktop session's resolved settings path.
+pub fn load_scan_roots_at(path: &Path) -> Result<Vec<PathBuf>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -121,23 +226,19 @@ pub(crate) fn decode_document(path: &Path, bytes: &[u8]) -> Result<Vec<PathBuf>>
     )
 }
 
-fn save_at_path(path: &Path, roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
-    save_with_replace(path, roots, replace_file)
-}
-
-fn save_with_replace(
+fn edit_with_replace(
     path: &Path,
-    roots: &[PathBuf],
     replace: fn(&Path, &Path) -> io::Result<()>,
+    edit: impl FnOnce(Vec<PathBuf>) -> Result<Vec<PathBuf>>,
 ) -> Result<Vec<PathBuf>> {
-    let roots = validate_scan_roots(roots)?;
     let directory = path
         .parent()
         .context("scan-root settings path has no parent")?;
     fs::create_dir_all(directory)?;
     let _lock = TransactionLock::acquire(directory)?;
     // Refuse to overwrite corrupt or future documents, even for a valid edit.
-    load_from_path(path)?;
+    let current = load_scan_roots_at(path)?;
+    let roots = edit(current)?;
     let document = ScanRootsDocument {
         schema_version: 1,
         roots: roots
@@ -151,7 +252,12 @@ fn save_with_replace(
 
 #[cfg(test)]
 mod tests {
+    use super::load_scan_roots_at as load_from_path;
     use super::*;
+
+    fn save_at_path(path: &Path, roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
+        edit_with_replace(path, replace_file, |_| validate_scan_roots(roots))
+    }
 
     #[test]
     fn roots_are_explicit_normalized_deduplicated_and_nested_selections_survive() {
@@ -203,12 +309,16 @@ mod tests {
         let path = temp.path().join("clean-scan-roots-v1.json");
         let original = br#"{"schema_version":1,"roots":[]}"#;
         fs::write(&path, original).unwrap();
-        let result = save_with_replace(&path, &[], |_, _| {
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "controlled replacement failure",
-            ))
-        });
+        let result = edit_with_replace(
+            &path,
+            |_, _| {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "controlled replacement failure",
+                ))
+            },
+            Ok,
+        );
         assert!(result.is_err());
         assert_eq!(fs::read(&path).unwrap(), original);
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);

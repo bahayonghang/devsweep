@@ -11,6 +11,19 @@ devsweep clean scan --root PATH --scope <projects|global|all>
 `--root` may be repeated. The default root is `.` and the default scope is
 `all`.
 
+## Saved project roots
+
+Run `devsweep clean roots list` to check whether each saved folder exists, can be
+read, or is a reparse point. The list also shows existing conventional project
+folders outside your saved roots. Add a folder with
+`devsweep clean roots add --path PATH --confirm`, or remove it with
+`devsweep clean roots remove --path PATH --confirm`. Use an absolute path.
+
+`devsweep clean scan --saved-roots --scope projects` reads the same list as the
+desktop. An empty list returns exit 2 for project scans. A missing or replaced
+folder has its own failed coverage row. An explicit `--root` conflicts with
+`--saved-roots` (exit 2). Omitting both keeps the current-directory default.
+
 ## Choose the scope
 
 ```powershell

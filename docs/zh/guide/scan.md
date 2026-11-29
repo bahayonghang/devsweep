@@ -9,6 +9,14 @@ devsweep clean scan --root PATH --scope <projects|global|all>
 
 `--root` 可重复。默认根目录是 `.`，默认范围是 `all`。
 
+## 保存项目根目录
+
+运行 `devsweep clean roots list` 可查看每个目录是否存在、是否可读、是否为重解析点，以及已保存根目录尚未覆盖的常见项目目录。用
+`devsweep clean roots add --path PATH --confirm` 添加绝对路径，用
+`devsweep clean roots remove --path PATH --confirm` 移除。失效的路径也可逐个移除。
+
+`devsweep clean scan --saved-roots --scope projects` 使用与桌面共享的列表。列表为空时，项目扫描退出 2。目录消失或被替换成联接点时，扫描会为该根记录失败覆盖。同时传入显式 `--root` 和 `--saved-roots` 会退出 2。省略两者时仍扫描当前目录。
+
 ## 选择范围
 
 ```powershell

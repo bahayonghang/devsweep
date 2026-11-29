@@ -722,53 +722,36 @@ fn normalize_scan_roots(
             std::env::current_dir()?.join(root)
         };
         let root = &absolute;
-        let metadata = match fs::symlink_metadata(root) {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                diagnostics.push(scan_diagnostic(
-                    ScanDiagnosticStage::Discovery,
-                    root.clone(),
-                    ScanDiagnosticOutcome::Failed,
-                    format!("failed to inspect root: {error}"),
-                ));
-                coverage.push(root_coverage(
-                    root,
-                    ScanCoverageStatus::Failed,
-                    0,
-                    "selected root is unavailable",
-                ));
-                continue;
-            }
-        };
-        if !metadata.is_dir() {
+        // Validate components from the volume down. A saved parent may since
+        // have been replaced with a junction pointing outside the reviewed tree.
+        let invalid = root
+            .ancestors()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .find_map(|entry| {
+                let info = match crate::filesystem::inspect_entry_no_follow(entry, reparse_probe) {
+                    Ok(info) => info,
+                    Err(error) => {
+                        return Some(format!(
+                            "failed to inspect root component {}: {error}",
+                            entry.display()
+                        ));
+                    }
+                };
+                if info.safety != PathSafety::Safe {
+                    return Some(skipped_path_detail(&info.safety));
+                }
+                (!info.is_dir).then(|| "selected root is not a directory".to_string())
+            });
+        if let Some(detail) = invalid {
             diagnostics.push(scan_diagnostic(
                 ScanDiagnosticStage::Discovery,
                 root.clone(),
                 ScanDiagnosticOutcome::Failed,
-                "selected root is not a directory",
+                detail.clone(),
             ));
-            coverage.push(root_coverage(
-                root,
-                ScanCoverageStatus::Failed,
-                0,
-                "choose a directory",
-            ));
-            continue;
-        }
-        let path_safety = inspect_path_no_follow(root, &metadata, reparse_probe);
-        if !matches!(path_safety, PathSafety::Safe) {
-            diagnostics.push(scan_diagnostic(
-                ScanDiagnosticStage::Discovery,
-                root.clone(),
-                ScanDiagnosticOutcome::Skipped,
-                skipped_path_detail(&path_safety),
-            ));
-            coverage.push(root_coverage(
-                root,
-                ScanCoverageStatus::Skipped,
-                0,
-                "root is a link or cannot be verified",
-            ));
+            coverage.push(root_coverage(root, ScanCoverageStatus::Failed, 0, &detail));
             continue;
         }
         match root.canonicalize() {

@@ -2,9 +2,8 @@
 //!
 //! Reading does not create files and does not migrate V1 into V2. A write happens
 //! only when a caller passes an explicit patch or replacement. Scan roots and the
-//! protection list use separate paths. The directory lock is local to the supplied
-//! folder. It is not the user-session mutex, so a test does not take the live
-//! DevSweep preference lock and does not open the user store.
+//! protection list use separate paths. Scan-root edits use the same core transaction lock and atomic writer as the CLI.
+//! Tests supply isolated store paths.
 
 use std::{
     env, fs,
@@ -79,6 +78,7 @@ impl PreferenceFiles {
 #[derive(Debug)]
 pub enum StoreError {
     Unavailable,
+    ScanRootsChanged,
     Blocked,
     LockUnavailable(PathBuf),
     Unsupported(PathBuf),
@@ -94,6 +94,8 @@ impl std::fmt::Display for StoreError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unavailable => formatter.write_str("preference storage is unavailable"),
+            Self::ScanRootsChanged => formatter
+                .write_str("scan roots changed; the current list was reloaded. Retry your edit"),
             Self::Blocked => {
                 formatter.write_str("preference save is blocked until the stored bytes validate")
             }
@@ -422,23 +424,34 @@ pub fn save_language(files: &PreferenceFiles, language: LanguageTag) -> Result<(
 
 pub fn save_scan_roots(
     files: &PreferenceFiles,
+    expected: &[String],
     roots: &[String],
 ) -> Result<Vec<String>, StoreError> {
-    let path = files.scan_roots();
-    let lock_path = files.settings_dir.join("clean-scan-roots.lock");
-    with_lock(&lock_path, Duration::ZERO, || {
-        if path.exists() {
-            read_scan_roots(files)?;
+    use devsweep_core::scan_preferences::{ScanRootEdit, ScanRootsChanged, update_scan_roots_at};
+    let before = expected.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let next = roots.iter().map(PathBuf::from).collect::<Vec<_>>();
+    update_scan_roots_at(
+        &files.scan_roots(),
+        ScanRootEdit::Replace {
+            expected: &before,
+            roots: &next,
+        },
+    )
+    .map(root_strings)
+    .map_err(|error| {
+        if error.is::<ScanRootsChanged>() {
+            StoreError::ScanRootsChanged
+        } else {
+            StoreError::Unsupported(files.scan_roots())
         }
-        let roots = validate_scan_roots(roots)?;
-        let document = ScanRootsDocument {
-            schema_version: 1,
-            roots: roots.clone(),
-        };
-        let bytes = serde_json::to_vec(&document).map_err(|_| StoreError::InvalidValue)?;
-        atomic_replace(&path, &bytes)?;
-        Ok(roots)
     })
+}
+
+fn root_strings(roots: Vec<PathBuf>) -> Vec<String> {
+    roots
+        .into_iter()
+        .map(|root| root.to_string_lossy().into_owned())
+        .collect()
 }
 
 pub fn save_protections(
@@ -503,20 +516,10 @@ fn read_language(files: &PreferenceFiles) -> Result<Option<LanguageTag>, StoreEr
     }
 }
 
-fn read_scan_roots(files: &PreferenceFiles) -> Result<Vec<String>, StoreError> {
-    let path = files.scan_roots();
-    match fs::read(&path) {
-        Ok(bytes) => {
-            let document: ScanRootsDocument = serde_json::from_slice(&bytes)
-                .map_err(|_| StoreError::Unsupported(path.clone()))?;
-            if document.schema_version != 1 {
-                return Err(StoreError::Unsupported(path));
-            }
-            Ok(document.roots)
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(io_error("read_scan_roots", &path, error)),
-    }
+pub(crate) fn read_scan_roots(files: &PreferenceFiles) -> Result<Vec<String>, StoreError> {
+    devsweep_core::scan_preferences::load_scan_roots_at(&files.scan_roots())
+        .map(root_strings)
+        .map_err(|_| StoreError::Unsupported(files.scan_roots()))
 }
 
 fn read_protections(files: &PreferenceFiles) -> Result<Vec<String>, StoreError> {
@@ -535,20 +538,6 @@ fn read_protections(files: &PreferenceFiles) -> Result<Vec<String>, StoreError> 
     }
 }
 
-fn validate_scan_roots(roots: &[String]) -> Result<Vec<String>, StoreError> {
-    let mut accepted = Vec::new();
-    for root in roots {
-        let path = PathBuf::from(root);
-        if !path.is_absolute() || !path.is_dir() || is_reparse(&path) {
-            return Err(StoreError::InvalidValue);
-        }
-        if !accepted.iter().any(|existing: &String| existing == root) {
-            accepted.push(root.clone());
-        }
-    }
-    Ok(accepted)
-}
-
 fn validate_protection_paths(paths: &[String]) -> Result<Vec<String>, StoreError> {
     let mut accepted = Vec::new();
     for path in paths {
@@ -562,27 +551,9 @@ fn validate_protection_paths(paths: &[String]) -> Result<Vec<String>, StoreError
     Ok(accepted)
 }
 
-fn is_reparse(path: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        const INVALID_FILE_ATTRIBUTES: u32 = 0xFFFF_FFFF;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let attributes = unsafe { GetFileAttributesW(wide.as_ptr()) };
-        attributes != INVALID_FILE_ATTRIBUTES && attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        false
-    }
-}
-
 #[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn GetFileAttributesW(path: *const u16) -> u32;
     fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
 }
 
@@ -791,13 +762,6 @@ impl From<DesktopPreferencesV1> for DesktopPreferences {
 struct PresentationDocument {
     schema_version: u8,
     language: Option<LanguageTag>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ScanRootsDocument {
-    schema_version: u8,
-    roots: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1111,6 +1075,101 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "set DEVSWEEP_TEST_CLI to the matching built CLI for a cross-workspace run"]
+    fn a_live_cli_and_desktop_session_share_scan_roots() {
+        let binary = env::var_os("DEVSWEEP_TEST_CLI").expect("matching devsweep CLI path");
+        let (root, _) = isolated("cross-process-roots");
+        let files =
+            PreferenceFiles::new(root.join("DevSweep/settings"), root.join("protection.json"));
+        let cli = |args: &[&str]| {
+            let out = std::process::Command::new(&binary)
+                .env("LOCALAPPDATA", &root)
+                .current_dir(&root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+        };
+        let project = root.join("cli-project");
+        let desktop_project = root.join("desktop-project");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&desktop_project).unwrap();
+        let mut stale = crate::shell::Session::launch(files.clone());
+        cli(&[
+            "clean",
+            "roots",
+            "add",
+            "--path",
+            project.to_str().unwrap(),
+            "--confirm",
+            "--format",
+            "json",
+        ]);
+        let mut fresh = crate::shell::Session::launch(files);
+        assert!(fresh.shell().scan_roots()[0].ends_with("cli-project"));
+        stale.set_scan_roots(vec![desktop_project.display().to_string()]);
+        assert!(matches!(
+            stale.save_scan_roots(),
+            Err(StoreError::ScanRootsChanged)
+        ));
+        assert_eq!(stale.shell().scan_roots(), fresh.shell().scan_roots());
+        fresh.set_scan_roots(vec![desktop_project.display().to_string()]);
+        fresh.save_scan_roots().unwrap();
+        let data = cli(&["clean", "roots", "list", "--format", "json"]);
+        let rows = data["data"]["roots"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0]["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("desktop-project")
+        );
+        cleanup(&root);
+    }
+
+    #[test]
+    fn desktop_rereads_after_cli_changes_and_writes_the_same_list() {
+        use crate::shell::Session;
+        use devsweep_core::scan_preferences::{
+            ScanRootEdit, load_scan_roots_at, update_scan_roots_at,
+        };
+
+        let (root, files) = isolated("shared-roots");
+        let first = root.join("cli");
+        let second = root.join("desktop");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        let mut desktop = Session::launch(files.clone());
+        let store = files.scan_roots();
+        let from_cli = update_scan_roots_at(&store, ScanRootEdit::Add(&first)).unwrap();
+        desktop.set_scan_roots(vec![second.display().to_string()]);
+        assert!(matches!(
+            desktop.save_scan_roots(),
+            Err(StoreError::ScanRootsChanged)
+        ));
+        assert_eq!(desktop.shell().scan_roots(), root_strings(from_cli.clone()));
+        assert_eq!(load_scan_roots_at(&store).unwrap(), from_cli);
+        let mut combined = desktop.shell().scan_roots().to_vec();
+        combined.push(second.display().to_string());
+        desktop.set_scan_roots(combined);
+        desktop.save_scan_roots().unwrap();
+        assert_eq!(
+            desktop.shell().scan_roots(),
+            root_strings(load_scan_roots_at(&store).unwrap())
+        );
+        update_scan_roots_at(&store, ScanRootEdit::Remove(&first)).unwrap();
+        let reopened = Session::launch(files);
+        assert_eq!(reopened.shell().scan_roots().len(), 1);
+        assert!(reopened.shell().scan_roots()[0].ends_with("desktop"));
+        cleanup(&root);
+    }
+
+    #[test]
     fn scan_roots_and_protections_stay_separate_until_each_explicit_save() {
         let (root, files) = isolated("separate");
         let project = root.join("project");
@@ -1122,8 +1181,16 @@ mod tests {
         assert!(!files.protection_path.exists());
         assert!(!files.desktop_v2().exists());
 
-        let roots = save_scan_roots(&files, &[project.display().to_string()]).unwrap();
-        assert_eq!(roots, vec![project.display().to_string()]);
+        let roots = save_scan_roots(&files, &[], &[project.display().to_string()]).unwrap();
+        assert_eq!(
+            roots,
+            root_strings(
+                devsweep_core::scan_preferences::validate_scan_roots(std::slice::from_ref(
+                    &project
+                ))
+                .unwrap()
+            )
+        );
         assert!(!files.protection_path.exists());
         assert!(!files.desktop_v2().exists());
 
@@ -1147,11 +1214,11 @@ mod tests {
 
         let missing = root.join("missing-root");
         let original = fs::read(files.scan_roots()).unwrap();
-        assert!(save_scan_roots(&files, &[missing.display().to_string()]).is_err());
+        assert!(save_scan_roots(&files, &[], &[missing.display().to_string()]).is_err());
         assert_eq!(fs::read(files.scan_roots()).unwrap(), original);
         let future = br#"{"schema_version":2,"roots":[]}"#;
         fs::write(files.scan_roots(), future).unwrap();
-        assert!(save_scan_roots(&files, &[project.display().to_string()]).is_err());
+        assert!(save_scan_roots(&files, &[], &[project.display().to_string()]).is_err());
         assert_eq!(fs::read(files.scan_roots()).unwrap(), future);
         let unknown = br#"{"version":2,"paths":[]}"#;
         fs::write(&files.protection_path, unknown).unwrap();
