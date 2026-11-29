@@ -113,7 +113,7 @@ fn absent(provider: AiProvider) -> AiProviderObservation {
 
 /// Resolve the current process's provider location, including Copilot cache overrides.
 pub fn default_home_from_env(provider: AiProvider) -> Option<std::path::PathBuf> {
-    let userprofile = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
+    let userprofile = crate::execution::resolve_home_dir();
     let appdata = std::env::var_os("APPDATA").map(std::path::PathBuf::from);
     let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
     if provider == AiProvider::GithubCopilotCli

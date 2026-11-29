@@ -1,6 +1,6 @@
 //! Read-only logical size observations. No action, selection, or digest leaves this module.
 use crate::{
-    ai::{AiProvider, default_home_path},
+    ai::{AiProvider, default_home_from_env},
     execution::resolve_home_dir,
     filesystem::{
         PathSafety, SystemPathReparseProbe, capture_path_identity, inspect_entry_no_follow,
@@ -407,7 +407,7 @@ pub fn analyze_overview() -> AnalyzeOverviewV1 {
         }
     }
     for provider in AiProvider::ALL {
-        if let Some(path) = default_home_path(provider, home.as_deref(), roaming.as_deref()) {
+        if let Some(path) = default_home_from_env(provider).filter(|p| p.is_absolute()) {
             add(AiHome, path, Filter::All, OverviewMode::Clean, None);
         }
     }
