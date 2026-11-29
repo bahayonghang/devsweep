@@ -228,6 +228,7 @@ pub struct SoftwareReview {
     source: ReviewSource,
     items: Vec<SoftwareItem>,
     query: String,
+    selected_updates: Vec<String>,
     sort: SoftwareSort,
     filter: SoftwareFilter,
     source_filter: SoftwareSourceFilter,
@@ -254,6 +255,7 @@ impl SoftwareReview {
             source: ReviewSource::None,
             items: Vec::new(),
             query: String::new(),
+            selected_updates: Vec::new(),
             sort: SoftwareSort::Name,
             filter: SoftwareFilter::All,
             source_filter: SoftwareSourceFilter::All,
@@ -524,7 +526,11 @@ impl SoftwareReview {
             .iter_mut()
             .find(|item| item.id == result.intent.id())
         {
-            item.last = crate::host_review::result_label(locale, &result.code);
+            item.last = if matches!(result.intent, crate::host_review::Intent::Update { .. }) {
+                crate::host_review::update_result_label(locale, &result.code)
+            } else {
+                crate::host_review::result_label(locale, &result.code)
+            };
             if let crate::host_review::Intent::Startup { enabled, .. } = &result.intent {
                 item.version =
                     if matches!(result.code.as_str(), "succeeded" | "already_in_state") {
@@ -694,6 +700,36 @@ impl SoftwareReview {
                 self.lines = vec![format!("inventory_unreadable: {error}")];
             }
         }
+    }
+
+    pub fn selected_updates(&self) -> &[String] {
+        &self.selected_updates
+    }
+    pub fn toggle_update(&mut self, id: &str) -> bool {
+        if self.segment != Some(SoftwareSegment::Updates) {
+            return false;
+        }
+        if !matches!(self.host_intent(id),Ok(Some(crate::host_review::Intent::Update{row})) if row.source=="winget")
+        {
+            return false;
+        }
+        if let Some(index) = self.selected_updates.iter().position(|s| s == id) {
+            self.selected_updates.remove(index);
+        } else {
+            self.selected_updates.push(id.into());
+        }
+        true
+    }
+    pub fn batch_intent(&self) -> Option<crate::host_review::Intent> {
+        let rows = self
+            .selected_updates
+            .iter()
+            .map(|id| match self.host_intent(id).ok()? {
+                Some(crate::host_review::Intent::Update { row }) => Some(row),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (!rows.is_empty()).then_some(crate::host_review::Intent::UpdateBatch { rows })
     }
 
     pub fn open_updates(&mut self, rows: Vec<SoftwareUpdateRowV1>, locale: Locale) {
@@ -1199,6 +1235,7 @@ impl SoftwareReview {
     }
 
     fn rebuild_items(&mut self, locale: Locale) {
+        self.selected_updates.clear();
         self.related = None;
         let last = copy::workbench_not_run(locale).to_string();
         self.items = match &self.source {

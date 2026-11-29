@@ -23,6 +23,38 @@ fn native_host_review_receipt() {
         "dark" => DesktopTheme::Dark,
         _ => panic!("unknown theme"),
     };
+    if *action == "batch-updates" {
+        let mut session = Session::unbacked();
+        let fake = Arc::new(FakeExecutor::default());
+        session.host_executor = Some(fake.clone());
+        session.set_locale(locale);
+        session.set_theme(theme);
+        session.show_mode(Mode::Software);
+        let rows = [
+            "Atlas.Editor",
+            "Birch.Terminal",
+            "Cedar.Viewer",
+            "Delta.Tools",
+            "Elm.Notes",
+        ]
+        .map(|id| {
+            let HostIntent::Update { row } = update(id) else {
+                unreachable!()
+            };
+            row
+        });
+        session.software_review.open_updates(rows.to_vec(), locale);
+        session.sync_software_rows();
+        crate::view::run_software_batch_receipt(session);
+        if *stage == "interactive" {
+            assert_eq!(
+                fake.calls.load(Ordering::SeqCst),
+                1,
+                "one confirmed fixture batch"
+            );
+        }
+        return;
+    }
     if *action == "msi" && *stage == "waiting" {
         let (mut session, _fixture, worker) = super::msix::waiting_session(locale);
         session.set_theme(theme);
