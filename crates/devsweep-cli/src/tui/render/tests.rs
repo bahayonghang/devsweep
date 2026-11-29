@@ -352,6 +352,46 @@ fn rules_tab_renders_catalogue_in_content_sized_fixture() {
 }
 
 #[test]
+fn occupied_project_worker_row_refuses_space_and_explains_both_locales_on_narrow_screens() {
+    use devsweep_core::filesystem::occupancy::{FileOwner, ProjectOccupancyRefusal};
+    for (locale, reason) in [
+        (crate::i18n::Locale::En, "In use by"),
+        (crate::i18n::Locale::ZhCn, "正在占用"),
+    ] {
+        let mut plan = representative_plan();
+        plan.targets.truncate(1);
+        let target = &mut plan.targets[0];
+        target.action = crate::model::CleanAction::NoopInspectOnly;
+        target.selected_by_default = false;
+        target.evidence.push(Evidence::ProjectOccupancy {
+            observation: ProjectOccupancyRefusal::Busy {
+                owner: FileOwner {
+                    pid: 4021,
+                    creation_time_filetime: 88,
+                    name: "dev-server".into(),
+                },
+            },
+        });
+        let mut app =
+            App::with_shell(crate::tui::shell::ShellComposition::for_locale(locale).unwrap());
+        let job_id = app.start_job(JobKind::Scan, "Scan fixture");
+        app.update(UiEvent::Worker(WorkerEvent::ScanFinished {
+            job_id,
+            plan,
+            health: crate::model::ScanHealth::complete(),
+        }));
+        app.update(key(KeyCode::Char(' ')));
+        assert!(app.selected_ids.is_empty());
+        let rendered = render_text_with_size(&app, 75, 35);
+        assert!(
+            rendered.contains(reason) && rendered.contains("PID 4021"),
+            "{rendered}"
+        );
+        assert!(!app.jobs.iter().any(|job| job.status.is_active()));
+    }
+}
+
+#[test]
 fn target_details_show_freshness_guard_evidence() {
     let mut target = representative_plan().targets[0].clone();
     target.evidence.push(Evidence::RuleMatched {

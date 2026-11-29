@@ -191,6 +191,7 @@ fn canonical_evidence(evidence: &Evidence) -> Result<String> {
         }
         Evidence::OfficialCommand { command } => Ok(format!("official:{command}")),
         Evidence::RuleMatched { rule_id } => Ok(format!("rule:{rule_id}")),
+        Evidence::ProjectOccupancy { observation } => Ok(serde_json::to_string(observation)?),
         Evidence::UserConfigured => Ok("user_configured".to_string()),
     }
 }

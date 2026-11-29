@@ -17,7 +17,7 @@ use super::super::{
     output::{ApplicationError, ExitClass, OutputSink, ResultFormat, write_json},
     presentation,
 };
-use crate::i18n::{Locale, catalogue};
+use crate::i18n::{Locale, catalogue, occupancy_message};
 
 #[path = "clean_ai.rs"]
 mod clean_ai;
@@ -132,7 +132,27 @@ fn run_preview(
                 cancel: None,
             },
         )
-        .map_err(|error| map_anyhow("preview_failed", error))?;
+        .map_err(|error| {
+            if let Some(refusal) =
+                error.downcast_ref::<devsweep_core::execution::ProjectPreviewRefusal>()
+            {
+                ApplicationError::new(
+                    ExitClass::Unavailable,
+                    refusal.observation.code(),
+                    if matches!(cli.result_format(), ResultFormat::Human) {
+                        format!(
+                            "{} — {}",
+                            refusal.target_id,
+                            occupancy_message(locale, &refusal.observation)
+                        )
+                    } else {
+                        refusal.to_string()
+                    },
+                )
+            } else {
+                map_anyhow("preview_failed", error)
+            }
+        })?;
     let digest = prefixed_digest(&report);
     emit_preview(cli, locale, &report, &digest, &plan)
 }
@@ -480,6 +500,11 @@ fn render_targets(locale: Locale, plan: &UntrustedPlan) -> String {
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| human_message(locale, "clean.v1.detail.unknown"))
         ));
+        for evidence in &target.evidence {
+            if let devsweep_core::model::Evidence::ProjectOccupancy { observation } = evidence {
+                result.push_str(&format!("\n  {}", occupancy_message(locale, observation)));
+            }
+        }
     }
     result
 }

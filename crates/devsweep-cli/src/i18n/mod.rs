@@ -176,6 +176,27 @@ impl fmt::Display for CatalogueError {
 
 impl std::error::Error for CatalogueError {}
 
+pub(crate) fn occupancy_message(
+    locale: Locale,
+    refusal: &devsweep_core::filesystem::occupancy::ProjectOccupancyRefusal,
+) -> String {
+    use devsweep_core::filesystem::occupancy::ProjectOccupancyRefusal;
+    let copy = catalogue(locale);
+    match refusal {
+        ProjectOccupancyRefusal::Busy { owner } => copy
+            .render(
+                "clean.v1.project.busy",
+                &[("name", &owner.name), ("pid", &owner.pid.to_string())],
+                None,
+            )
+            .expect("embedded occupancy message"),
+        ProjectOccupancyRefusal::OwnershipUnknown { .. } => copy
+            .static_text("clean.v1.project.unknown")
+            .expect("embedded occupancy message")
+            .to_string(),
+    }
+}
+
 pub(crate) fn catalogue(locale: Locale) -> &'static Catalogue {
     static EN: OnceLock<Catalogue> = OnceLock::new();
     static ZH_CN: OnceLock<Catalogue> = OnceLock::new();

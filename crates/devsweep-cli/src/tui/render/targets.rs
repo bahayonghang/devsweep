@@ -170,6 +170,8 @@ fn target_row(
     };
     let mark = if cleaned {
         "[-]"
+    } else if !target.action.is_executable() {
+        "[–]"
     } else if checked {
         "[x]"
     } else {
@@ -303,7 +305,21 @@ pub(super) fn render_details_panel(frame: &mut Frame<'_>, area: Rect, app: &App)
 
 pub(super) fn selected_details_lines(app: &App) -> Vec<Line<'static>> {
     if let Some(target) = app.selected_target() {
-        target_details_lines(target)
+        let mut lines = target_details_lines(target);
+        if let Some(reason) = target
+            .evidence
+            .iter()
+            .find_map(crate::model::Evidence::project_occupancy)
+        {
+            lines.insert(
+                0,
+                Line::styled(
+                    crate::i18n::occupancy_message(app.shell.locale, reason),
+                    warning_style(),
+                ),
+            );
+        }
+        lines
     } else if let Some(group) = app.selected_pycache_group() {
         pycache_group_details_lines(&group, app)
     } else {

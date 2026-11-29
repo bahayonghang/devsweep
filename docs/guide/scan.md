@@ -29,6 +29,14 @@ devsweep clean scan --root C:\code\my-project --scope all
 `--scope global` considers supported package-manager providers and inspect-only
 locations. The [rules reference](/reference/rules) shows the current catalog.
 
+On Windows, Clean checks project directories before offering them for the Recycle
+Bin. If a file is in use, the row shows the process name and PID. If a file or
+directory cannot be checked, the entire artifact is read-only. This check covers
+up to 256 entries and five seconds per artifact. Reparse points stop an idle
+verdict. Other artifacts under the same root remain available for review. Clean
+checks the selection again when previewing and immediately before each move.
+Linux and macOS retain explicit project cleanup without this Windows probe.
+
 On Windows, global scanning also checks supported default Chrome, Edge, Firefox,
 VS Code and Cursor cache locations, plus individual stale current-user temporary
 entries. These new candidates start unselected. Busy applications or uncertain

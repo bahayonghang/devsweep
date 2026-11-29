@@ -372,6 +372,48 @@ pub fn confirmation_digest(
     confirmation_digest_for_targets(plan, &prepared.targets)
 }
 
+/// A live project artifact could not be confirmed idle for a new preview.
+#[derive(Debug)]
+pub struct ProjectPreviewRefusal {
+    pub target_id: String,
+    pub observation: crate::filesystem::occupancy::ProjectOccupancyRefusal,
+}
+
+impl fmt::Display for ProjectPreviewRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.target_id, self.observation.code())
+    }
+}
+
+impl std::error::Error for ProjectPreviewRefusal {}
+
+fn check_project_occupancy(target: &ValidatedTarget) -> Result<(), ProjectPreviewRefusal> {
+    #[cfg(windows)]
+    {
+        use crate::rules::{
+            GENERATED_PROJECT_RULES, PROJECT_DIR_RULES, PYCACHE_RULE_DOC, RUST_TARGET_RULE_DOC,
+        };
+        let rule = target.rule_id();
+        if matches!(target.target().scope, crate::model::Scope::Project { .. })
+            && let CleanAction::MoveToTrash { path } = &target.target().action
+            && (rule == PYCACHE_RULE_DOC.id
+                || rule == RUST_TARGET_RULE_DOC.id
+                || PROJECT_DIR_RULES.iter().any(|r| r.id == rule)
+                || GENERATED_PROJECT_RULES.iter().any(|r| r.id == rule))
+        {
+            crate::filesystem::occupancy::tree::require_idle(path).map_err(|observation| {
+                ProjectPreviewRefusal {
+                    target_id: target.target().id.as_str().to_owned(),
+                    observation,
+                }
+            })?;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = target;
+    Ok(())
+}
+
 fn confirmation_digest_for_targets(
     plan: &ValidatedPlan,
     selected_targets: &[&ValidatedTarget],
@@ -380,6 +422,9 @@ fn confirmation_digest_for_targets(
         .iter()
         .map(|target| target.target().id.clone())
         .collect::<Vec<_>>();
+    for target in selected_targets {
+        check_project_occupancy(target)?;
+    }
     let bindings = provider_bindings(selected_targets)?;
     let base = plan.confirmation_digest(&selected)?;
     provider::digest(&base, &bindings).map(ConfirmationDigest::from_canonical)
@@ -621,6 +666,7 @@ where
                 None,
             );
             for validated in &selected_targets {
+                check_project_occupancy(validated)?;
                 report.record_outcome(
                     validated.target(),
                     OutcomeStatus::Skipped {
@@ -856,7 +902,12 @@ where
                 break;
             }
 
-            let outcome = self.dispatch_authorized(&authorized, target, cancel.as_deref());
+            let outcome = match check_project_occupancy(validated_target) {
+                Ok(()) => self.dispatch_authorized(&authorized, target, cancel.as_deref()),
+                Err(refusal) => Ok(ActionStatus::Skipped {
+                    message: refusal.observation.code().to_owned(),
+                }),
+            };
             let duration_ms = u64::try_from(started_at.elapsed().as_millis()).ok();
             let finish_transition = journal.next_transition();
             let (progress_status, progress_message, outcome_status, terminal) = match outcome {
@@ -1071,6 +1122,50 @@ mod tests {
 
     include!("windows_cache_tests.rs");
     include!("existing_rule_tests.rs");
+
+    #[cfg(windows)]
+    #[test]
+    fn busy_after_preview_does_not_block_an_idle_sibling_move() {
+        let fixture = TempDir::new().unwrap();
+        let root = fixture.path();
+        fs::write(root.join("package.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("node_modules/pkg/lib")).unwrap();
+        let file = root.join("node_modules/pkg/lib/module.js");
+        fs::write(&file, "module").unwrap();
+        let idle = root.join(".next/cache");
+        fs::create_dir_all(&idle).unwrap();
+        let plan = crate::scan::ProjectScanner::new()
+            .scan_roots(&[root.to_owned()])
+            .unwrap();
+        let ids = plan
+            .targets
+            .iter()
+            .map(|t| t.id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(ids.len(), 2);
+        let validated = crate::plan::validate_scanned_plan(&plan).unwrap();
+        let digest = confirmation_digest(&validated, &ids).unwrap();
+        let _held = fs::File::open(&file).unwrap();
+        let trash = RecordingTrashRunner::default();
+        let executor = test_executor(RecordingCommandRunner::default(), trash.clone());
+        let report = executor
+            .run_plan(
+                &validated,
+                ExecutionRequest {
+                    execute: true,
+                    selected: ids,
+                    expected_digest: Some(digest),
+                    audit_log: Some(root.join("audit.jsonl")),
+                    cancel: None,
+                },
+            )
+            .unwrap();
+        assert_eq!((report.succeeded, report.skipped), (1, 1), "{report:?}");
+        let paths = trash.paths();
+        assert_eq!(paths.len(), 1);
+        assert!(crate::filesystem::paths_equal(&paths[0], &idle));
+        assert!(file.is_file());
+    }
 
     #[test]
     fn generated_rules_roundtrip_real_scan_plan_preview_and_fake_trash() {

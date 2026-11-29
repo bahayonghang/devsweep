@@ -165,6 +165,8 @@ pub struct CleanRow {
     pub size_complete: bool,
     /// True when the target has no cleanup authority.
     pub inspect_only: bool,
+    /// Live scan evidence explaining an occupied or incompletely checked project artifact.
+    pub occupancy: Option<devsweep_core::filesystem::occupancy::ProjectOccupancyRefusal>,
     /// Typed scan metadata; neither a rule name nor a path grants trash authority.
     pub ecosystem: Ecosystem,
     pub kind: TargetKind,
@@ -177,6 +179,22 @@ impl CleanRow {
     /// Returns whether the row can enter a cleanup selection.
     pub fn selectable(&self) -> bool {
         self.recycle_eligible && !self.inspect_only
+    }
+
+    pub fn occupancy_label(&self, locale: Locale) -> Option<String> {
+        use devsweep_core::filesystem::occupancy::ProjectOccupancyRefusal;
+        self.occupancy.as_ref().map(|observed| match observed {
+            ProjectOccupancyRefusal::Busy { owner } => match locale {
+                Locale::En => format!("In use by {} (PID {})", owner.name, owner.pid),
+                Locale::ZhCn => format!("{}（PID {}）正在占用", owner.name, owner.pid),
+            },
+            ProjectOccupancyRefusal::OwnershipUnknown { .. } => copy::pick(
+                locale,
+                "File occupancy could not be verified.",
+                "无法确认目录内所有文件均未被占用。",
+            )
+            .to_string(),
+        })
     }
 
     /// Returns the confidence label for the size estimate.
@@ -208,6 +226,11 @@ pub fn clean_row_from_untrusted(target: &UntrustedTarget, plan_index: usize) -> 
         bytes: target.estimated_bytes,
         size_complete: target.size_complete,
         inspect_only: matches!(target.intent, CleanupIntent::InspectOnly { .. }),
+        occupancy: target
+            .evidence
+            .iter()
+            .find_map(devsweep_core::model::Evidence::project_occupancy)
+            .cloned(),
         ecosystem: target.ecosystem.clone(),
         kind: target.kind.clone(),
         recycle_eligible: matches!(target.intent, CleanupIntent::TrashProjectArtifact { .. }),
@@ -410,6 +433,10 @@ pub fn row_text(
     text.push_str(&copy::clean_bytes_label(row.bytes));
     text.push_str(" · ");
     text.push_str(row.confidence(locale));
+    if let Some(reason) = row.occupancy_label(locale) {
+        text.push_str(" · ");
+        text.push_str(&reason);
+    }
     if row.inspect_only {
         text.push_str(" · ");
         text.push_str(copy::clean_row_inspect_only(locale));
@@ -1461,6 +1488,7 @@ impl CleanWorkbench {
                 bytes: 4096 * (u64::from(index) + 1),
                 size_complete: index != 2,
                 inspect_only: false,
+                occupancy: None,
                 ecosystem: if index == 3 {
                     Ecosystem::Rust
                 } else {
@@ -3081,6 +3109,7 @@ mod tests {
             bytes,
             size_complete: true,
             inspect_only: false,
+            occupancy: None,
             ecosystem: devsweep_core::model::Ecosystem::Python,
             kind: devsweep_core::model::TargetKind::ToolCache,
             recycle_eligible: true,

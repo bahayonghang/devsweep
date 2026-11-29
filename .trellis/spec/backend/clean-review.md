@@ -71,6 +71,15 @@ preview snapshot; view code only projects that state.
   into host-reading modes, History or AI surfaces. Synthetic results are labeled
   and never persisted as audit. The previewed fixture is not a valid live preview.
 
+Windows project trash rows require a complete per-artifact occupancy check at
+scan, preview, and immediately before the move. A verified holder produces
+`busy` evidence with a name and PID. Incomplete enumeration or file queries
+produce `ownership_unknown`. Both are inspect-only at discovery. Keep a single
+coverage record per requested root and retain the refusal on each affected
+row. A newly blocked selection cannot obtain a preview digest. With an earlier
+valid preview, the executor skips the blocked row and continues its siblings.
+Linux and macOS retain their existing project trash selection and preview.
+
 ## 4. Validation & Error Matrix
 
 | Input/state | Required result |

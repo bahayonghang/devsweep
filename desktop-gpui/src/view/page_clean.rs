@@ -1329,7 +1329,9 @@ impl ShellView {
         if !row.size_complete {
             badges = badges.child(ui::badge(t, row.confidence(locale), Tone::Warning));
         }
-        if row.inspect_only {
+        if let Some(reason) = row.occupancy_label(locale) {
+            badges = badges.child(ui::badge(t, reason, Tone::Warning));
+        } else if row.inspect_only {
             badges = badges.child(ui::badge(
                 t,
                 copy::clean_row_inspect_only(locale),

@@ -86,6 +86,8 @@
     "clean.v1.coverage.output_truncated": {"forms": {"other": "Probe output truncated"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "clean.v1.coverage.budget_limited": {"forms": {"other": "Inspection limit reached"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "clean.v1.coverage.protected": {"forms": {"other": "Protected"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
+    "clean.v1.project.busy": {"forms": {"other": "In use by {name} (PID {pid})"}, "placeholders": ["name", "pid"], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
+    "clean.v1.project.unknown": {"forms": {"other": "File occupancy could not be verified."}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "clean.v1.coverage.busy": {"forms": {"other": "In use"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "clean.v1.coverage.ownership_unknown": {"forms": {"other": "Ownership unresolved"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "preferences.v1.title": {"forms": {"other": "Settings"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
