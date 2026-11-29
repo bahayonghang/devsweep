@@ -115,6 +115,7 @@ fn canonical_snapshot_keeps_privacy_partial_and_no_battery() {
                 "pid",
                 "private_bytes",
                 "read_bytes_per_second",
+                "sustained_cpu_since_unix_ms",
                 "write_bytes_per_second"
             ]
         );
