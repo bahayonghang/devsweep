@@ -910,7 +910,9 @@ impl HostReview {
                 .map(|item| format!("{}…", item.digest.chars().take(23).collect::<String>())),
         );
         lines.extend(self.results.iter().map(|result| {
-            if let Intent::Update { row } = &result.intent {
+            if matches!(self.intents.as_slice(), [Intent::UpdateBatch { .. }])
+                && let Intent::Update { row } = &result.intent
+            {
                 return format!(
                     "{} · {} → {} · {}",
                     row.name,
