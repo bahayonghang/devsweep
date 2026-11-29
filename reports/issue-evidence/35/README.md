@@ -27,17 +27,19 @@ The original native batch check stopped at one mark because the F2 panel navigat
 
 | Check | Result |
 | --- | --- |
-| `just ci` | Passed on `85950aa` with 1,013 tests passed and five ignored. Four existing skips cover native Windows probes or benchmarks. The fifth is the joint Analyze gate below. |
-| `cargo test --locked -p devsweep-cli --lib tui::` | 128 passed. One Windows joint test awaits #28. |
+| `just ci` | Passed on `85950aa` with 1,013 tests passed and five ignored. Four existing skips covered native Windows probes or benchmarks. The joint Analyze case was also ignored on this standalone commit. |
+| `cargo test --locked -p devsweep-cli --lib tui::` | 128 passed on the standalone branch. The subsequent integration run is recorded below. |
 | `cargo build --locked -p devsweep-cli --bin devsweep` | Passed. The native console runs used this binary on `85950aa`. |
 | `npm ci` and `npm run docs:build` | Both passed with Node 22.23.5 and npm 10.9.11. VitePress rendered both guides. |
 
 ## Combined Analyze gate
 
-The Windows test `analyze_review_mixed_clean_managed_selection_uses_the_shared_plan` drives the TUI reducer with three marks. It expects both a marked project's `node_modules` and its selected ancestor to show `clean_managed`, rule `node.node_modules` and the Clean review guidance. The same-name unowned directory must be the sole accepted item. The standalone #35 branch predates #28. Run this gate after merging both implementations.
+The Windows test `analyze_review_mixed_clean_managed_selection_uses_the_shared_plan` drives the TUI reducer with three marks. It expects both a marked project's `node_modules` and its selected ancestor to show `clean_managed`, rule `node.node_modules` and the Clean review guidance. The same-name unowned directory must be the sole accepted item. On integration commit `6b683cab7dbe816e1837014319a1fe8a674d18a2` this case ran as a normal test. The preview contained the independent directory and refused the two overlapping selections with their Clean rule and the review guidance.
 
 ```sh
-cargo test --locked -p devsweep-cli --lib analyze_review_mixed_clean_managed_selection_uses_the_shared_plan -- --ignored
+cargo test --locked -p devsweep-cli --lib analyze_review_mixed_clean_managed_selection_uses_the_shared_plan
 ```
+
+The coordinator also exercised English and Simplified Chinese in separate native Windows 120 × 30 consoles at that commit. Space marked a regular entry and a project-owned `node_modules`, and P opened the preview. The regular item was accepted and the managed one was refused. Both sessions exited normally with no execution. Integrated Analyze CLI tests, 15 GPUI Analyze tests, all four native #28 navigation cases and the #30 native file-dialog retest passed.
 
 The linked [English](../../../docs/guide/tui.md) and [Chinese](../../../docs/zh/guide/tui.md) guides describe the mode-specific keys, consent and results.

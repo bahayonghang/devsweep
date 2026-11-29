@@ -105,6 +105,7 @@ enum Filter<'a> {
     All,
     Except(&'a [PathBuf]),
     Old(SystemTime),
+    VerifiedArchives(u64),
     Vhd,
 }
 
@@ -122,6 +123,9 @@ fn measure(root: &Path, filter: Filter<'_>) -> Option<OverviewSize> {
         !info(parent).is_ok_and(|entry| entry.is_dir && entry.safety == PathSafety::Safe)
     }) {
         return Some(OverviewSize::Unknown);
+    }
+    if let Filter::VerifiedArchives(bytes) = filter {
+        return Some(OverviewSize::Measured { bytes });
     }
     let mut bytes = 0u64;
     let mut count = 0usize;
@@ -373,14 +377,21 @@ pub fn analyze_overview() -> AnalyzeOverviewV1 {
             add(AiHome, path, Filter::All, OverviewMode::Clean, None);
         }
     }
-    for (path, rule) in crate::scan::provider_footprints() {
-        add(
-            PackageCache,
-            path,
-            Filter::All,
-            OverviewMode::Clean,
-            Some(rule),
-        );
+    for footprint in crate::scan::provider_footprints() {
+        let rule = Some(footprint.rule_id);
+        if let Some((root, bytes)) = footprint.archive_total {
+            add(
+                PackageCache,
+                root,
+                Filter::VerifiedArchives(bytes),
+                OverviewMode::Clean,
+                rule,
+            );
+        } else {
+            for path in footprint.paths {
+                add(PackageCache, path, Filter::All, OverviewMode::Clean, rule);
+            }
+        }
     }
     #[cfg(windows)]
     rows.push(AnalyzeOverviewRowV1 {

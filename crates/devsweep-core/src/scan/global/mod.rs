@@ -71,11 +71,39 @@ impl Default for GlobalProviderScanner {
     }
 }
 
-/// Query existing Clean provider resolvers without sizing any cache tree.
-pub(crate) fn provider_footprints() -> Vec<(PathBuf, &'static str)> {
+pub(crate) struct ProviderFootprint {
+    pub rule_id: &'static str,
+    pub paths: Vec<PathBuf>,
+    /// Conda's cache-root row reports only the verified dry-run archive bytes.
+    pub archive_total: Option<(PathBuf, u64)>,
+}
+
+/// Resolve each provider once for the projection. A displayed command root may
+/// contain retained siblings or have additional, disjoint state directories.
+pub(crate) fn provider_footprints() -> Vec<ProviderFootprint> {
     let mut probe = SystemProviderProbe::with_cancel(None);
     probe.footprints_only = true;
-    let report = scan_outcome_with_probe(&probe, None, &mut |_| {});
+    let mut owners = std::collections::HashMap::new();
+    let report = scan_with_owner_footprints(&probe, None, &mut |_| {}, &mut |id, proof| {
+        let (paths, archive_total) = if let Some(bytes) = proof.archive_bytes {
+            (
+                proof.archive_paths.clone(),
+                Some((proof.path.clone(), bytes)),
+            )
+        } else {
+            let mut roots = vec![proof.path.clone()];
+            roots.extend_from_slice(&proof.state_caches);
+            (roots, None)
+        };
+        owners.insert(
+            id,
+            ProviderFootprint {
+                rule_id: id,
+                paths,
+                archive_total,
+            },
+        );
+    });
     let catalogue = crate::rules::rule_catalogue();
     report
         .plan
@@ -90,10 +118,17 @@ pub(crate) fn provider_footprints() -> Vec<(PathBuf, &'static str)> {
                     .map(|doc| doc.id),
                 _ => None,
             })?;
-            Some((path, rule))
+            Some(owners.remove(rule).unwrap_or_else(|| ProviderFootprint {
+                rule_id: rule,
+                paths: vec![path],
+                archive_total: None,
+            }))
         })
         .collect()
 }
+
+type OwnerFootprintObserver<'a> =
+    dyn FnMut(&'static str, &crate::rules::owner_cache::Footprint) + 'a;
 
 #[cfg(test)]
 fn scan_with_probe(probe: &impl ProviderProbe) -> CleanupPlan {
@@ -259,6 +294,15 @@ fn scan_outcome_with_probe(
     cancel: Option<&Arc<FlagCancelObserver>>,
     on_target: &mut dyn FnMut(CleanTarget),
 ) -> ProjectScanOutcome {
+    scan_with_owner_footprints(probe, cancel, on_target, &mut |_, _| {})
+}
+
+fn scan_with_owner_footprints(
+    probe: &impl ProviderProbe,
+    cancel: Option<&Arc<FlagCancelObserver>>,
+    on_target: &mut dyn FnMut(CleanTarget),
+    on_footprint: &mut OwnerFootprintObserver<'_>,
+) -> ProjectScanOutcome {
     let mut targets = Vec::new();
     let mut health = ScanHealth::complete();
     if !cancel_requested(cancel) {
@@ -389,7 +433,14 @@ fn scan_outcome_with_probe(
             );
         }
     }
-    owner_cache::scan(probe, cancel, &mut health, &mut targets, on_target);
+    owner_cache::scan(
+        probe,
+        cancel,
+        &mut health,
+        &mut targets,
+        on_target,
+        on_footprint,
+    );
     if !cancel_requested(cancel) {
         add_known_cache_targets_with_progress(probe, &mut targets, cancel, on_target, &mut health);
     }

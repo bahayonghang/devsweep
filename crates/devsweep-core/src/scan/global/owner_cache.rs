@@ -6,6 +6,7 @@ pub(super) fn scan(
     health: &mut ScanHealth,
     targets: &mut Vec<CleanTarget>,
     on_target: &mut dyn FnMut(CleanTarget),
+    on_footprint: &mut OwnerFootprintObserver<'_>,
 ) {
     for rule in crate::rules::OWNER_COMMANDS {
         let id = rule.doc.id;
@@ -42,6 +43,7 @@ pub(super) fn scan(
                 );
             }
             Ok(proof) if proof.coverage_only.is_none() => {
+                on_footprint(id, &proof);
                 let estimate = if let Some(bytes) = proof.archive_bytes {
                     SizeEstimate {
                         logical_bytes: Some(bytes),

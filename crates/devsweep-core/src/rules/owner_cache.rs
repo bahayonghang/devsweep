@@ -25,6 +25,9 @@ pub(crate) struct Footprint {
     pub version: String,
     pub configuration: Vec<String>,
     pub archive_bytes: Option<u64>,
+    // The serialized configuration already binds the sorted archive names and sizes.
+    #[serde(skip)]
+    pub archive_paths: Vec<PathBuf>,
     pub state_caches: Vec<PathBuf>,
     pub empty: bool,
     pub coverage_only: Option<&'static str>,
@@ -79,6 +82,7 @@ pub(crate) fn inspect(
         version: version.into(),
         configuration: vec![],
         archive_bytes: None,
+        archive_paths: Vec::new(),
         state_caches: Vec::new(),
         empty: false,
         coverage_only: None,

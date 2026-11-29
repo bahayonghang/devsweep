@@ -162,7 +162,7 @@ impl AnalyzeFs for NativeFs {
                 mtime_ms,
                 object_id,
                 clean_rule_id: if self.scope.as_deref() == Some(path) {
-                    path.ancestors().find_map(|p| self.coverage.exact_rule(p))
+                    self.coverage.root_owner(path)
                 } else {
                     self.coverage.exact_rule(path)
                 },
@@ -187,7 +187,12 @@ impl AnalyzeFs for NativeFs {
                     size: verified.len().min(metadata.len()),
                     mtime_ms,
                     object_id,
-                    clean_rule_id: None,
+                    clean_rule_id: self
+                        .scope
+                        .as_deref()
+                        .filter(|scope| *scope == path)
+                        .and_then(|_| self.coverage.root_owner(path))
+                        .or_else(|| self.coverage.downloads.rule_for_file(path).ok().flatten()),
                     size_unstable,
                 })
             }
@@ -437,11 +442,12 @@ pub fn analyze_path(
     cancel: Option<&FlagCancelObserver>,
     progress: Option<&mut dyn FnMut(AnalyzeProgressV1)>,
 ) -> Result<AnalyzeRunOutcome> {
-    let fs = NativeFs {
+    let mut fs = NativeFs {
         access_volume: super::access_time::recording_volume(root),
         scope: Some(root.to_owned()),
         ..Default::default()
     };
+    fs.coverage.downloads = crate::scan::downloads::AnalyzeFiles::for_scope(root);
     fs.coverage.observe_cargo_ancestors(root);
     let mut outcome = analyze_with_fs(root, &fs, cancel, progress)?;
     if let AnalyzeRunOutcome::Completed { snapshot } = &mut outcome {
@@ -765,10 +771,13 @@ fn vec_growth_cost(element_size: usize, len: usize, capacity: usize) -> u64 {
 }
 
 fn apply_meta(state: &mut WalkState, id: u32, meta: &EntryMeta, path: &Path) {
-    let owner = meta.clean_rule_id.or_else(|| {
-        let parent = state.nodes[id as usize].parent_id?;
-        state.nodes[parent as usize].clean_rule_id.as_deref()
-    });
+    let inherited = state.nodes[id as usize]
+        .parent_id
+        .and_then(|parent| state.nodes[parent as usize].clean_rule_id.as_deref());
+    let owner = inherited
+        .filter(|rule| crate::rules::project_layouts::has_tool_layout(rule))
+        .or(meta.clean_rule_id)
+        .or(inherited);
     if let Some(rule) = owner {
         let rule = exact_string(rule);
         if !state.budget.try_charge(string_owned_bytes(rule.capacity())) {

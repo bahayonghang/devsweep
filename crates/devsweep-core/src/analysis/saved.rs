@@ -1057,6 +1057,196 @@ mod tests {
         assert!(nested.join("package.json").is_file());
     }
 
+    #[test]
+    fn generated_clean_footprint_keeps_its_owner_across_nested_projects() {
+        use crate::{model::CleanAction, scan::ProjectScanner};
+        let rule = crate::rules::GENERATED_PROJECT_RULES
+            .iter()
+            .find(|r| r.id == "composer.vendor")
+            .unwrap();
+        let (project, marker, evidence) = crate::rules::generated_fixture(rule);
+        let root = project.path();
+        let vendor = root.join("vendor");
+        let scan = || {
+            ProjectScanner::new()
+                .scan_roots(&[root.to_owned()])
+                .unwrap()
+        };
+        assert!(scan().targets.iter().any(|t| {
+            t.path.as_deref().is_some_and(|p| paths_equal(p, &vendor))
+                && !matches!(t.action, CleanAction::NoopInspectOnly)
+        }));
+        let nested = vendor.join("copied/node_modules");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.parent().unwrap().join("package.json"), "{}").unwrap();
+        fs::write(evidence, "handwritten").unwrap();
+        let clean = scan();
+        assert!(clean.targets.iter().any(|t| {
+            t.path.as_deref().is_some_and(|p| paths_equal(p, &vendor))
+                && matches!(t.action, CleanAction::NoopInspectOnly)
+        }));
+        assert!(
+            !clean
+                .targets
+                .iter()
+                .any(|t| t.path.as_deref().is_some_and(|p| paths_equal(p, &nested)))
+        );
+        let snap = snapshot(root);
+        let node = id_of(&snap, "vendor/copied/node_modules");
+        assert_eq!(
+            snap.nodes[node as usize].clean_rule_id.as_deref(),
+            Some(rule.id)
+        );
+        assert_eq!(
+            crate::analysis::explain_analyze_node(&snap, node)
+                .unwrap()
+                .clean_rule_id
+                .as_deref(),
+            Some(rule.id)
+        );
+        let plan = plan_saved_with(&snap, &[node]).unwrap();
+        assert_eq!(plan.refused[0].rule_id.as_deref(), Some(rule.id));
+        fs::remove_file(marker).unwrap();
+        let snap = snapshot(root);
+        let vendor_id = id_of(&snap, "vendor");
+        assert_eq!(snap.nodes[vendor_id as usize].clean_rule_id, None);
+        let nested_id = id_of(&snap, "vendor/copied/node_modules");
+        assert_eq!(
+            snap.nodes[nested_id as usize].clean_rule_id.as_deref(),
+            Some("node.node_modules")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn redirected_downloads_only_claims_direct_old_msi_and_its_selected_ancestors() {
+        use crate::scan::downloads::{
+            self,
+            fixture::{database, date},
+        };
+        struct ResetFolder;
+        impl Drop for ResetFolder {
+            fn drop(&mut self) {
+                downloads::set_fixture_folder(None);
+            }
+        }
+        let (temp, root, mut environment) = fixture();
+        let profile = temp.path().join("profiles/account");
+        fs::create_dir_all(&profile).unwrap();
+        environment.profile = Some(profile);
+        let folder = root.join("outside/redirected");
+        fs::create_dir_all(folder.join("sub")).unwrap();
+        downloads::set_fixture_folder(Some(folder.clone()));
+        let _reset = ResetFolder;
+        let old = SystemTime::now() - std::time::Duration::from_secs(16 * 86400);
+        for name in ["actual.data", "recent.msi", "sub/nested.msi"] {
+            let path = folder.join(name);
+            database(&path);
+            date(
+                &path,
+                old,
+                if name == "recent.msi" {
+                    SystemTime::now()
+                } else {
+                    old
+                },
+            );
+        }
+        let spoofed = folder.join("renamed.msi");
+        fs::write(&spoofed, b"ordinary document").unwrap();
+        date(&spoofed, old, old);
+        let snap = snapshot(&root);
+        let ids = [
+            "outside/redirected/actual.data",
+            "outside",
+            "outside/redirected/renamed.msi",
+            "outside/redirected/recent.msi",
+            "outside/redirected/sub/nested.msi",
+            "keep.bin",
+        ]
+        .map(|p| id_of(&snap, p));
+        let plan = plan_saved_for(&snap, &ids, &environment).unwrap();
+        for id in &ids[..2] {
+            assert!(
+                plan.refused
+                    .iter()
+                    .any(|r| r.node_id == *id && r.rule_id.as_deref() == Some(downloads::RULE)),
+                "missing Clean refusal for {id}"
+            );
+        }
+        assert_eq!(
+            snap.nodes[ids[0] as usize].clean_rule_id.as_deref(),
+            Some(downloads::RULE)
+        );
+        for &id in &ids[2..] {
+            assert_eq!(snap.nodes[id as usize].clean_rule_id, None);
+        }
+        let list = crate::analysis::list_analyze_children(
+            &snap,
+            id_of(&snap, "outside/redirected"),
+            0,
+            20,
+        )
+        .unwrap();
+        assert_eq!(
+            list.children
+                .iter()
+                .find(|c| c.id == ids[0])
+                .unwrap()
+                .clean_rule_id
+                .as_deref(),
+            Some(downloads::RULE)
+        );
+        assert_eq!(
+            crate::analysis::explain_analyze_node(&snap, ids[0])
+                .unwrap()
+                .clean_rule_id
+                .as_deref(),
+            Some(downloads::RULE)
+        );
+        let (preview, _) = preview_saved_with(&environment, &plan).unwrap();
+        let trash = RecordingTrash::default();
+        let executor = Executor::new(crate::execution::ProcessCommandRunner::new(), trash);
+        let report = execute_saved_with(
+            &environment,
+            &executor,
+            Some(root.join("audit.jsonl")),
+            &plan,
+            &preview.digest,
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(report.moved_node_ids, ids[2..]);
+        assert!(folder.join("actual.data").is_file());
+
+        let ordinary = root.join("selection/child");
+        fs::create_dir_all(&ordinary).unwrap();
+        database(&ordinary.join("becomes-covered"));
+        date(&ordinary.join("becomes-covered"), old, old);
+        let snap = snapshot(&root);
+        let selection = id_of(&snap, "selection");
+        let plan = plan_saved_for(&snap, &[selection], &environment).unwrap();
+        let (preview, _) = preview_saved_with(&environment, &plan).unwrap();
+        assert_eq!(preview.items.len(), 1);
+        downloads::set_fixture_folder(Some(ordinary.clone()));
+        let (latest, _) = preview_saved_with(&environment, &plan).unwrap();
+        assert_eq!(latest.refused[0].rule_id.as_deref(), Some(downloads::RULE));
+        assert!(matches!(
+            execute_saved_with(
+                &environment,
+                &executor,
+                Some(root.join("audit.jsonl")),
+                &plan,
+                &preview.digest,
+                true,
+                None
+            ),
+            Err(AnalyzeSavedError::StaleConfirmation)
+        ));
+        assert!(ordinary.join("becomes-covered").is_file());
+    }
+
     #[derive(Default, Clone)]
     struct RecordingTrash {
         moved: std::sync::Arc<Mutex<Vec<std::path::PathBuf>>>,

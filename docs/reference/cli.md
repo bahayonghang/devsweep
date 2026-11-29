@@ -137,6 +137,8 @@ in `last_accessed_ms`. Windows may defer timestamp updates by up to one hour.
 | `history show` | Required `--operation-id <ID>`; `--format <human|json>`; optional `--output`. |
 | `history totals` | Known Recycle Bin bytes, unknown move sizes, removed apps and completed maintenance. A partial total reports its lower bound and exits 5. Supports `--format human/json` and `--output`. |
 
+Analyze checks current Clean ownership when building, previewing and confirming a Recycle Bin plan. A redirected Downloads folder can contain a verified old MSI outside the user profile. Selecting that file or its ancestor requires a fresh Clean review. An independent file remains separately selectable. Conda owns only archives listed by its verified dry-run. Mise also owns its verified `env-cache` and `task-artifacts` state directories. A tool-owned generated tree retains its outer rule ID when a copied project has its own markers.
+
 ## Machine output and exit classes
 
 JSON uses `{schema_version, command, outcome, data, warnings, error}`. NDJSON
