@@ -25,3 +25,17 @@ pub(crate) use sizing::{
 };
 #[cfg(windows)]
 pub(crate) use sizing::{StreamedSizeEstimates, estimate_streamed_trees};
+
+#[cfg(windows)]
+pub(crate) fn local_disk_root(path: &std::path::Path) -> Option<[u16; 4]> {
+    use std::path::{Component, Prefix};
+    match path.components().next()? {
+        Component::Prefix(prefix) => match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) if letter.is_ascii_alphabetic() => {
+                Some([u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0])
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}

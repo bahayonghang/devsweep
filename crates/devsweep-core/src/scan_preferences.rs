@@ -99,7 +99,11 @@ fn load_from_path(path: &Path) -> Result<Vec<PathBuf>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
     };
-    let document: ScanRootsDocument = serde_json::from_slice(&bytes)
+    decode_document(path, &bytes)
+}
+
+pub(crate) fn decode_document(path: &Path, bytes: &[u8]) -> Result<Vec<PathBuf>> {
+    let document: ScanRootsDocument = serde_json::from_slice(bytes)
         .with_context(|| format!("unsupported scan-root document at {}", path.display()))?;
     if document.schema_version != 1 {
         bail!(

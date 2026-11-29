@@ -15,6 +15,8 @@ pub mod clean_advisories;
 /// Validated desktop appearance and bounded runtime preferences.
 pub mod desktop_preferences;
 mod digest_encoding;
+/// Offline, read-only environment evidence shared by CLI and desktop Settings.
+pub mod doctor;
 /// Cleanup execution orchestration and safety enforcement.
 pub mod execution;
 /// Shared filesystem identity, containment, reparse, and sizing operations.

@@ -18,7 +18,7 @@ mod presentation;
 /// acceptance. Removed roots stay unknown commands, not aliases.
 #[cfg(test)]
 const SHIPPED_COMMAND_ROOTS: &[&str] = &[
-    "clean", "software", "optimize", "analyze", "status", "history",
+    "clean", "software", "optimize", "analyze", "status", "history", "doctor",
 ];
 
 pub(crate) fn run() -> Result<()> {
@@ -270,7 +270,7 @@ mod tests {
                 "removed root {alias} must not parse"
             );
         }
-        assert_eq!(SHIPPED_COMMAND_ROOTS.len(), 6);
+        assert_eq!(SHIPPED_COMMAND_ROOTS.len(), 7);
     }
 
     #[test]

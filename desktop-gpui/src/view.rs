@@ -1446,6 +1446,7 @@ impl ShellView {
                 Mode::Analyze => self.analyze_page(t, window, cx),
                 Mode::Status => self.status_page(t, window, cx),
             },
+            Surface::Diagnostics => self.diagnostics_page(t, cx),
             Surface::Settings => self.settings_page(t, cx),
             Surface::Protection => self.protection_page(t, cx),
             Surface::Rules => self.rules_page(t, cx),
@@ -1872,6 +1873,7 @@ fn mode_icon(mode: Mode) -> &'static str {
 fn surface_icon(surface: Surface) -> &'static str {
     match surface {
         Surface::Mode => "clean",
+        Surface::Diagnostics => "status",
         Surface::Settings => "settings",
         Surface::Protection => "shield",
         Surface::Rules => "rules",
@@ -1895,6 +1897,7 @@ fn panel_title(session: &Session) -> String {
 fn surface_title(locale: copy::Locale, surface: Surface) -> &'static str {
     match surface {
         Surface::Mode => copy::modes_label(locale),
+        Surface::Diagnostics => copy::pick(locale, "Environment diagnostics", "环境诊断"),
         Surface::Settings => copy::settings_title(locale),
         Surface::Protection => copy::protection_title(locale),
         Surface::Rules => copy::rules_title(locale),
@@ -1905,6 +1908,7 @@ fn surface_title(locale: copy::Locale, surface: Surface) -> &'static str {
 fn surface_element_id(surface: Surface) -> &'static str {
     match surface {
         Surface::Mode => "surface-mode",
+        Surface::Diagnostics => "settings-diagnostics",
         Surface::Settings => "menu-settings",
         Surface::Protection => "menu-protection",
         Surface::Rules => "menu-rules",
@@ -2278,6 +2282,7 @@ pub(crate) fn panel_entries(session: &Session, save_error: Option<&str>) -> Vec<
                 }
             }
         }
+        Surface::Diagnostics => entries.extend(session.diagnostics_text().map(PanelEntry::Text)),
         Surface::Settings => {
             entries.push(PanelEntry::Text(copy::settings_title(locale).to_string()));
             entries.push(PanelEntry::Text(

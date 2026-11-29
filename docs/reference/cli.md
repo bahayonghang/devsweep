@@ -13,6 +13,8 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 Bare `devsweep` opens the TUI only when both stdin and stdout are interactive
 terminals. With redirected input or output, choose an explicit command.
 
+Run `devsweep doctor` for an offline environment report, or `devsweep doctor --format json` for stable per-check status, reason and next-step codes. The command writes only to stdout. A completed report exits 0 even if a tool or store is missing. Audit permission evidence never confirms an actual append. Settings → Diagnostics displays and copies the same report.
+
 ## Global behavior
 
 - `--language <en|zh-CN>` selects human output. An explicit flag wins over the
@@ -135,7 +137,7 @@ language references. Do not edit it independently.
 
 <!-- cli-contract-manifest:start -->
 ```text
-devsweep|subcommands=analyze,clean,history,optimize,software,status|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--version[action=version;names=-;required=false;default=-;values=-;range=-]|constraints=bare_stdin_stdout_tty,language_session_only
+devsweep|subcommands=analyze,clean,doctor,history,optimize,software,status|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--version[action=version;names=-;required=false;default=-;values=-;range=-]|constraints=bare_stdin_stdout_tty,language_session_only
 devsweep clean|subcommands=ai,execute,plan,preview,protect,rules,scan|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-]|constraints=language_human,create_new
 devsweep clean scan|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--rescan-target[action=set;names=TARGET_ID;required=false;default=-;values=-;range=-];--root[action=append;names=PATH;required=false;default=.;values=-;range=-];--scope[action=set;names=SCOPE;required=false;default=all;values=projects,global,all;range=-]|constraints=language_human,create_new,rescan_single_project_root
 devsweep clean plan|subcommands=-|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--observation[action=set;names=FILE;required=true;default=-;values=-;range=-];--output[action=set;names=FILE;required=true;default=-;values=-;range=-];--select[action=append;names=TARGET_ID;required=true;default=-;values=-;range=-]|constraints=plan_only,no_language,no_format,create_new,input_output_distinct
@@ -219,5 +221,6 @@ devsweep history|subcommands=list,show,totals|options=--help[action=help;names=-
 devsweep history list|subcommands=-|options=--domain[action=set;names=DOMAIN;required=false;default=-;values=clean,software,optimize,status;range=-];--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--limit[action=set;names=LIMIT;required=false;default=100;values=-;range=1..1000];--output[action=set;names=FILE;required=false;default=-;values=-;range=-]|constraints=language_human,create_new
 devsweep history show|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--operation-id[action=set;names=ID;required=true;default=-;values=-;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-]|constraints=language_human,create_new
 devsweep history totals|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-]|constraints=language_human,create_new
+devsweep doctor|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-]|constraints=language_human,read_only_stdout
 ```
 <!-- cli-contract-manifest:end -->
