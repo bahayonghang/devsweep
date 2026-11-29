@@ -38,10 +38,11 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-core/src/plan/digest.rs` - private canonical manifest and SHA-256 digest.
 - `crates/devsweep-core/src/rules/mod.rs` - rule catalogue, display formatting, and trusted
   intent-resolution interface.
-- `crates/devsweep-core/src/rules/definitions.rs` - sole owner of built-in rule facts and IDs.
+- `crates/devsweep-core/src/rules/definitions.rs` - built-in rule facts and IDs, including the Windows profile submodule.
 - `crates/devsweep-core/src/rules/registry.rs` - private typed intent-to-action reconstruction.
 - `crates/devsweep-core/src/rules/configuration.rs` - shared trusted configured global-cache roots.
 - `crates/devsweep-core/src/rules/generated.rs` - marker, generated-content, repository and live-owner proof for new project outputs.
+- `crates/devsweep-core/src/rules/definitions/cache_profiles.rs` - Windows cache layouts, ownership, retained data and bilingual rebuild costs.
 - `crates/devsweep-core/src/rules/windows_caches.rs` - closed current-user browser/editor cache discovery and temporary-entry eligibility.
 - `crates/devsweep-core/src/scan_preferences.rs` - explicit desktop scan-root validation and atomic persistence.
 - `crates/devsweep-core/src/test_support.rs` - test-only fixture helpers, including a temp dir without symlinked ancestors.

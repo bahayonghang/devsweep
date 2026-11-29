@@ -33,11 +33,23 @@ pub(crate) struct GeneratedProjectRule {
     pub ecosystem: Ecosystem,
 }
 
-pub(crate) fn windows_cache_family(id: &str) -> Option<windows_caches::WindowsCacheFamily> {
-    WINDOWS_CACHE_RULES
-        .iter()
-        .find(|(rule, _)| *rule == id)
-        .map(|(_, family)| *family)
+pub(crate) fn windows_cache_family(
+    id: &str,
+) -> Option<&'static definitions::cache_profiles::WindowsCacheProfile> {
+    WINDOWS_CACHE_RULES.iter().find(|profile| profile.id == id)
+}
+
+/// Rebuild cost declared by a shipped Windows cache profile, for review surfaces.
+pub fn windows_cache_rebuild_cost(
+    id: &str,
+    language: crate::presentation_settings::PresentationLanguageTag,
+) -> Option<&'static str> {
+    use crate::presentation_settings::PresentationLanguageTag;
+    let cost = &windows_cache_family(id)?.rebuild_cost;
+    Some(match language {
+        PresentationLanguageTag::En => cost.en,
+        PresentationLanguageTag::ZhCn => cost.zh_cn,
+    })
 }
 
 use serde::{Deserialize, Serialize};
@@ -224,19 +236,14 @@ pub fn rule_catalogue() -> Vec<RuleDoc> {
     }
 
     docs.push(PYCACHE_RULE_DOC);
-    for (id, family) in WINDOWS_CACHE_RULES {
-        let summary = if family.is_chromium_preview_channel() {
-            "HTTP Cache and Code Cache in registered profiles. Close all channels of this browser and rescan."
-        } else {
-            "Exact Windows current-user cache child; owner must be idle and contents verified; stale Temp requires seven-day age and exclusive access"
-        };
+    for profile in WINDOWS_CACHE_RULES {
         docs.push(RuleDoc {
-            id,
+            id: profile.id,
             ecosystem: Ecosystem::Generic,
             scope: RuleScope::Global,
             risk: RiskLevel::Medium,
             action: "trash",
-            summary,
+            summary: profile.rule_summary,
         });
     }
     for rule in GENERATED_PROJECT_RULES {

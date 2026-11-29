@@ -37,6 +37,28 @@ mod windows_cache_pipeline {
             .unwrap();
     }
 
+    // Fix every timestamp observed by the ten-family parity fixture. Future-dated
+    // recent files also stay ineligible in a separate, real CLI process.
+    fn freeze_cache_fixture(root: &Path) {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(2_100_000_000);
+        let stale = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        crate::rules::windows_caches::set_fixture_cache_clock(now);
+        let mut pending = vec![root.join("Local"), root.join("Roaming")];
+        while let Some(path) = pending.pop() {
+            if path.is_dir() {
+                pending.extend(fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+            }
+            let recent = path.ends_with("recent.tmp") || path.ends_with("recent-child.tmp");
+            fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&path)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(if recent { now } else { stale }))
+                .unwrap();
+        }
+    }
+
     fn make_fixture(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let local = root.join("Local");
         let roaming = root.join("Roaming");
@@ -429,7 +451,7 @@ mod windows_cache_pipeline {
         };
         let scenario = scenario.to_str().unwrap();
         let root = PathBuf::from(std::env::var_os("DEVSWEEP_WINDOWS_CACHE_FIXTURE_ROOT").unwrap());
-        let (mut approved, retained) = make_fixture(&root);
+        let (mut approved, mut retained) = make_fixture(&root);
         let preview_channels = [
             ("Google/Chrome Beta", "windows.chrome_beta.cache"),
             ("Google/Chrome SxS", "windows.chrome_canary.cache"),
@@ -448,6 +470,12 @@ mod windows_cache_pipeline {
                 write(&path.join("payload"), "cache fixture");
                 approved.push(path);
             }
+
+            for name in ["GPUCache/payload", "ShaderCache/payload", "Sessions/session", "Cookies"] {
+                let sentinel = data.join("Default").join(name);
+                write(&sentinel, "retained sentinel");
+                retained.push(sentinel);
+            }
         }
         if scenario == "unsafe-root" {
             let malformed = root.join("Local/Google/Chrome/User Data/Default/Cache");
@@ -459,6 +487,7 @@ mod windows_cache_pipeline {
             write(&healthy_project.join("payload"), "cache fixture");
             approved.push(healthy_project);
         }
+        freeze_cache_fixture(&root);
         let owner = match scenario {
             "busy" => OwnerState::Busy,
             "unknown" => OwnerState::Unknown,
