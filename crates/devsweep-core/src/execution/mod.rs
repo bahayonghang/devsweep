@@ -1,4 +1,10 @@
-use std::{collections::HashSet, fmt, path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fmt,
+    path::PathBuf,
+    sync::Arc,
+    time::Instant,
+};
 
 #[cfg(test)]
 use std::cell::RefCell;
@@ -369,25 +375,40 @@ pub fn confirmation_digest(
     selected: &[TargetId],
 ) -> Result<ConfirmationDigest> {
     let prepared = prepare_selection(plan, selected)?;
-    confirmation_digest_for_targets(plan, &prepared.targets)
+    live_bindings(&prepared.targets)?.digest(plan, &prepared.targets)
 }
 
-fn confirmation_digest_for_targets(
-    plan: &ValidatedPlan,
-    selected_targets: &[&ValidatedTarget],
-) -> Result<ConfirmationDigest> {
-    let selected = selected_targets
-        .iter()
-        .map(|target| target.target().id.clone())
-        .collect::<Vec<_>>();
-    let bindings = provider_bindings(selected_targets)?;
-    let base = plan.confirmation_digest(&selected)?;
-    provider::digest(&base, &bindings).map(ConfirmationDigest::from_canonical)
+struct LiveBindings {
+    providers: Vec<(String, provider::ProviderBinding)>,
+    browser_registrations: BTreeMap<String, String>,
 }
 
-fn provider_bindings(
-    targets: &[&ValidatedTarget],
-) -> Result<Vec<(String, provider::ProviderBinding)>> {
+impl LiveBindings {
+    fn digest(
+        &self,
+        plan: &ValidatedPlan,
+        targets: &[&ValidatedTarget],
+    ) -> Result<ConfirmationDigest> {
+        let ids: Vec<_> = targets
+            .iter()
+            .map(|target| target.target().id.clone())
+            .collect();
+        let base = provider::digest(&plan.confirmation_digest(&ids)?, &self.providers)?;
+        let digest = if self.browser_registrations.is_empty() {
+            base
+        } else {
+            identity_sha256(&serde_json::to_string(&(
+                "devsweep.browser-registration.v1",
+                base,
+                &self.browser_registrations,
+            ))?)
+        };
+        Ok(ConfirmationDigest::from_canonical(digest))
+    }
+}
+
+fn live_bindings(targets: &[&ValidatedTarget]) -> Result<LiveBindings> {
+    let mut browser_registrations = BTreeMap::new();
     for target in targets {
         if let Some(family) = crate::rules::windows_cache_family(target.rule_id()) {
             let path = target
@@ -396,6 +417,11 @@ fn provider_bindings(
                 .as_deref()
                 .ok_or_else(|| anyhow!("Windows cache path is missing"))?;
             crate::rules::windows_caches::validate_windows_cache(family, path)?;
+            if let Some(registration) =
+                crate::rules::windows_caches::stable_browser_registration(family, path)?
+            {
+                browser_registrations.insert(target.target().id.as_str().to_string(), registration);
+            }
         }
         if let crate::model::Scope::Project { root } = &target.target().scope
             && let Some(rule) = crate::rules::GENERATED_PROJECT_RULES
@@ -405,14 +431,18 @@ fn provider_bindings(
             crate::rules::validate_generated_artifact(root, rule)?;
         }
     }
-    targets
+    let providers = targets
         .iter()
         .filter_map(|target| match provider::resolve(target) {
             Ok(Some(binding)) => Some(Ok((target.target().id.as_str().to_string(), binding))),
             Ok(None) => None,
             Err(error) => Some(Err(error)),
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok(LiveBindings {
+        providers,
+        browser_registrations,
+    })
 }
 
 fn prepare_selection<'a>(
@@ -591,16 +621,8 @@ where
         F: FnMut(ExecutionProgress),
     {
         let prepared = prepare_selection(plan, &request.selected)?;
-        let bindings = provider_bindings(&prepared.targets)?;
-        let ids = prepared
-            .targets
-            .iter()
-            .map(|target| target.target().id.clone())
-            .collect::<Vec<_>>();
-        let confirmation_digest = ConfirmationDigest::from_canonical(provider::digest(
-            &plan.confirmation_digest(&ids)?,
-            &bindings,
-        )?);
+        let bindings = live_bindings(&prepared.targets)?;
+        let confirmation_digest = bindings.digest(plan, &prepared.targets)?;
         if request.execute
             && let Some(expected_digest) = request.expected_digest.as_ref()
             && expected_digest != &confirmation_digest
@@ -713,7 +735,15 @@ where
 
             let authorization = self.authorize_target(validated_target, &auth_context).and_then(|prepared| {
                 let ActionPrep::Ready(mut authorized) = prepared else { return Ok(prepared); };
-                if let Some((_, binding)) = bindings.iter().find(|(id, _)| id == target.id.as_str()) {
+                if let Some(expected) = bindings.browser_registrations.get(target.id.as_str()) {
+                    let family = crate::rules::windows_cache_family(validated_target.rule_id()).ok_or_else(|| anyhow!("browser rule unavailable"))?;
+                    let path = target.path.as_deref().ok_or_else(|| anyhow!("browser cache path unavailable"))?;
+                    let current = crate::rules::windows_caches::stable_browser_registration(family, path)?;
+                    if current.as_ref() != Some(expected) {
+                        bail!("browser profile registration changed immediately before dispatch; preview again");
+                    }
+                }
+                if let Some((_, binding)) = bindings.providers.iter().find(|(id, _)| id == target.id.as_str()) {
                     let live = provider::resolve(validated_target)?;
                     if live.as_ref() != Some(binding) { bail!("provider identity changed immediately before dispatch; preview again") }
                     authorized.bind_provider_program(&binding.program, &binding.prefix_args);

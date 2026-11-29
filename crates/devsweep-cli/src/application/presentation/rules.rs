@@ -70,7 +70,10 @@ fn rationale(locale: Locale, rule: &RuleProjectionV1) -> Result<String, Catalogu
         "windows.chrome_canary.cache" => "Chrome Canary",
         "windows.edge_beta.cache" => "Edge Beta",
         "windows.edge_dev.cache" => "Edge Dev",
-        _ => return Ok(rule.rationale.clone()),
+        id => match devsweep_core::rules::windows_stable_browser_product(id) {
+            Some(product) => product,
+            None => return Ok(rule.rationale.clone()),
+        },
     };
     render(
         locale,

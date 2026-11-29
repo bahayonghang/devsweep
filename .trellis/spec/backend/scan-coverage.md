@@ -83,6 +83,13 @@ embedded untrusted cleanup plan remains version 2.
   present channel with busy or unknown ownership, emit coverage with zero
   targets, ask the user to close the browser and rescan, and skip profile reads.
   Recheck registration, contents and the live owner at preview and dispatch.
+- Stable Brave, Vivaldi, Opera and Opera GX check the current user's default
+  layout and register only `Default` or numbered `Profile N` directories. Keep
+  product-specific data, site storage and custom/portable roots. Opera and GX
+  bind roaming registration and code cache to the same named local HTTP cache
+  profile. The live digest binds each selected registration object. Recheck it
+  immediately before moving its leaf. Both Opera editions share the `opera.exe` refusal. The CLI and desktop use the
+  same profile catalogue and review only direct `Cache` and `Code Cache` leaves.
 - node-gyp headers, Electron downloads, tsserver typings and PyInstaller
   binary caches have shared or embeddable runtime owners. Inspect only direct
   child names in their fixed Local AppData layouts. A matching directory yields

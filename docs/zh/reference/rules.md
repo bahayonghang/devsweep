@@ -36,6 +36,21 @@ Maven、Ivy、NuGet、JetBrains 和 Hugging Face 缓存。基于命令的提供�
 的条目、JetBrains 缓存根和 Hugging Face hub 模型。单独的 `go.mod_cache.clean` 提供方
 规则会使用 `go clean -modcache`。Docker 列为延后处理，而不是当前清理目标。
 
+### Windows 稳定版浏览器缓存
+
+以下规则默认不勾选。DevSweep 从登记根目录读取 `Local State`，要求 `profile.info_cache` 中有对应的对象条目，且 `Default` 或编号的 `Profile N` 目录中的 `Preferences` 为 JSON 对象。每个配置文件仅检查下表列出的两个直接子目录。浏览器正在运行或无法确认所有者状态时，只记录覆盖，候选数为零。预览和执行都会重新核验。
+
+| 规则 | 登记根目录 | 缓存位置及进程 |
+| --- | --- | --- |
+| `windows.brave.cache` | `%LOCALAPPDATA%/BraveSoftware/Brave-Browser/User Data` | `Cache` 和 `Code Cache` 均位于已登记配置文件中。需关闭 `brave.exe`。[Brave 的 Windows 路径](https://github.com/brave/brave-browser/issues/46202) |
+| `windows.vivaldi.cache` | `%LOCALAPPDATA%/Vivaldi/User Data` | 两个缓存目录均位于已登记配置文件中。需关闭 `vivaldi.exe`。[Windows 路径](https://help.vivaldi.com/desktop/troubleshoot/reporting-crashes-on-windows/) · [程序名](https://help.vivaldi.com/desktop/privacy/private-windows/) |
+| `windows.opera.cache` | `%APPDATA%/Opera Software/Opera Stable` | `Code Cache` 随已登记配置文件保存在 Roaming，`Cache` 位于 `%LOCALAPPDATA%` 下相应目录中。需关闭 `opera.exe`。[Opera 配置文件迁移](https://blogs.opera.com/desktop/2023/08/resolving-profile-loss-issues-in-opera-version-102-0-4880-16/) |
+| `windows.opera_gx.cache` | `%APPDATA%/Opera Software/Opera GX Stable` | 布局与 Opera 相同。任一版本的 `opera.exe` 正在运行都会阻止两项规则。[GX 登记位置与程序名](https://forums.opera.com/topic/73687/compilation-discussions-on-the-new-opera-gx-ui-layout/92) |
+
+Opera 官方说明可在 `opera://about` 查到各安装实例的实际路径，并记录了 102 版引入的配置文件迁移。上表采用有登记证据的实测布局。在 Windows 11 ARM64 上对 GX 136.0.6008.76 的测试分别在 Local 和 Roaming 观察到 HTTP 和代码缓存。旧式平铺布局不适用。[Opera 102 的 Windows 观察记录](https://forums.opera.com/topic/66572/is-102-0-4880-70-safe-to-install-in-terms-of-losing-user-data/3) · [GX 136 的 Windows 实测](https://mole.fit/windows/tested-apps/opera-gx)
+
+所有规则均保留登录信息、扩展、书签、历史、会话和网站数据（Local Storage、IndexedDB 和 Service Worker）。Brave 保留钱包、Rewards 和 AI 设置。Vivaldi 保留笔记、邮件、联系人和面板。Opera 保留快速拨号及侧边栏，GX 另保留 GX 设置。便携安装、自定义数据目录和 Opera 旧式平铺目录都不在覆盖范围内。可以按 Opera 官方指引在 `opera://about` 查看实际路径。[Opera 帮助](https://help.opera.com/en/faq/) · [Vivaldi 独立安装](https://help.vivaldi.com/desktop/install-update/standalone-version-of-vivaldi/)
+
 ### Windows 开发工具缓存
 
 全局扫描会检查下表中 `%LOCALAPPDATA%` 下的默认目录。直接子目录名称符合布局时，覆盖记录显示

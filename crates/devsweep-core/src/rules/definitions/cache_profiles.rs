@@ -10,6 +10,7 @@ pub(crate) enum AppData {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum CacheLayout {
     Chromium {
+        stable_product: Option<&'static str>,
         require_object: bool,
         leaves: &'static [&'static str],
     },
@@ -92,6 +93,8 @@ pub(crate) struct Retention {
     pub siblings: &'static [&'static str],
     /// A matching basename anywhere in a candidate protects the entire tree.
     pub names: &'static [&'static str],
+    /// Stable browser profiles protect these product names and their state siblings even inside a cache.
+    pub browser_data: Option<&'static [&'static str]>,
     pub prefixes: &'static [&'static str],
     pub suffixes: &'static [&'static str],
 }
@@ -124,6 +127,7 @@ const fn retain(siblings: &'static [&'static str]) -> Retention {
             ".netrc",
         ],
         prefixes: &[".env"],
+        browser_data: None,
         suffixes: &[".pem", ".key", ".pfx", ".p12"],
     }
 }
@@ -176,6 +180,7 @@ const fn chromium(
         base: AppData::Local,
         relative,
         layout: CacheLayout::Chromium {
+            stable_product: None,
             require_object: preview_channel,
             leaves: if preview_channel {
                 &["Cache", "Code Cache"]
@@ -217,6 +222,53 @@ const fn chromium(
         } else {
             SUMMARY
         },
+    }
+}
+
+const fn stable_browser(
+    id: &'static str,
+    product: &'static str,
+    relative: &'static str,
+    owner: &'static [&'static str],
+    registration: AppData,
+    product_data: &'static [&'static str],
+) -> WindowsCacheProfile {
+    let profile = chromium(
+        id,
+        relative,
+        owner,
+        true,
+        "The browser downloads page resources and recompiles scripts as you browse.",
+        "浏览器会在访问网页时重新下载资源并编译脚本。",
+    );
+    WindowsCacheProfile {
+        base: registration,
+        layout: CacheLayout::Chromium {
+            stable_product: Some(product),
+            require_object: true,
+            leaves: match registration {
+                AppData::Local => &["Cache", "Code Cache"],
+                // Opera's HTTP cache is in Local; its code cache accompanies Preferences.
+                AppData::Roaming => &["Code Cache"],
+            },
+        },
+        retained: Retention {
+            browser_data: Some(product_data),
+            siblings: &[
+                "Preferences",
+                "Secure Preferences",
+                "Sessions",
+                "Session Storage",
+                "Current Session",
+                "Last Session",
+                "Current Tabs",
+                "Last Tabs",
+                "GPUCache",
+                "ShaderCache",
+            ],
+            ..profile.retained
+        },
+        ..profile
     }
 }
 
@@ -271,6 +323,52 @@ const fn development(
 }
 
 pub(crate) const WINDOWS_CACHE_RULES: &[WindowsCacheProfile] = &[
+    stable_browser(
+        "windows.brave.cache",
+        "Brave",
+        "BraveSoftware/Brave-Browser/User Data",
+        &["brave.exe"],
+        AppData::Local,
+        &[
+            "BraveWallet",
+            "Brave Wallet",
+            "Rewards",
+            "ledger_state",
+            "rewards_service",
+            "publisher_info_db",
+            "ai_chat",
+        ],
+    ),
+    stable_browser(
+        "windows.vivaldi.cache",
+        "Vivaldi",
+        "Vivaldi/User Data",
+        &["vivaldi.exe"],
+        AppData::Local,
+        &["Notes", "Mail", "MailDB", "Contacts", "Panels"],
+    ),
+    stable_browser(
+        "windows.opera.cache",
+        "Opera",
+        "Opera Software/Opera Stable",
+        &["opera.exe"],
+        AppData::Roaming,
+        &["Speed Dial", "Sidebar", "BookmarksExtras"],
+    ),
+    stable_browser(
+        "windows.opera_gx.cache",
+        "Opera GX",
+        "Opera Software/Opera GX Stable",
+        &["opera.exe"],
+        AppData::Roaming,
+        &[
+            "Speed Dial",
+            "Sidebar",
+            "BookmarksExtras",
+            "GX Settings",
+            "GX Mods",
+        ],
+    ),
     chromium(
         "windows.chrome.cache",
         "Google/Chrome/User Data",

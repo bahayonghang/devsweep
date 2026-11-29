@@ -42,7 +42,7 @@ devsweep clean scan --root C:\code\my-project --scope all
 `--scope global` considers supported package-manager providers and inspect-only
 locations. The [rules reference](/reference/rules) shows the current catalog.
 
-On Windows, global scanning also checks supported default Chrome, Edge, Firefox,
+On Windows, global scanning also checks supported default Chrome, Edge, Firefox, Brave, Vivaldi, Opera, Opera GX,
 VS Code and Cursor cache locations, plus individual stale current-user temporary
 entries. These new candidates start unselected. Busy applications or uncertain
 ownership leave a visible refusal; profile data, editor state and entire temporary

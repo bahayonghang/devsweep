@@ -34,7 +34,7 @@ devsweep clean scan --root C:\code\my-project --scope all
 项目级产物。`--scope global` 会考虑受支持的包管理器提供方和仅检查位置。当前目录见
 [规则参考](/zh/reference/rules)。
 
-Windows 全局扫描还会检查受支持默认位置中的 Chrome、Edge、Firefox、VS Code、Cursor
+Windows 全局扫描还会检查受支持默认位置中的 Chrome、Edge、Firefox、Brave、Vivaldi、Opera、Opera GX、VS Code、Cursor
 缓存，以及当前用户临时目录内符合条件的独立旧条目。新增候选项默认不勾选。应用正在
 使用缓存或无法确认归属时，会显示不可清理的原因；浏览器档案数据、编辑器状态和整个
 临时目录不属于清理目标。此范围不代表支持任意自定义应用数据目录。
