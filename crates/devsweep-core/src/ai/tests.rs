@@ -196,9 +196,45 @@ fn default_and_custom_roots_do_not_scan_a_profile() {
 }
 
 #[test]
+fn version_only_providers_do_not_fall_back_to_generic_ai_home_classes() {
+    let temp = TempDir::new().unwrap();
+    write_class_fixture(temp.path());
+    let before = fingerprint(temp.path());
+    for provider in [AiProvider::GithubCopilotCli, AiProvider::CursorAgent] {
+        let observation = scan_home(provider, temp.path());
+        let entry = &observation.providers[0];
+        assert!(entry.installed_tool.is_none());
+        assert!(entry.rows.is_empty());
+        assert!(
+            plan_ai(&observation, AiClass::SupersededVersion)
+                .unwrap()
+                .targets
+                .is_empty()
+        );
+        for class in [
+            AiClass::SessionArchive,
+            AiClass::RegenerableCache,
+            AiClass::Worktree,
+            AiClass::InstalledTool,
+        ] {
+            assert_code(
+                &plan_ai(&observation, class).unwrap_err(),
+                AiExit::Usage,
+                "class_not_selectable",
+            );
+        }
+    }
+    assert_eq!(fingerprint(temp.path()), before);
+}
+
+#[test]
 fn ac1_ac2_three_providers_share_class_rules() {
     let temp = TempDir::new().unwrap();
-    for provider in AiProvider::ALL {
+    for provider in [
+        AiProvider::ClaudeCode,
+        AiProvider::Codex,
+        AiProvider::Cursor,
+    ] {
         let home = temp.path().join(provider.as_str());
         fs::create_dir_all(&home).unwrap();
         write_class_fixture(&home);
