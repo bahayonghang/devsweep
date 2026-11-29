@@ -1000,6 +1000,31 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_v1_plan_without_access_fields_can_still_be_decoded_and_previewed() {
+        let (_temp, root, environment) = fixture();
+        let mut old = serde_json::to_value(snapshot(&root)).unwrap();
+        for node in old["nodes"].as_array_mut().unwrap() {
+            node.as_object_mut().unwrap().remove("last_accessed_ms");
+        }
+        let stored: AnalyzeSnapshotV1 = serde_json::from_value(old.clone()).unwrap();
+        assert!(
+            stored
+                .nodes
+                .iter()
+                .all(|node| node.last_accessed_ms.is_none())
+        );
+        let plan = plan_saved_with(&stored, &[id_of(&stored, "keep.bin")]).unwrap();
+        let (before, _) = preview_saved_with(&environment, &plan).unwrap();
+        let mut wire = serde_json::to_value(&plan).unwrap();
+        wire["snapshot"] = old;
+        let parsed = decode_analyze_trash_plan(&serde_json::to_vec(&wire).unwrap()).unwrap();
+        let (after, _) = preview_saved_with(&environment, &parsed).unwrap();
+        assert!(after.refused.is_empty());
+        assert_eq!(after.digest, before.digest);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn strict_digest_binds_identity_and_refuses_a_replacement_before_trash() {
         let (_temp, root, environment) = fixture();
         let stored = snapshot(&root);

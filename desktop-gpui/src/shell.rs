@@ -6147,6 +6147,37 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "opens a native Analyze window for a disposable access-time fixture"]
+    fn native_analyze_access_time_receipt() {
+        let root = PathBuf::from(std::env::var_os("DEVSWEEP_ACCESS_FIXTURE").unwrap());
+        assert!(root.starts_with(std::env::temp_dir()));
+        assert!(
+            root.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("devsweep-access-")
+        );
+        let scene = std::env::var("DEVSWEEP_ACCESS_SCENE").unwrap();
+        let (lang, theme) = scene.split_once(':').unwrap();
+        let mut session = Session::unbacked();
+        session.set_locale(match lang {
+            "en" => Locale::En,
+            "zh" => Locale::ZhCn,
+            _ => panic!("language"),
+        });
+        session.set_theme(match theme {
+            "light" => DesktopTheme::Light,
+            "dark" => DesktopTheme::Dark,
+            _ => panic!("theme"),
+        });
+        session.show_mode(Mode::Analyze);
+        assert!(session.analyze_open_isolated_root(root));
+        assert!(session.analyze_window().unwrap().largest().files.len() >= 2);
+        crate::view::run(session);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn project_occupancy_session_excludes_busy_row_and_names_holder() {
         let root = isolated_multi_cache_project();
         let held = fs::File::open(root.join(".venv/payload")).unwrap();

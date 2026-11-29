@@ -75,6 +75,64 @@ fn optimize_repeat_flags_save_order_and_require_explicit_run_authority() {
 }
 
 #[test]
+fn analyze_access_time_in_list_largest_and_explain_includes_legacy_unknown() {
+    let t = TempDir::new().unwrap();
+    let root = t.path().join("root");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("archive.bin"), b"fixture").unwrap();
+    let scan = devsweep(&[
+        "analyze",
+        "scan",
+        "--root",
+        root.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert!(scan.status.success(), "{}", stderr(&scan));
+    let mut document: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    let file = t.path().join("snapshot.json");
+    let path = file.to_str().unwrap();
+    for known in [true, false] {
+        let node = &mut document["data"]["nodes"][1];
+        if known {
+            node["last_accessed_ms"] = 1_700_000_000_000u64.into();
+        } else {
+            node.as_object_mut().unwrap().remove("last_accessed_ms");
+        }
+        fs::write(&file, serde_json::to_vec(&document).unwrap()).unwrap();
+        for (command, key, argument) in [
+            ("list", "--node", "0"),
+            ("largest", "--min-bytes", "0"),
+            ("explain", "--node", "1"),
+        ] {
+            let args = ["analyze", command, "--snapshot", path, key, argument];
+            let output = devsweep(&[&args[..], &["--format", "json"]].concat());
+            assert!(output.status.success(), "{}", stderr(&output));
+            let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let row = match command {
+                "list" => &doc["data"]["children"][0],
+                "largest" => &doc["data"]["files"][0],
+                _ => &doc["data"],
+            };
+            assert_eq!(
+                row.get("last_accessed_ms").unwrap().as_u64(),
+                known.then_some(1_700_000_000_000)
+            );
+            for (lang, label, unknown) in [
+                ("en", "Days since last access", "unknown"),
+                ("zh-CN", "距上次访问天数", "未知"),
+            ] {
+                let human = devsweep(&[&["--language", lang][..], &args[..]].concat());
+                assert!(human.status.success(), "{}", stderr(&human));
+                let rendered = stdout(&human);
+                let access = rendered.lines().find(|line| line.contains(label)).unwrap();
+                assert_eq!(access.contains(unknown), !known, "{access}");
+            }
+        }
+    }
+}
+
+#[test]
 fn analyze_largest_ranks_retained_files_and_reports_snapshot_coverage() {
     let fixture = TempDir::new().unwrap();
     let root = fixture.path().join("rank");

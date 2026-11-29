@@ -646,6 +646,16 @@ impl ShellView {
         for (index, child) in children.iter().take(200).enumerate() {
             let id = child.id;
             let size = observed_size(locale, child.bytes, child.evidence);
+            let unused = match devsweep_core::analysis::unused_days(
+                child.last_accessed_ms,
+                std::time::SystemTime::now(),
+            ) {
+                Some(days) => match locale {
+                    copy::Locale::En => format!("Unused: {days} d"),
+                    copy::Locale::ZhCn => format!("{days} 天未访问"),
+                },
+                None => copy::pick(locale, "Last access unknown", "上次访问未知").to_owned(),
+            };
             let name = if largest {
                 ui::display_path_text(&ranked.files[index].path)
             } else {
@@ -677,9 +687,10 @@ impl ShellView {
             )
             .accessibility_id(element_id)
             .aria_label(SharedString::from(format!(
-                "{} {} {}",
+                "{} {} {} {}",
                 name,
                 size,
+                unused,
                 copy::analyze_face_label(locale, face.as_str())
             )))
             .py(ui::SPACE_1)
@@ -734,6 +745,12 @@ impl ShellView {
                             .when_some(face_badge, |d, (label, tone)| {
                                 d.child(ui::badge(t, label, tone))
                             })
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(rgb(t.muted))
+                                    .child(SharedString::from(unused)),
+                            )
                             .child(
                                 div()
                                     .flex_shrink_0()

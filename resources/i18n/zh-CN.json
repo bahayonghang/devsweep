@@ -834,6 +834,8 @@
     "analyze.cli.roots.summary": { "forms": { "other": "卷：{count}。失败的根：{failed}。" }, "placeholders": ["count", "failed"], "count": "none", "accelerator": null, "group": null, "truncation": "never" },
     "analyze.cli.roots.capacity": {"forms": {"other": "当前用户可用 {available}，总计 {total}。"}, "placeholders": ["available", "total"], "count": "none", "accelerator": null, "group": null, "truncation": "user_data_visual_only"},
     "analyze.cli.roots.capacity_unknown": {"forms": {"other": "无法读取卷容量。"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
+    "analyze.cli.unused.days": {"forms":{"other":"距上次访问天数：{days}"},"placeholders":["days"],"count":"none","accelerator":null,"group":null,"truncation":"never"},
+    "analyze.cli.unused.unknown": {"forms":{"other":"距上次访问天数：未知"},"placeholders":[],"count":"none","accelerator":null,"group":null,"truncation":"never"},
     "analyze.cli.largest.scope": {"forms": {"other": "仅限快照中保留的文件。符合条件的 {count} 个文件中显示 {shown} 个。"}, "placeholders": ["count", "shown"], "count": "none", "accelerator": null, "group": null, "truncation": "user_data_visual_only"},
     "analyze.cli.largest.complete": {"forms": {"other": "扫描完成。"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "analyze.cli.largest.partial": {"forms": {"other": "部分路径未能扫描。"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},

@@ -403,6 +403,7 @@ mod tests {
             evidence: AnalyzeEvidence::Complete,
             warnings: Vec::new(),
             mtime_ms: None,
+            last_accessed_ms: None,
         }
     }
 

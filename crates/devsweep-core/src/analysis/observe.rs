@@ -121,6 +121,8 @@ pub struct AnalyzeRootsV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnalyzeListChildV1 {
+    #[serde(default)]
+    pub last_accessed_ms: Option<u64>,
     pub id: u32,
     pub name: String,
     pub kind: AnalyzeNodeKind,
@@ -164,6 +166,8 @@ pub struct AnalyzeLockReportV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnalyzeExplainV1 {
+    #[serde(default)]
+    pub last_accessed_ms: Option<u64>,
     pub version: u32,
     pub node_id: u32,
     pub class: AnalyzeClass,
@@ -426,6 +430,7 @@ pub fn list_analyze_children(
 
 fn child_record(node: &AnalyzeNodeV1) -> AnalyzeListChildV1 {
     AnalyzeListChildV1 {
+        last_accessed_ms: node.last_accessed_ms,
         id: node.id,
         name: node.name.clone(),
         kind: node.kind,
@@ -451,6 +456,11 @@ pub fn explain_analyze_node(
     })?;
     let (class, evidence) = classify_path(&path, live_cloud_evidence(&path));
     Ok(AnalyzeExplainV1 {
+        last_accessed_ms: snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == node_id)
+            .and_then(|node| node.last_accessed_ms),
         version: ANALYZE_OBSERVE_VERSION,
         node_id,
         class,
@@ -1114,6 +1124,7 @@ mod tests {
             evidence: AnalyzeEvidence::Complete,
             warnings: Vec::new(),
             mtime_ms: None,
+            last_accessed_ms: None,
         }
     }
 
@@ -1129,6 +1140,7 @@ mod tests {
             evidence: AnalyzeEvidence::Complete,
             warnings: Vec::new(),
             mtime_ms: None,
+            last_accessed_ms: None,
         }
     }
 }

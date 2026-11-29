@@ -199,6 +199,10 @@ pub struct AnalyzeNodeV1 {
     pub warnings: Vec<AnalyzeWarningClass>,
     /// Optional last-modified time in Unix milliseconds.
     pub mtime_ms: Option<u64>,
+    /// Recorded NTFS access time, or the newest child of a completely observed directory.
+    /// Omission preserves the serialized form of pre-existing V1 saved plans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_accessed_ms: Option<u64>,
 }
 
 /// Distinguishes files, directories, and unfollowed reparse points.

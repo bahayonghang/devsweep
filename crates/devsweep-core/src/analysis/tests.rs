@@ -57,6 +57,81 @@ fn map_tree() -> (PathBuf, MapFs) {
 }
 
 #[test]
+fn directory_last_access_requires_all_descendants_and_uses_the_newest_file() {
+    let root = PathBuf::from("fixture-root");
+    for (newest, unreadable, expected) in [
+        (Some(80), false, Some(80)),
+        (None, false, None),
+        (Some(80), true, None),
+    ] {
+        let mut fs = MapFs {
+            volume: "vol".into(),
+            ..MapFs::default()
+        };
+        let branch = root.join("branch");
+        fs.meta.insert(root.clone(), Ok(dir_entry("root")));
+        fs.meta.insert(branch.clone(), Ok(dir_entry("branch")));
+        for (file, timestamp) in [
+            (root.join("older"), Some(20)),
+            (branch.join("newer"), newest),
+        ] {
+            let mut meta = file_entry(5, file.to_str().unwrap());
+            meta.last_accessed_ms = timestamp;
+            fs.meta.insert(file, Ok(meta));
+        }
+        use super::walker::{DirChild, FsFail};
+        fs.dirs.insert(
+            root.clone(),
+            Ok(vec![DirChild::named("older"), DirChild::named("branch")]),
+        );
+        fs.dirs.insert(
+            branch,
+            if unreadable {
+                Err(FsFail::AccessDenied)
+            } else {
+                Ok(vec![DirChild::named("newer")])
+            },
+        );
+        let result = analyze_with_fs(&root, &fs, None, None).unwrap();
+        assert_eq!(
+            result.snapshot().root_node().unwrap().last_accessed_ms,
+            expected
+        );
+        let older = result
+            .snapshot()
+            .nodes
+            .iter()
+            .find(|node| node.name == "older")
+            .unwrap();
+        assert_eq!(older.last_accessed_ms, Some(20));
+    }
+}
+
+#[test]
+fn a_truncated_directory_has_no_access_aggregate() {
+    let root = PathBuf::from("truncation");
+    let mut fs = MapFs {
+        volume: "vol".into(),
+        ..MapFs::default()
+    };
+    fs.meta.insert(root.clone(), Ok(dir_entry("root")));
+    let mut known = file_entry(10, "seen");
+    known.last_accessed_ms = Some(55);
+    fs.meta.insert(root.join("seen"), Ok(known));
+    fs.dirs.insert(
+        root.clone(),
+        Ok(vec![
+            super::walker::DirChild::named("seen"),
+            super::walker::DirChild::huge(MAX_OWNED_BYTES as usize),
+        ]),
+    );
+    let result = analyze_with_fs(&root, &fs, None, None).unwrap();
+    let node = result.snapshot().root_node().unwrap();
+    assert_eq!(node.evidence, AnalyzeEvidence::Incomplete);
+    assert!(node.last_accessed_ms.is_none());
+}
+
+#[test]
 fn complete_snapshot_reconciles_parent_child_totals() {
     let (root, fs) = map_tree();
     let (outcome, stats) =

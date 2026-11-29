@@ -95,6 +95,12 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 
 ## Analyze、Status 和 History
 
+Analyze 的 list、largest 和 explain 显示距上次访问的天数。在本机 NTFS 卷上，
+DevSweep 会核对 Windows 是否记录访问时间，以及文件所属卷。目录只在所有子项
+证据完整时显示最近一次访问。缺少时间、子树读取不完整或旧 V1 快照均显示未知。
+JSON 的 `last_accessed_ms` 使用 Unix 毫秒。Windows 更新访问时间可能延迟一小时。
+[Windows 访问时间策略](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/4e3695bd-7574-4f24-a223-b4679c065b63)
+
 | 命令 | 选项和默认值 |
 | --- | --- |
 | `analyze scan` | 必需 `--root <PATH>`；`--format <human|json>`；可选 `--output`。不得创建可执行计划。 |

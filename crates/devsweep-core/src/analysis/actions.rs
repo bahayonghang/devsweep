@@ -913,6 +913,7 @@ mod tests {
             evidence: AnalyzeEvidence::Complete,
             warnings: Vec::new(),
             mtime_ms: None,
+            last_accessed_ms: None,
         };
         let refusal = |path: &Path| files.environment.refusal(path, &node);
         assert_eq!(

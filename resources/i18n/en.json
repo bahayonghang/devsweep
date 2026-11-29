@@ -834,6 +834,8 @@
     "analyze.cli.roots.summary": { "forms": { "other": "Volumes: {count}. Failed roots: {failed}." }, "placeholders": ["count", "failed"], "count": "none", "accelerator": null, "group": null, "truncation": "never" },
     "analyze.cli.roots.capacity": {"forms": {"other": "Available to this user: {available} of {total}."}, "placeholders": ["available", "total"], "count": "none", "accelerator": null, "group": null, "truncation": "user_data_visual_only"},
     "analyze.cli.roots.capacity_unknown": {"forms": {"other": "Volume capacity is unavailable."}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
+    "analyze.cli.unused.days": {"forms":{"other":"Days since last access: {days}"},"placeholders":["days"],"count":"none","accelerator":null,"group":null,"truncation":"never"},
+    "analyze.cli.unused.unknown": {"forms":{"other":"Days since last access: unknown"},"placeholders":[],"count":"none","accelerator":null,"group":null,"truncation":"never"},
     "analyze.cli.largest.scope": {"forms": {"other": "Only files retained in the snapshot. Showing {shown} of {count} matching files."}, "placeholders": ["count", "shown"], "count": "none", "accelerator": null, "group": null, "truncation": "user_data_visual_only"},
     "analyze.cli.largest.complete": {"forms": {"other": "Scan complete."}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "analyze.cli.largest.partial": {"forms": {"other": "Some paths were not observed."}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
