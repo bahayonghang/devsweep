@@ -119,6 +119,8 @@ existing target and invalidates the old preview. It does not make an Inspect Onl
 target executable. **Analyze folder** opens the separate read-only Analyze flow.
 Result tables are paged; search and selection still operate on the complete report.
 
+On Windows, global coverage includes the [reviewed launcher and shader cache directories](/reference/rules#windows-launcher-and-shader-caches). Unlisted driver layouts, game libraries and browser shader directories stay outside those rules.
+
 ## Desktop live preview
 
 The desktop workbench shows an indeterminate phase progress bar and cumulative

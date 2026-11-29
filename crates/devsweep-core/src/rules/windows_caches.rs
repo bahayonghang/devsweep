@@ -73,6 +73,7 @@ impl Budget {
 
 struct Roots {
     local: Option<PathBuf>,
+    local_low: Option<PathBuf>,
     roaming: Option<PathBuf>,
     program_files: Vec<PathBuf>,
     temp_override: Option<PathBuf>,
@@ -82,6 +83,8 @@ impl Roots {
     fn current() -> Self {
         Self {
             local: env::var_os("LOCALAPPDATA").map(PathBuf::from),
+            local_low: env::var_os("USERPROFILE")
+                .map(|p| PathBuf::from(p).join("AppData/LocalLow")),
             roaming: env::var_os("APPDATA").map(PathBuf::from),
             program_files: ["ProgramFiles", "ProgramFiles(x86)"]
                 .iter()
@@ -99,6 +102,7 @@ impl Roots {
     fn root(&self, family: &WindowsCacheProfile) -> Check<PathBuf> {
         let base = match family.base {
             AppData::Local => &self.local,
+            AppData::LocalLow => &self.local_low,
             AppData::Roaming => &self.roaming,
         };
         let base = base
@@ -109,6 +113,16 @@ impl Roots {
                 "current-user application-data root unavailable",
             ))?;
         let path = base.join(family.relative);
+        if matches!(
+            family.layout,
+            CacheLayout::Launcher { .. } | CacheLayout::ShaderLeaf
+        ) && self.program_files.iter().any(|p| path_is_within(p, &path))
+        {
+            return Err(Failure(
+                ScanCoverageStatus::Protected,
+                "installation directories are outside current-user caches",
+            ));
+        }
         if matches!(family.layout, CacheLayout::TempEntries)
             && self
                 .temp_override
@@ -231,21 +245,12 @@ fn discover(
             return result;
         }
     };
-    if matches!(family.owner, OwnerProof::FileOccupancy) {
-        issue(
-            &mut result,
-            root,
-            Failure(
-                ScanCoverageStatus::Unsupported,
-                "file occupancy proof unavailable",
-            ),
-        );
-        return result;
-    }
     // These channels share executable names with other installations. With
     // no idle proof, report coverage without reading any profile or cache.
     let owner_check = match (family.owner, owner) {
-        (OwnerProof::TempEntry { .. }, _) | (_, OwnerState::Idle) => Ok(()),
+        (OwnerProof::TempEntry { .. } | OwnerProof::FileOccupancy, _) | (_, OwnerState::Idle) => {
+            Ok(())
+        }
         (_, OwnerState::Busy) => Err(Failure(
             ScanCoverageStatus::Busy,
             "application is running; close it and rescan",
@@ -288,8 +293,23 @@ fn discover(
             issue(&mut result, path, error);
             continue;
         }
-        let checked =
-            owner_check.and_then(|()| verify_tree(&path, family, cache_clock(), &mut budget));
+        let checked = owner_check.and_then(|()| {
+            if family.uses_file_occupancy() {
+                // Each leaf gets its own budget. Check the live holders last.
+                verify_tree(&path, family, cache_clock(), &mut Budget::new()).map_err(|error| {
+                    match error {
+                        Failure(
+                            ScanCoverageStatus::BudgetLimited | ScanCoverageStatus::Failed,
+                            detail,
+                        ) => Failure(ScanCoverageStatus::OwnershipUnknown, detail),
+                        other => other,
+                    }
+                })?;
+                require_idle_shader(&path)
+            } else {
+                verify_tree(&path, family, cache_clock(), &mut budget)
+            }
+        });
         if let Err(error) = checked {
             // Unproven UserTemp ownership is coverage-only; it is not a cleanup candidate.
             if !matches!(family.owner, OwnerProof::TempEntry { .. })
@@ -303,6 +323,30 @@ fn discover(
         }
     }
     result
+}
+
+fn require_idle_shader(path: &Path) -> Check<()> {
+    #[cfg(windows)]
+    {
+        use crate::filesystem::occupancy::{ProjectOccupancyRefusal, tree};
+        tree::require_idle(path).map_err(|refusal| match refusal {
+            ProjectOccupancyRefusal::Busy { .. } => {
+                Failure(ScanCoverageStatus::Busy, "shader cache is in use")
+            }
+            ProjectOccupancyRefusal::OwnershipUnknown { .. } => Failure(
+                ScanCoverageStatus::OwnershipUnknown,
+                "shader cache occupancy could not be verified for the entire directory",
+            ),
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err(Failure(
+            ScanCoverageStatus::Unsupported,
+            "shader cache occupancy is unsupported on this platform",
+        ))
+    }
 }
 
 fn issue(result: &mut WindowsCacheDiscovery, path: PathBuf, error: Failure) {
@@ -519,6 +563,19 @@ fn resolve(
     directory(root)?;
     let mut paths = Vec::new();
     match family.layout {
+        CacheLayout::ShaderLeaf => paths.push(root.to_owned()),
+        CacheLayout::Launcher { profiles, leaves } => {
+            for name in profiles {
+                let profile = root.join(name);
+                for web in [&profile, &profile.join("Default")] {
+                    match directory(web) {
+                        Ok(()) => cache_children(web, leaves, &family.retained, &mut paths)?,
+                        Err(Failure(ScanCoverageStatus::Absent, _)) => (),
+                        Err(error) => issue(result, web.clone(), error),
+                    }
+                }
+            }
+        }
         CacheLayout::Chromium {
             require_object,
             leaves,
@@ -1198,6 +1255,7 @@ mod tests {
         let directory = tempdir().unwrap();
         let roots = Roots {
             local: Some(directory.path().join("Local")),
+            local_low: Some(directory.path().join("LocalLow")),
             roaming: Some(directory.path().join("Roaming")),
             program_files: vec![],
             temp_override: None,
@@ -1291,21 +1349,52 @@ mod tests {
     }
 
     #[test]
-    fn reserved_file_occupancy_policy_cannot_grant_a_candidate() {
-        let (_directory, roots) = fixture();
-        let reserved = WindowsCacheProfile {
-            owner: OwnerProof::FileOccupancy,
-            ..*profile("windows.chrome.cache")
-        };
-        let root = chromium(&roots, &reserved);
-        let result = discover(&roots, &reserved, OwnerState::Idle, None);
-        assert!(result.candidates.is_empty());
-        assert_eq!(result.unavailable.len(), 1);
-        assert_eq!(result.unavailable[0].path, root);
-        assert_eq!(
-            result.unavailable[0].status,
-            ScanCoverageStatus::Unsupported
-        );
+    fn launcher_profiles_preserve_state_and_skip_running_or_unknown_owners() {
+        for (id, profiles) in [
+            ("windows.steam.webcache", &["htmlcache"][..]),
+            (
+                "windows.epic.webcache",
+                &["webcache", "webcache_4147", "webcache_4430"][..],
+            ),
+        ] {
+            let (_directory, mut roots) = fixture();
+            let family = profile(id);
+            let root = roots.root(family).unwrap();
+            let mut expected = Vec::new();
+            for profile_name in profiles {
+                let web = root.join(profile_name);
+                for name in [
+                    "Cookies",
+                    "Local Storage/data",
+                    "GPUCache/code",
+                    "Preferences",
+                    "Cache/cached",
+                ] {
+                    file(&web.join(name), "fixture");
+                }
+                expected.push(web.join("Cache"));
+                file(&web.join("Default/Code Cache/js/blob"), "compiled");
+                file(&web.join("Default/Network/Cookies"), "private");
+                expected.push(web.join("Default/Code Cache"));
+            }
+            file(&root.join("webcache_personal/Cache/cached"), "keep");
+            for (state, status) in [
+                (OwnerState::Busy, ScanCoverageStatus::Busy),
+                (OwnerState::Unknown, ScanCoverageStatus::OwnershipUnknown),
+            ] {
+                let found = discover(&roots, family, state, None);
+                assert_eq!(found.candidates, expected);
+                assert_eq!(found.unavailable.len(), expected.len());
+                assert!(found.unavailable.iter().all(|issue| issue.status == status));
+            }
+            let found = discover(&roots, family, OwnerState::Idle, None);
+            assert_eq!(found.candidates, expected);
+            assert!(found.unavailable.is_empty());
+            roots.program_files.push(roots.local.clone().unwrap());
+            let refused = discover(&roots, family, OwnerState::Idle, None);
+            assert!(refused.candidates.is_empty());
+            assert_eq!(refused.unavailable[0].status, ScanCoverageStatus::Protected);
+        }
     }
 
     #[test]

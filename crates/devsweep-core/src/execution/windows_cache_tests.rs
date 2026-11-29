@@ -768,9 +768,169 @@ mod windows_cache_pipeline {
         );
     }
 
+    #[test]
+    fn shader_occupancy_rechecked_after_preview_and_durable_start() {
+        const TEST: &str = "execution::tests::windows_cache_pipeline::shader_occupancy_rechecked_after_preview_and_durable_start";
+        const MODE: &str = "DEVSWEEP_SHADER_TEST";
+        let Ok(mode) = std::env::var(MODE) else {
+            for mode in [
+                "deep-lock",
+                "query-failure",
+                "path-budget",
+                "after-start",
+                "replaced",
+            ] {
+                spawn_isolated(TEST, MODE, mode);
+            }
+            return;
+        };
+        let root = PathBuf::from(std::env::var_os("DEVSWEEP_WINDOWS_CACHE_FIXTURE_ROOT").unwrap());
+        let busy = root.join("Local/NVIDIA/DXCache");
+        let idle = root.join("Local/NVIDIA/GLCache");
+        let file = busy.join("a/b/c/compiled.bin");
+        write(&file, "preserve");
+        write(&busy.join("side.bin"), "also preserve");
+        write(&idle.join("unrelated.bin"), "idle");
+        let scan = global_scan();
+        let ids: Vec<_> = ["windows.nvidia.dxcache", "windows.nvidia.glcache"]
+            .into_iter()
+            .map(|rule| trash_targets(&scan, rule)[0].id.clone())
+            .collect();
+        let validated = validate_plan(&scan.plan).unwrap();
+        let digest = confirmation_digest(&validated, &ids).expect("idle preview");
+        let trash = RecordingTrashRunner::default();
+        let mut executor = test_executor(RecordingCommandRunner::default(), trash.clone());
+        let mut handle = None;
+        match mode.as_str() {
+            "deep-lock" => handle = Some(fs::File::open(&file).unwrap()),
+            "query-failure" => {
+                handle = Some(
+                    fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(0)
+                        .custom_flags(
+                            windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS,
+                        )
+                        .open(busy.join("a"))
+                        .unwrap(),
+                );
+            }
+            "path-budget" => {
+                for n in 0..260 {
+                    fs::create_dir(busy.join(format!("empty-{n}"))).unwrap();
+                }
+            }
+            "after-start" => {
+                struct HoldAfterSync {
+                    path: PathBuf,
+                    handle: Option<fs::File>,
+                }
+                impl JournalIo for HoldAfterSync {
+                    fn write_line(&mut self, _: &str) -> Result<()> {
+                        Ok(())
+                    }
+                    fn flush(&mut self) -> Result<()> {
+                        Ok(())
+                    }
+                    fn sync_data(&mut self) -> Result<()> {
+                        self.handle = Some(fs::File::open(&self.path)?);
+                        Ok(())
+                    }
+                }
+                executor = executor.with_journal_io(Box::new(HoldAfterSync {
+                    path: file.clone(),
+                    handle: None,
+                }));
+            }
+            "replaced" => {
+                fs::rename(&busy, root.join("old-shader")).unwrap();
+                write(&file, "preserve");
+                write(&busy.join("side.bin"), "also preserve");
+            }
+            _ => unreachable!(),
+        }
+        if matches!(mode.as_str(), "deep-lock" | "query-failure" | "path-budget") {
+            let changed = global_scan();
+            let cover = changed
+                .health
+                .coverage
+                .iter()
+                .find(|c| c.id == "windows.nvidia.dxcache")
+                .unwrap();
+            assert_eq!(
+                cover.status,
+                if mode == "deep-lock" {
+                    crate::model::ScanCoverageStatus::Busy
+                } else {
+                    crate::model::ScanCoverageStatus::OwnershipUnknown
+                }
+            );
+            assert!(trash_targets(&changed, "windows.nvidia.dxcache").is_empty());
+            assert_eq!(trash_targets(&changed, "windows.nvidia.glcache").len(), 1);
+            assert!(confirmation_digest(&validated, &ids).is_err());
+            assert!(confirmation_digest(&validated, &ids[1..]).is_ok());
+        }
+        let outcome = executor
+            .run_plan(&validated, request(ids, true, Some(digest), &root))
+            .unwrap();
+        assert_eq!((outcome.succeeded, outcome.skipped), (1, 1), "{outcome:?}");
+        assert_eq!(trash.paths().len(), 1);
+        assert!(crate::filesystem::paths_equal(&trash.paths()[0], &idle));
+        drop(handle);
+        assert_eq!(fs::read(file).unwrap(), b"preserve");
+        assert_eq!(fs::read(busy.join("side.bin")).unwrap(), b"also preserve");
+    }
+
+    #[test]
+    fn epic_reparse_generation_keeps_sentinels_and_healthy_sibling() {
+        const TEST: &str = "execution::tests::windows_cache_pipeline::epic_reparse_generation_keeps_sentinels_and_healthy_sibling";
+        const KEY: &str = "DEVSWEEP_EPIC_JUNCTION_TEST";
+        if std::env::var_os(KEY).is_none() {
+            spawn_isolated(TEST, KEY, "junction");
+            return;
+        }
+        let root = PathBuf::from(std::env::var_os("DEVSWEEP_WINDOWS_CACHE_FIXTURE_ROOT").unwrap());
+        let saved = root.join("Local/EpicGamesLauncher/Saved");
+        let idle = saved.join("webcache_4430/Default/Cache");
+        write(&idle.join("payload"), "cache");
+        write(
+            &saved.join("webcache_4430/Default/Network/Cookies"),
+            "login",
+        );
+        let outside = root.join("external");
+        write(&outside.join("Cache/payload"), "keep");
+        point_junction(&saved.join("webcache_4147"), &outside);
+        with_owner_state_for_test(OwnerState::Idle, || {
+            let scan = global_scan();
+            let approved = trash_targets(&scan, "windows.epic.webcache");
+            assert_eq!(approved.len(), 1);
+            assert!(crate::filesystem::paths_equal(
+                approved[0].path.as_deref().unwrap(),
+                &idle
+            ));
+            let validated = validate_plan(&scan.plan).unwrap();
+            let ids = vec![approved[0].id.clone()];
+            let digest = confirmation_digest(&validated, &ids).unwrap();
+            point_junction(&idle, &outside);
+            let trash = RecordingTrashRunner::default();
+            let executor = test_executor(RecordingCommandRunner::default(), trash.clone());
+            assert!(
+                executor
+                    .run_plan(&validated, request(ids, true, Some(digest), &root))
+                    .is_err()
+            );
+            assert!(trash.paths().is_empty());
+            assert_eq!(fs::read(outside.join("Cache/payload")).unwrap(), b"keep");
+            assert_eq!(
+                fs::read(saved.join("webcache_4430/Default/Network/Cookies")).unwrap(),
+                b"login"
+            );
+        });
+    }
+
     fn plant_omission_trees(root: &Path) -> Vec<PathBuf> {
         let files = [
-            root.join("Local/D3DSCache/shader.bin"),
+            root.join("Local/UnreviewedVendor/ShaderCache/shader.bin"),
             root.join("Local/Microsoft/Windows/WER/ReportArchive/report.wer"),
             root.join("Windows/SoftwareDistribution/Download/update.bin"),
             root.join("Local/Microsoft/Windows/DeliveryOptimization/file.bin"),
@@ -831,7 +991,6 @@ mod windows_cache_pipeline {
             "windows.update.download",
             "windows.delivery_optimization",
             "windows.user_downloads",
-            "windows.shader.cache",
             "ai.claude.cache",
             "ai.codex.cache",
             "ai.cursor.sessions",
