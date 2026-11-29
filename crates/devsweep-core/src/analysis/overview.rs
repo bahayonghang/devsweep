@@ -415,7 +415,7 @@ pub fn analyze_overview() -> AnalyzeOverviewV1 {
             add(AiHome, path, Filter::All, OverviewMode::Clean, None);
         }
     }
-    for footprint in crate::scan::provider_footprints() {
+    for footprint in crate::scan::provider_footprints(None) {
         let rule = Some(footprint.rule_id);
         if let Some((root, bytes)) = footprint.archive_total {
             add(

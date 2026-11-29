@@ -517,7 +517,7 @@ pub(super) fn select<'a>(
     let mut refused = Vec::new();
     let mut coverage = super::coverage::CleanCoverage::for_scope(&index.base);
     if environment.profile.is_some() {
-        coverage.add_providers(&index.base);
+        coverage.add_providers(&index.base, None);
     }
     for &node_id in node_ids {
         if !seen.insert(node_id) {

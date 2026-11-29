@@ -1,6 +1,7 @@
 //! Read-only Clean footprints; Analyze never imports a Clean action or plan.
 use crate::{
     filesystem::{PathSafety, SystemPathReparseProbe, inspect_entry_no_follow},
+    process::{CancelObserver, FlagCancelObserver},
     scan::project_clean_rule_at,
 };
 use std::{
@@ -83,18 +84,20 @@ impl CleanCoverage {
     }
 
     /// Capture configured provider roots once for this projection.
-    pub(crate) fn for_observation(scope: &Path) -> Self {
+    pub(crate) fn for_observation(scope: &Path, cancel: Option<&FlagCancelObserver>) -> Self {
         let mut coverage = Self::for_scope(scope);
-        coverage.add_providers(scope);
+        if !cancel.is_some_and(CancelObserver::is_cancel_requested) {
+            coverage.add_providers(scope, cancel);
+        }
         coverage
     }
 
-    pub(crate) fn add_providers(&mut self, scope: &Path) {
+    pub(crate) fn add_providers(&mut self, scope: &Path, cancel: Option<&FlagCancelObserver>) {
         let overlaps = |path: &Path| {
             crate::filesystem::path_is_within(path, scope)
                 || crate::filesystem::path_is_within(scope, path)
         };
-        for footprint in crate::scan::provider_footprints() {
+        for footprint in crate::scan::provider_footprints(cancel) {
             if let Some((root, _)) = footprint.archive_total {
                 if overlaps(&root) {
                     self.archives.push(ReviewedArchives {

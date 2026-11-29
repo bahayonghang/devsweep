@@ -1271,3 +1271,21 @@ fn compare_missing_paths_needs_the_opposite_parent_even_in_a_partial_scan() {
     );
     assert!(compare_snapshots(&before, &after, 1001).is_err());
 }
+
+#[test]
+fn cancel_after_tree_progress_prevents_publishing_completed_clean_coverage() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("ordinary.txt"), b"sample").unwrap();
+    let cancel = crate::process::FlagCancelObserver::new();
+    let outcome = analyze_path(
+        temp.path(),
+        Some(&cancel),
+        Some(&mut |_| cancel.request_cancel()),
+    )
+    .unwrap();
+    assert!(matches!(outcome, super::AnalyzeRunOutcome::Canceled { .. }));
+    assert_eq!(
+        outcome.snapshot().completeness,
+        AnalyzeCompleteness::Canceled
+    );
+}

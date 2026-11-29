@@ -449,13 +449,23 @@ pub fn analyze_path(
     };
     fs.coverage.downloads = crate::scan::downloads::AnalyzeFiles::for_scope(root);
     fs.coverage.observe_cargo_ancestors(root);
-    let mut outcome = analyze_with_fs(root, &fs, cancel, progress)?;
-    if let AnalyzeRunOutcome::Completed { snapshot } = &mut outcome {
+    let outcome = analyze_with_fs(root, &fs, cancel, progress)?;
+    let AnalyzeRunOutcome::Completed { mut snapshot } = outcome else {
+        return Ok(outcome);
+    };
+    let canceled = || cancel.is_some_and(CancelObserver::is_cancel_requested);
+    if !canceled() {
         let absolute = PathBuf::from(&snapshot.root.normalized);
-        super::coverage::CleanCoverage::for_observation(&absolute)
-            .annotate_global(&absolute, snapshot);
+        let coverage = super::coverage::CleanCoverage::for_observation(&absolute, cancel);
+        if !canceled() {
+            coverage.annotate_global(&absolute, &mut snapshot);
+        }
     }
-    Ok(outcome)
+    if canceled() {
+        snapshot.completeness = AnalyzeCompleteness::Canceled;
+        return Ok(AnalyzeRunOutcome::Canceled { snapshot });
+    }
+    Ok(AnalyzeRunOutcome::Completed { snapshot })
 }
 
 pub(crate) fn analyze_with_fs(
