@@ -256,10 +256,7 @@ fn cursor(home: &Path) -> Option<Versions> {
     for name in &names {
         match name.as_str() {
             "promote-staged.cmd"
-                if super::sha256_hex(&small_file(&root.join(name))?) == CURSOR_PROMOTE =>
-            {
-                ()
-            }
+                if super::sha256_hex(&small_file(&root.join(name))?) == CURSOR_PROMOTE => {}
             "replace.log" if plain_file(&root.join(name)) => (),
             _ => {
                 cursor_date(name)?;

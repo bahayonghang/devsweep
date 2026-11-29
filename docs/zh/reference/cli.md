@@ -54,7 +54,7 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 
 使用 `clean ai scan --provider github-copilot-cli` 扫描 Windows 版 Copilot CLI 包缓存，或使用 `--provider cursor-agent` 扫描独立安装的 Cursor Agent。可用绝对路径 `--home` 指定主目录。两个提供方只提供 `superseded_version` 类别。用 `--output` 保存扫描结果，再用 `clean ai plan --scan FILE --class superseded_version --output PLAN` 保存计划。预览后将当前摘要和确认参数交给 `clean ai execute`。通过 `clean ai recovery-list` 查看恢复包，使用 `clean ai restore-plan` 生成单独的恢复计划后重新预览。
 
-Copilot 默认缓存位于 `%LOCALAPPDATA%\copilot`。DevSweep 核对实际 Copilot 启动器的架构和内嵌产品版本，也支持指向本缓存的 `COPILOT_CLI_DIST_DIR`。保留选定版本、较新缓存和其他架构。Cursor Agent 的 Windows 安装器使用 `%LOCALAPPDATA%\cursor-agent\versions`。已核对的启动器按日期选择版本，最新日期有多个版本时保留全部。直接固定版本的两个别名必须一致。安装位置缺失、身份不明、被链接、锁定或处于暂存时，扫描不会给出候选。占用、不可读或未完成检查的版本继续保留。要清理其他可用旧版本，需重新扫描并预览新计划。
+Copilot 默认缓存位于 `%LOCALAPPDATA%\copilot`。DevSweep 核对实际 Copilot 启动器的架构和内嵌产品版本，也支持指向本缓存的 `COPILOT_CLI_DIST_DIR`。保留选定版本、较新缓存和其他架构。Cursor Agent 的 Windows 安装器使用 `%LOCALAPPDATA%\cursor-agent\versions`。已核对的启动器按日期选择版本，最新日期有多个版本时保留全部。直接固定版本的两个别名必须一致。安装位置缺失、身份不明、被链接、锁定或处于暂存时，扫描不会给出候选。占用、不可读或未完成检查的版本继续保留。单个版本最多检查 512 条路径，同一次提供方观察共用三分钟窗口。要清理其他可用旧版本，需重新扫描并预览新计划。
 
 ## Software
 
