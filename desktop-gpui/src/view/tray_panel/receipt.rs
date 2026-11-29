@@ -71,6 +71,11 @@ fn native_tray_receipt() {
                 p.name = format!("fixture-{id}.exe");
                 p.pid = id + 32;
                 p.cpu_basis_points_of_one_logical_core = 3300 - id * 450;
+                if id == 1 && std::env::var_os("DEVSWEEP_TRAY_CPU_FIXTURE").is_some() {
+                    p.name = "Render Worker.exe".into();
+                    p.cpu_basis_points_of_one_logical_core = 9400;
+                    p.sustained_cpu_since_unix_ms = Some(1_788_019_180_000);
+                }
                 p
             })
             .collect();

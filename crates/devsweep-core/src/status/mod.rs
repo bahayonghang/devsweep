@@ -50,7 +50,7 @@ pub use process_action::{
 pub use process_action_audit::{
     FileProcessActionAudit, ProcessActionAudit, RecordingProcessActionAudit,
 };
-pub use sampler::{LiveControl, StatusError, StatusSampler, spawn_live};
+pub use sampler::{LiveControl, StatusError, StatusSampler, spawn_live, spawn_live_with_window};
 pub use system::{cpu_utilization_basis_points, memory_from_physical};
 
 /// Snapshot rate window in milliseconds.
@@ -495,6 +495,9 @@ pub struct ProcessV1 {
     pub pid: u32,
     pub name: String,
     pub cpu_basis_points_of_one_logical_core: u32,
+    /// First above-threshold observation in a sustained live window, in Unix milliseconds.
+    #[serde(default)]
+    pub sustained_cpu_since_unix_ms: Option<u64>,
     pub private_bytes: u64,
     pub read_bytes_per_second: u64,
     pub write_bytes_per_second: u64,
@@ -643,6 +646,29 @@ pub fn capture_snapshot(
     cancel: Option<&dyn CancelObserver>,
 ) -> Result<StatusSnapshotV1, StatusError> {
     StatusSampler::default().snapshot(process_limit, cancel)
+}
+
+/// Threshold as a percentage of one logical processor and consecutive observation window.
+#[derive(Debug, Clone, Copy)]
+pub struct HighCpuWindow {
+    percent: u32,
+    seconds: u32,
+}
+
+impl HighCpuWindow {
+    pub fn new(percent: u32, seconds: u32) -> Option<Self> {
+        ((1..=6400).contains(&percent) && (1..=3600).contains(&seconds))
+            .then_some(Self { percent, seconds })
+    }
+}
+
+impl Default for HighCpuWindow {
+    fn default() -> Self {
+        Self {
+            percent: 80,
+            seconds: 12,
+        }
+    }
 }
 
 /// Live sampling request. The caller owns output and cancellation.

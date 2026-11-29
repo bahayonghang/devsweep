@@ -3435,6 +3435,16 @@ impl Session {
         }
         self.status_receiver = None;
         self.status_poll_request = None;
+        if let Some(snapshot) = self.status_snapshot.as_mut() {
+            use devsweep_core::status::AvailabilityV1;
+            if let AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. } =
+                &mut snapshot.processes
+            {
+                for row in &mut value.items {
+                    row.sustained_cpu_since_unix_ms = None;
+                }
+            }
+        }
         if self.status_subscribed {
             self.status_subscribed = false;
             self.status_subscription_stops = self.status_subscription_stops.saturating_add(1);

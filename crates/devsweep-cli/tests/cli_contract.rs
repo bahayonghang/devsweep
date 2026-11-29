@@ -1485,6 +1485,7 @@ mod status_v1_contract {
         pid: u32,
         name: String,
         cpu_basis_points_of_one_logical_core: u32,
+        sustained_cpu_since_unix_ms: Option<u64>,
         private_bytes: u64,
         read_bytes_per_second: u64,
         write_bytes_per_second: u64,
@@ -2196,6 +2197,8 @@ mod status_v1_contract {
                 name: item.take_nonempty_string("name")?,
                 cpu_basis_points_of_one_logical_core: item
                     .take_u32("cpu_basis_points_of_one_logical_core")?,
+                sustained_cpu_since_unix_ms: item
+                    .take_nullable_u64("sustained_cpu_since_unix_ms")?,
                 private_bytes: item.take_u64("private_bytes")?,
                 read_bytes_per_second: item.take_u64("read_bytes_per_second")?,
                 write_bytes_per_second: item.take_u64("write_bytes_per_second")?,
@@ -2887,6 +2890,19 @@ mod status_v1_contract {
         assert!(decode_stream(&lines.join("\n")).is_err());
     }
 }
+#[test]
+fn status_live_rejects_invalid_sustained_cpu_thresholds_before_sampling() {
+    for (option, value) in [
+        ("--high-cpu-percent", "0"),
+        ("--high-cpu-percent", "6401"),
+        ("--high-cpu-seconds", "0"),
+        ("--high-cpu-seconds", "3601"),
+    ] {
+        let r = devsweep(&["status", "live", option, value, "--format", "ndjson"]);
+        assert_eq!(r.status.code(), Some(2), "{option} {value}");
+    }
+}
+
 #[test]
 fn compare_saved_snapshots_reports_exact_changes_and_refuses_unknown_identity() {
     let tmp = TempDir::new().unwrap();
