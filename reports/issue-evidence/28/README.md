@@ -72,3 +72,10 @@ cargo test --locked -p devsweep-cli --test provider_authority owner_cache::analy
 ```
 
 The Downloads check queries the current Windows account’s folder location. The installer observations and all recorded trash moves use temporary fixture files. The native probe is opt-in because an account can have a missing or inconsistent Downloads registration.
+
+
+The 90-day overview fixture `old_downloads_measure_the_redirected_folder_only_by_mtime` put five old bytes under the conventional home path and three in the redirected Downloads folder. The original projection selected the conventional path. The updated row reported three bytes as a lower bound and excluded a recently modified file. It kept the Analyze destination, with neither a Clean rule nor a selection. A missing redirected folder omitted the row; an invalid registration produced unknown size with no path. Explicitly substituted profile directories stay isolated from the signed-in account's folders during the CLI and desktop fixtures.
+
+```sh
+cargo test --locked -p devsweep-core --lib analysis::overview::tests::
+```

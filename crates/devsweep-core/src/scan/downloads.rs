@@ -47,6 +47,18 @@ impl AnalyzeFiles {
     }
 }
 
+/// Supplies only a location to the mtime-based storage overview.
+pub(crate) fn overview_folder(home: Option<&Path>) -> Result<Option<std::path::PathBuf>> {
+    #[cfg(windows)]
+    {
+        native::overview_folder(home).map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(home.map(|home| home.join("Downloads")))
+    }
+}
+
 /// Reads Downloads only when a caller explicitly selects this scope.
 pub fn scan(cancel: Option<&dyn CancelObserver>) -> Result<ScanReportRunOutcome> {
     if cancel.is_some_and(CancelObserver::is_cancel_requested) {
@@ -134,7 +146,7 @@ mod native {
         core::{GUID, PCWSTR},
     };
     use windows_sys::Win32::UI::Shell::{
-        FOLDERID_Downloads, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+        FOLDERID_Downloads, FOLDERID_Profile, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
     };
 
     const AGE: Duration = Duration::from_secs(14 * 24 * 3600);
@@ -157,7 +169,7 @@ mod native {
         if let Some(root) = FOLDER.with(|v| v.borrow().clone()) {
             return FolderLocation::Verified(root);
         }
-        match (shell_folder(), registered_folder()) {
+        match (shell_folder(&FOLDERID_Downloads), registered_folder()) {
             (Ok(root), Ok(None)) => FolderLocation::Verified(root),
             (Ok(root), Ok(Some(registered))) if paths_equal(&root, &registered) => {
                 FolderLocation::Verified(root)
@@ -220,12 +232,30 @@ mod native {
 
     pub(super) fn known_folder() -> Result<PathBuf> {
         match folder_location() {
-            FolderLocation::Verified(root) => Ok(root),
-            FolderLocation::Uncertain(_) => bail!("Downloads location unavailable or changed"),
+            FolderLocation::Verified(root) if root.is_absolute() && root.parent().is_some() => {
+                Ok(root)
+            }
+            _ => bail!("Downloads location unavailable or changed"),
         }
     }
 
-    fn shell_folder() -> Result<PathBuf> {
+    pub(super) fn overview_folder(home: Option<&Path>) -> Result<PathBuf> {
+        #[cfg(test)]
+        if FOLDER.with(|v| v.borrow().is_some()) {
+            return known_folder();
+        }
+
+        // A process can explicitly use a different profile directory (for example,
+        // a portable environment). Keep observations inside that supplied home.
+        if let Some(home) = home
+            && !paths_equal(home, &shell_folder(&FOLDERID_Profile)?)
+        {
+            return Ok(home.join("Downloads"));
+        }
+        known_folder()
+    }
+
+    fn shell_folder(id: &windows_sys::core::GUID) -> Result<PathBuf> {
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
         use windows_sys::Win32::{
             Security::{TOKEN_DUPLICATE, TOKEN_QUERY},
@@ -248,7 +278,7 @@ mod native {
         // SAFETY: the shell allocates the terminated string for the current user.
         let result = unsafe {
             SHGetKnownFolderPath(
-                &FOLDERID_Downloads,
+                id,
                 KF_FLAG_DONT_VERIFY as u32,
                 token.as_raw_handle(),
                 &mut out,
@@ -531,6 +561,8 @@ mod native {
         fn resolve_current_downloads_without_listing_entries() {
             let root = known_folder().expect("current user's verified Downloads known folder");
             assert!(root.is_absolute() && root.parent().is_some());
+            let profile = shell_folder(&FOLDERID_Profile).expect("current Windows profile");
+            assert_eq!(overview_folder(Some(&profile)).unwrap(), root);
             println!("Verified Downloads location: {}", root.display());
         }
 

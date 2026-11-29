@@ -225,6 +225,48 @@ fn safe_dir(path: &Path) -> bool {
         .is_ok_and(|entry| entry.is_dir && entry.safety == PathSafety::Safe)
 }
 
+fn containing_location(
+    path: &Path,
+    home: Option<&Path>,
+    appdata: &[PathBuf],
+) -> Option<OverviewLocation> {
+    if appdata.iter().any(|p| path_is_within(p, path)) {
+        Some(OverviewLocation::AppData)
+    } else if home.is_some_and(|p| path_is_within(p, path)) {
+        Some(OverviewLocation::Home)
+    } else {
+        None
+    }
+}
+
+fn old_downloads_row(
+    home: Option<&Path>,
+    appdata: &[PathBuf],
+    cutoff: SystemTime,
+) -> Option<AnalyzeOverviewRowV1> {
+    let (path, size) = match crate::scan::downloads::overview_folder(home) {
+        Ok(Some(path)) => {
+            let size = measure(&path, Filter::Old(cutoff))?;
+            (Some(path), size)
+        }
+        Ok(None) => return None,
+        Err(_) => (None, OverviewSize::Unknown),
+    };
+    let included_in = path
+        .as_deref()
+        .and_then(|p| containing_location(p, home, appdata));
+    Some(AnalyzeOverviewRowV1 {
+        location: OverviewLocation::OldDownloads,
+        path,
+        additional_paths: Vec::new(),
+        size,
+        mode: OverviewMode::Analyze,
+        rule_id: None,
+        included_in,
+        additive: false,
+    })
+}
+
 /// Observes current-user locations. An unreadable location stays visible as unknown.
 pub fn analyze_overview() -> AnalyzeOverviewV1 {
     use OverviewLocation::*;
@@ -287,18 +329,18 @@ pub fn analyze_overview() -> AnalyzeOverviewV1 {
             additive: true,
         });
     }
+    let cutoff = SystemTime::now() - Duration::from_secs(90 * 86400);
+    if let Some(downloads) = old_downloads_row(home.as_deref(), &appdata_roots, cutoff) {
+        rows.push(downloads);
+    }
     let mut add = |location, path: PathBuf, filter, mode: OverviewMode, rule: Option<&str>| {
         let Some(size) = measure(&path, filter) else {
             return;
         };
         let included_in = if location == Home {
             None
-        } else if appdata_roots.iter().any(|p| path_is_within(p, &path)) {
-            Some(AppData)
-        } else if home.as_ref().is_some_and(|p| path_is_within(p, &path)) {
-            Some(Home)
         } else {
-            None
+            containing_location(&path, home.as_deref(), &appdata_roots)
         };
         let row = AnalyzeOverviewRowV1 {
             location,
@@ -321,14 +363,6 @@ pub fn analyze_overview() -> AnalyzeOverviewV1 {
             Home,
             home.clone(),
             Filter::Except(&appdata_roots),
-            OverviewMode::Analyze,
-            None,
-        );
-        let cutoff = SystemTime::now() - Duration::from_secs(90 * 86_400);
-        add(
-            OldDownloads,
-            home.join("Downloads"),
-            Filter::Old(cutoff),
             OverviewMode::Analyze,
             None,
         );
@@ -410,6 +444,53 @@ pub fn analyze_overview() -> AnalyzeOverviewV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn old_downloads_measure_the_redirected_folder_only_by_mtime() {
+        use crate::scan::downloads::set_fixture_folder;
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                set_fixture_folder(None);
+            }
+        }
+        let temp = tempfile::TempDir::new().unwrap();
+        let home = temp.path().join("profile");
+        let decoy = home.join("Downloads");
+        let actual = temp.path().join("redirected");
+        fs::create_dir_all(&decoy).unwrap();
+        fs::create_dir_all(&actual).unwrap();
+        let cutoff = SystemTime::now() - Duration::from_secs(90 * 86400);
+        for (path, data) in [
+            (decoy.join("old"), &b"decoy"[..]),
+            (actual.join("archive.any"), &b"old"[..]),
+        ] {
+            fs::write(&path, data).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(cutoff - Duration::from_secs(1))
+                .unwrap();
+        }
+        fs::write(actual.join("today.msi"), b"recent").unwrap();
+        let _reset = Reset;
+        set_fixture_folder(Some(actual.clone()));
+        let observe = || old_downloads_row(Some(&home), &[], cutoff);
+        let row = observe().unwrap();
+        assert_eq!(row.path.as_deref(), Some(actual.as_path()));
+        assert_eq!(row.size, OverviewSize::LowerBound { bytes: 3 });
+        assert_eq!(row.included_in, None);
+        assert_eq!(row.mode, OverviewMode::Analyze);
+        assert_eq!(row.rule_id, None);
+        set_fixture_folder(Some(temp.path().join("missing")));
+        assert!(observe().is_none());
+        set_fixture_folder(Some(PathBuf::from("invalid-relative-registration")));
+        let unknown = observe().unwrap();
+        assert_eq!(unknown.size, OverviewSize::Unknown);
+        assert!(unknown.path.is_none());
+    }
 
     #[test]
     fn recently_modified_files_do_not_inflate_the_old_download_lower_bound() {
