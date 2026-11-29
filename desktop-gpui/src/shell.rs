@@ -6261,6 +6261,62 @@ mod tests {
                 .any(|r| r.rule_id == "node.next_cache" && r.selectable())
         );
         source.clean_begin_review();
+        show_native_project_review(source, language, theme);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "isolated native project artifact review"]
+    fn native_generated_project_review() {
+        let root = PathBuf::from(std::env::var_os("DEVSWEEP_GENERATED_ROOT").unwrap());
+        assert!(root.starts_with(std::env::temp_dir()));
+        assert!(
+            root.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("devsweep-generated-")
+        );
+        let scene = std::env::var("DEVSWEEP_GENERATED_REVIEW").unwrap();
+        let (language, theme) = scene.split_once(':').unwrap();
+        let mut source = Session::unbacked();
+        source.set_scan_roots(vec![root.display().to_string()]);
+        assert!(source.request_project_rows());
+        drain_until_idle(&mut source);
+        source.clean_begin_review();
+        let rows = source.clean.rows().to_vec();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .all(|row| !row.selected_by_default && !source.clean.is_selected(&row.id))
+        );
+        let inspect = rows.iter().find(|r| r.rule_id == "zig.out").unwrap();
+        assert!(!source.clean_click_row(&inspect.id));
+        assert!(!source.clean_preview_selection());
+        let vendor = rows
+            .iter()
+            .find(|r| r.rule_id == "composer.vendor")
+            .unwrap();
+        assert!(source.clean_click_row(&vendor.id));
+        assert!(source.clean_preview_selection());
+        let mut dispatched = Vec::new();
+        assert!(source.clean_confirm_execute_with(
+            |_: &mut Session, start: CleanExecutionStart| {
+                dispatched.extend(start.selected);
+                true
+            }
+        ));
+        assert_eq!(dispatched.len(), 1);
+        assert_eq!(dispatched[0].as_str(), vendor.id);
+        let mut live = Session::unbacked();
+        live.set_scan_roots(vec![root.display().to_string()]);
+        assert!(live.request_project_rows());
+        drain_until_idle(&mut live);
+        live.clean_begin_review();
+        show_native_project_review(live, language, theme);
+    }
+
+    #[cfg(windows)]
+    fn show_native_project_review(mut source: Session, language: &str, theme: &str) {
         source.set_locale(match language {
             "en" => Locale::En,
             "zh" => Locale::ZhCn,

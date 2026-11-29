@@ -392,6 +392,15 @@ impl ProjectScanner {
                 }
             };
             let path = entry.path();
+            if path.to_str().is_none() {
+                state.diagnostics.push(scan_diagnostic(
+                    ScanDiagnosticStage::Discovery,
+                    dir.to_path_buf(),
+                    ScanDiagnosticOutcome::Skipped,
+                    format!("unrepresentable project entry: {:?}", entry.file_name()),
+                ));
+                continue;
+            }
             let metadata = match fs::symlink_metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(error) => {
@@ -658,13 +667,21 @@ impl ProjectScanner {
         cancel: Option<&Arc<FlagCancelObserver>>,
         on_target: TargetObserver<'_>,
     ) -> Vec<PathBuf> {
-        let mut proven_paths = Vec::new();
+        let mut claimed_paths = Vec::new();
         for rule in crate::rules::GENERATED_PROJECT_RULES {
             if cancel.is_some_and(|flag| flag.is_cancel_requested()) {
                 break;
             }
             let path = dir.join(rule.relative);
-            if !is_real_dir(&path, self.reparse_probe.as_ref()) {
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let reviewed = crate::rules::project_layouts::has_tool_layout(rule.id);
+            let safety = inspect_path_no_follow(&path, &metadata, self.reparse_probe.as_ref());
+            if !metadata.is_dir() && matches!(safety, PathSafety::Safe) {
+                continue;
+            }
+            if !reviewed && !matches!(safety, PathSafety::Safe) {
                 continue;
             }
             let marker = match crate::rules::generated_marker(dir, rule, cancel) {
@@ -685,6 +702,16 @@ impl ProjectScanner {
                     continue;
                 }
             };
+            if !matches!(safety, PathSafety::Safe) {
+                state.diagnostics.push(scan_diagnostic(
+                    ScanDiagnosticStage::Discovery,
+                    dir.to_path_buf(),
+                    ScanDiagnosticOutcome::Skipped,
+                    format!("{}: unsafe artifact path", rule.id),
+                ));
+                claimed_paths.push(path);
+                continue;
+            }
             let proof = crate::rules::validate_generated_artifact_with_cancel(dir, rule, cancel);
             let mut target = build_path_target_with_probe(
                 PathTargetInput {
@@ -705,19 +732,21 @@ impl ProjectScanner {
                 cancel,
                 self.reparse_probe.as_ref(),
             );
-            match proof {
-                Ok(()) => proven_paths.push(path),
-                Err(error) => {
-                    target.action = CleanAction::NoopInspectOnly;
-                    target.sizing_warnings.push(crate::model::SizingWarning {
-                        kind: crate::model::SizingWarningKind::PathUnresolved,
-                        detail: format!("cleanup unavailable: {error}"),
-                    });
-                }
+            // Once the tool root claims a layout, retain its whole footprint on
+            // refusal. A copied module or nested checkout cannot grant a child action.
+            if proof.is_ok() || reviewed {
+                claimed_paths.push(path);
+            }
+            if let Err(error) = proof {
+                target.action = CleanAction::NoopInspectOnly;
+                target.sizing_warnings.push(crate::model::SizingWarning {
+                    kind: crate::model::SizingWarningKind::PathUnresolved,
+                    detail: format!("cleanup unavailable: {error}"),
+                });
             }
             push_observed_target(state.targets, target, on_target);
         }
-        proven_paths
+        claimed_paths
     }
 }
 
@@ -735,6 +764,28 @@ fn normalize_scan_roots(
             std::env::current_dir()?.join(root)
         };
         let root = &absolute;
+        if root.to_str().is_none() {
+            let detail = format!("unrepresentable selected project root: {root:?}");
+            let parent = root
+                .ancestors()
+                .find(|path| path.to_str().is_some())
+                .unwrap_or(Path::new(""));
+            diagnostics.push(scan_diagnostic(
+                ScanDiagnosticStage::Discovery,
+                parent.to_path_buf(),
+                ScanDiagnosticOutcome::Skipped,
+                detail.clone(),
+            ));
+            coverage.push(ScanCoverage {
+                id: format!("{root:?}"),
+                scope: ScanCoverageScope::Project,
+                path: None,
+                status: ScanCoverageStatus::Skipped,
+                target_count: 0,
+                detail,
+            });
+            continue;
+        }
         // Validate components from the volume down. A saved parent may since
         // have been replaced with a junction pointing outside the reviewed tree.
         let invalid = root

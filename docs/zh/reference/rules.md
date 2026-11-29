@@ -26,6 +26,21 @@ python.pytest_cache
 python.__pycache__
 ```
 
+### 工具生成的项目目录
+
+项目产物默认均不勾选。下列规则均为中风险，须核实项目标记、生成内容、Git 已忽略且未跟踪，并通过完整的安全检查。扫描只读，不运行项目构建脚本。内容证据不足时，路径安全的目录只供查看。目标路径是链接时仅记录扫描覆盖。含嵌套仓库、密钥或已跟踪文件的目录不能移动。
+
+| 规则及目录 | 核验证据 | 清理代价 |
+| --- | --- | --- |
+| `dart.tool` · `.dart_tool/` | Pub v2 包配置指回 `pubspec.yaml` 声明的当前包。 | 需要再运行 `dart pub get`。 |
+| `zig.cache` · `.zig-cache/` | Zig 0.14.1 清单记录的内容散列同时匹配本项目的 `build.zig` 和 `o/<hash>/dependencies.zig`。 | 下次构建需要重新编译。 |
+| `zig.out` · `zig-out/` | 标准 Zig 安装目录缺少关联本项目与全部安装文件的完整清单。 | 实际构建生成的安装目录也只供查看。 |
+| `terragrunt.cache` · `.terragrunt-cache/` | 仅识别 `terragrunt.hcl` 指定的单一本地来源，且模块只含一个 `main.tf`。下载记录、来源版本和副本均须匹配。远程模块、混合状态及其他布局只读。 | 下次运行会重新复制模块。 |
+| `node.expo` · `.expo/` | 项目声明 Expo，设备记录含有效的安装标识与使用时间。 | 重置本地开发会话。 |
+| `android.cxx` · `.cxx/` | Android 模块脚本声明外部 CMake 构建，缓存关联本模块源码、变体目录与 ABI。 | 原生代码需要重新配置和编译。 |
+| `swift.build` · `.build/` | SwiftPM 工作区状态和构建清单指向本包的 `Package.swift`。含链接的检出目录或输出别名只读。 | 需要重新构建。 |
+| `composer.vendor` · `vendor/` | 存在 `composer.json`，且 Composer 生成的 `autoload.php` 和 `composer/autoload_real.php` 引用同一加载器类。 | 重新安装依赖可能产生网络开销。 |
+
 ## 全局提供方与缓存
 
 受支持的全局提供方规则包括 npm、pip、pnpm 和 Yarn 缓存命令，以及部分 Go、Gradle、

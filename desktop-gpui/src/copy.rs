@@ -863,6 +863,9 @@ pub fn clean_row_rebuild_cost(locale: Locale, rule_id: &str) -> String {
             Locale::ZhCn => format!("重建：{cost}"),
         };
     }
+    if let Some(note) = devsweep_core::rules::project_artifact_note(rule_id, language) {
+        return note.to_owned();
+    }
     let text = match locale {
         Locale::En => match rule_id {
             "python.pytest_cache" => "pytest recreates it on the next test run.",

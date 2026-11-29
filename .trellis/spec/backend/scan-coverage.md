@@ -162,3 +162,8 @@ Wrong: `targets.is_empty()` implies complete coverage or successful cleanup.
 Correct: show completed-plan targets together with the recorded health and
 coverage; execution outcomes come from the executor's separate result. A scope
 entry never substitutes for a validated intent and live preview digest.
+
+
+## Tool-generated project output
+
+The eight project layouts documented in [Rules](../../../docs/reference/rules.md#generated-project-directories) use opt-in selection. A missing project marker yields no matching row. An unsafe target path contributes only to coverage. A recognized root with insufficient generated evidence has inspection intent. Descending into refused output must never promote a nested copy to a cleanup target. Reuse the same generated-content validator at preview and immediately before moving. Ordinary Zig install trees remain inspection-only even when a saved document claims a trash intent.

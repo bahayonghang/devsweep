@@ -8,6 +8,8 @@
 mod configuration;
 mod definitions;
 mod generated;
+pub(crate) mod project_layouts;
+pub use project_layouts::project_artifact_note;
 mod registry;
 pub(crate) mod windows_caches;
 
@@ -298,8 +300,20 @@ pub fn rule_catalogue() -> Vec<RuleDoc> {
         });
     }
     for rule in GENERATED_PROJECT_RULES {
-        docs.push(RuleDoc { id: rule.id, ecosystem: rule.ecosystem.clone(), scope: RuleScope::Project,
-            risk: RiskLevel::Medium, action: "trash", summary: "Generated project output; marker, generated-content and untracked/ignored proof required; rebuild may be costly" });
+        let summary = project_artifact_note(rule.id, crate::presentation_settings::PresentationLanguageTag::En)
+            .unwrap_or("Generated project output; marker, generated-content and untracked/ignored proof required; rebuild may be costly");
+        docs.push(RuleDoc {
+            id: rule.id,
+            ecosystem: rule.ecosystem.clone(),
+            scope: RuleScope::Project,
+            risk: RiskLevel::Medium,
+            action: if rule.id == "zig.out" {
+                "inspect only"
+            } else {
+                "trash"
+            },
+            summary,
+        });
     }
     docs.extend(definitions::PROVIDER_RULE_DOCS.iter().cloned());
 

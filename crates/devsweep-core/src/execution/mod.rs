@@ -1235,6 +1235,13 @@ mod tests {
                     .find(|target| target.rule_id == rule.id)
                     .unwrap_or_else(|| panic!("{} missing", rule.id));
                 assert!(!selected.selected_by_default);
+                if rule.id == "zig.out" {
+                    assert!(matches!(
+                        selected.intent,
+                        crate::model::CleanupIntent::InspectOnly { .. }
+                    ));
+                    continue;
+                }
                 assert!(
                     matches!(
                         selected.intent,
