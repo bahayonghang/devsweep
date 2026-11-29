@@ -34,7 +34,7 @@ impl BoundFile {
     pub(super) fn read_bounded(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
         let (_path, held) =
             crate::filesystem::hold_local_path(path, &SystemPathReparseProbe).ok()?;
-        let file = held.first()?;
+        let file = held.last()?;
         let metadata = file.metadata().ok()?;
         if !metadata.is_file() || metadata.len() > max_bytes {
             return None;
@@ -46,7 +46,7 @@ impl BoundFile {
 
     fn fingerprint(path: PathBuf, mut held: Vec<File>) -> Result<Self, ()> {
         #[cfg(windows)]
-        let mut file = held.first().ok_or(())?.try_clone().map_err(|_| ())?;
+        let mut file = held.last().ok_or(())?.try_clone().map_err(|_| ())?;
         #[cfg(not(windows))]
         let mut file = std::fs::OpenOptions::new()
             .read(true)
@@ -131,6 +131,20 @@ fn reparse_introduced_before_names_are_retained_is_refused() {
         assert!(BoundFile::open_with_probe(&path, &probe).is_err());
     }
     assert!(BoundFile::open(&path).is_ok());
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn bounded_reads_use_the_verified_leaf_and_its_physical_length() {
+    let dir = crate::test_support::tempdir().unwrap();
+    let manifest = dir.path().join("AppxManifest.xml");
+    let bytes = b"<Package/>";
+    std::fs::write(&manifest, bytes).unwrap();
+    assert_eq!(
+        BoundFile::read_bounded(&manifest, bytes.len() as u64).as_deref(),
+        Some(bytes.as_slice())
+    );
+    assert!(BoundFile::read_bounded(&manifest, bytes.len() as u64 - 1).is_none());
 }
 
 #[cfg(all(test, windows))]

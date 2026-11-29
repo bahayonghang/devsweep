@@ -11,3 +11,9 @@ Windows x64 acceptance on 2026-11-29 used a production CLI and three upstream Wi
 `cargo test --locked -p devsweep-cli --test provider_authority` exercised unknown native recorders named `deno`, `mise` and `dotnet` through the shipping CLI. The baseline invoked the first recorder during scan. The corrected resolver reported all three as unsupported with zero targets, version queries and cleanup calls. A separate integration harness explicitly enabled the Cargo-built recorder for positive saved-plan replay. Replacing the recorded .NET or mise image at the same path after preview refused the old plan before any new query.
 
 `cargo test --locked -p devsweep-core --lib native_provider_is_retained_against_replacement_during_queries` exercised real Windows sharing semantics. Opening the image for writing or renaming its parent failed while the validation handles were retained and succeeded after release. The reviewed artifacts establish Windows support. Unix uses coverage-only handling for these three native providers.
+
+## Windows physical path binding
+
+On baseline `4f4b2d27bf993559cbb608ad316c043f5fa6648a`, a temporary directory still admitted a handle with DELETE access when its child was inspected. Reversing the walk alone still admitted that handle. The fixed walk acquired a directory data-access handle and checked its physical attributes before inspecting the child. An ordinary file observation paired with a physical directory handle was refused. The verified final handle returned the exact fixture bytes.
+
+`cargo test --locked -p devsweep-core --lib filesystem::local_path` ran both regressions. The Software test group exercised the shared file binding and bounded manifest reads. The production CLI repeated the three Windows release checks above, including the post-preview mise protection.
