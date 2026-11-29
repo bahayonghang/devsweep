@@ -460,6 +460,14 @@ impl LiveBindings {
 fn live_bindings(targets: &[&ValidatedTarget], preview: bool) -> Result<LiveBindings> {
     let mut browser_registrations = BTreeMap::new();
     for target in targets {
+        if target.rule_id() == crate::scan::downloads::RULE {
+            let path = target
+                .target()
+                .path
+                .as_deref()
+                .ok_or_else(|| anyhow!("Downloads installer path missing"))?;
+            crate::scan::downloads::validate(path, &target.target().id)?;
+        }
         if let Some(family) = crate::rules::windows_cache_family(target.rule_id())
             && (preview || !family.uses_file_occupancy())
         {
@@ -940,8 +948,10 @@ where
             }
 
             // A holder or replacement can appear during the durable started write.
-            // Recheck the entire shader leaf, including its saved identity, at dispatch.
-            let outcome = if is_shader_leaf(validated_target) {
+            // Recheck live eligibility and saved identity before either path is handed to trash.
+            let outcome = if is_shader_leaf(validated_target)
+                || validated_target.rule_id() == crate::scan::downloads::RULE
+            {
                 match self.safety.authorize(validated_target, &auth_context) {
                     Ok(live) => self.dispatch_authorized(&live, target, cancel.as_deref()),
                     Err(denial) => Ok(ActionStatus::Skipped {

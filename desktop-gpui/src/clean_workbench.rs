@@ -70,6 +70,8 @@ pub enum CleanScope {
     Global,
     /// Explicit projects plus globals only after a fresh confirmation.
     All,
+    /// Direct Windows Installer files in the Downloads known folder.
+    Downloads,
 }
 
 /// Requested scope and one-shot global consent stay separate. Desktop roots
@@ -79,7 +81,7 @@ pub fn clean_scan_options(
     confirmed_global: bool,
     roots: Vec<PathBuf>,
 ) -> Option<ScanOptions> {
-    let projects = scope != CleanScope::Global;
+    let projects = scope.uses_projects();
     if projects && roots.is_empty() {
         return None;
     }
@@ -88,17 +90,21 @@ pub fn clean_scan_options(
     }
     Some(ScanOptions {
         include_projects: projects,
-        include_global: scope != CleanScope::Project && confirmed_global,
+        include_global: matches!(scope, CleanScope::Global | CleanScope::All) && confirmed_global,
         roots: if projects { roots } else { Vec::new() },
     })
 }
 
 impl CleanScope {
+    pub fn uses_projects(self) -> bool {
+        matches!(self, Self::Project | Self::All)
+    }
     pub fn id(self) -> &'static str {
         match self {
             Self::Project => "project",
             Self::Global => "global",
             Self::All => "all",
+            Self::Downloads => "downloads",
         }
     }
 }
@@ -1688,6 +1694,14 @@ pub fn scan_clean_rows(
         },
         Some(cancel),
     );
+    scan_payload_from_run(run)
+}
+
+pub fn scan_download_rows(cancel: &FlagCancelObserver) -> CleanScanPayload {
+    scan_payload_from_run(devsweep_core::scan::downloads::scan(Some(cancel)))
+}
+
+fn scan_payload_from_run(run: anyhow::Result<ScanReportRunOutcome>) -> CleanScanPayload {
     match run {
         Ok(ScanReportRunOutcome::Completed(report)) => scan_payload_from_report(report),
         Ok(ScanReportRunOutcome::Canceled) => CleanScanPayload {

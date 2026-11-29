@@ -16,7 +16,7 @@ under its own contracts; this desktop flow does not confirm commands.
 `clean_workbench.rs` owns these desktop projections:
 
 ```rust
-pub enum CleanScope { Project, Global, All }
+pub enum CleanScope { Project, Global, All, Downloads }
 pub fn clean_scan_options(
     scope: CleanScope,
     confirmed_global: bool,
@@ -36,6 +36,12 @@ preview snapshot; view code only projects that state.
   fresh confirmation. Unconfirmed All scans projects only and explains the
   omitted global scope; confirmed All enables both flags for one scan. A rescan
   cannot silently reuse global consent.
+- Downloads requires its own scan request in CLI or desktop. Global and All
+  omit Downloads. Use the current user's Windows known folder, accept only idle
+  direct MSI files at least 14 days old by both creation and last write, and
+  start every row unchecked. Preview and confirmed dispatch recheck the
+  folder and file identities, both times, MSI content and occupancy. Apply
+  ordinary root and user protections to the move.
 - Command and InspectOnly targets remain visible as review-only. Exclude them
   from recommended recycle capacity and every selection path, including row,
   group, recommended selection, saved preview and execution. Preserve their

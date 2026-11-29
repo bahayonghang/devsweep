@@ -6,6 +6,7 @@ roadmap. Rejected actions stay rejected.
 | Capability | Surface | Authority | Result | Notes |
 | --- | --- | --- | --- | --- |
 | Clean scan | CLI / TUI / Desktop | Observation only | Plan candidates + health | Dry-run by default. JSON is not executable. |
+| Downloads installer review (C5) | Explicit CLI or desktop Clean scope | Known folder, idle direct MSI, bound file identity and both timestamps at least 14 days old | Unchecked candidates for the saved-plan and Recycle Bin workflow | Global and All omit personal Downloads. Recycle Bin emptying remains outside DevSweep. |
 | Clean plan / preview | CLI / TUI / Desktop | Saved v2 plan + live digest | Digest, no side effects | Inspect-only rows cannot be selected. |
 | Clean execute | CLI / TUI / Desktop | Plan + digest + `--confirm` | Trash or trusted command | Permanent delete is disabled. Recycle Bin emptying is outside DevSweep. |
 | Owner cache commands | Clean global scan, plan, preview and execute | Live provider, configuration and reviewed footprint | Conda tarballs, Poetry PyPI, distinct NuGet HTTP/temp, verified mise and Corepack caches | Deno mixed storage is coverage only. See [owner command footprints](reference/rules.md#owner-commands-and-their-footprints). |

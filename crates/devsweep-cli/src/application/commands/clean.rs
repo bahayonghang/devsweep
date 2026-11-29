@@ -59,7 +59,16 @@ fn run_scan(command: &CleanScanCommand, locale: Locale, cli: &Cli) -> Result<(),
     };
     let mut progress = |_event| {};
     let sweeper = Sweeper::default().with_progress_policy(ScanProgressPolicy::TerminalOnly);
-    let report = if let Some(target_id) = &command.rescan_target {
+    let report = if command.scope == CleanScope::Downloads {
+        match devsweep_core::scan::downloads::scan(None)
+            .map_err(|error| map_anyhow("scan_failed", error))?
+        {
+            devsweep_core::scan::ScanReportRunOutcome::Completed(report) => report,
+            devsweep_core::scan::ScanReportRunOutcome::Canceled => {
+                return Err(ApplicationError::failed("scan_canceled", "scan canceled"));
+            }
+        }
+    } else if let Some(target_id) = &command.rescan_target {
         sweeper
             .full_scan_report_rescanning_target(
                 &options,

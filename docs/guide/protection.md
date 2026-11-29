@@ -27,3 +27,5 @@ the stored protection is meaningful and canonical.
 
 If the protection list cannot be loaded, DevSweep fails closed rather than
 pretending no paths are protected.
+
+Protect the Downloads folder to block moves of all its installers, or protect an individual file to keep it in place. Desktop review shows protected candidates as read-only. The executor checks user protections before moving a selected installer.

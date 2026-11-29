@@ -684,6 +684,11 @@ pub fn clean_group_title(
         TargetKind::DependencyDirectory => pick(locale, "Dependencies", "依赖目录"),
         TargetKind::VirtualEnv => pick(locale, "Environment", "虚拟环境"),
         TargetKind::TestCache => pick(locale, "Test cache", "测试缓存"),
+        TargetKind::InstallerPackage => pick(
+            locale,
+            "Windows Installer package",
+            "Windows Installer 安装包",
+        ),
         TargetKind::ToolCache => pick(locale, "Tool cache", "工具缓存"),
     };
     format!("{ecosystem} · {kind}")
@@ -2283,6 +2288,11 @@ pub fn optimize_class_label(locale: Locale, class: &str) -> &'static str {
 #[must_use]
 pub fn clean_scope_detail(locale: Locale, scope: &str) -> &'static str {
     match scope {
+        "downloads" => pick(
+            locale,
+            "Review idle Windows Installer files at least 14 days old directly inside Downloads. Select individual files to preview a move to the Recycle Bin.",
+            "审阅下载目录中至少 14 天未变动且空闲的 Windows Installer 安装包。逐个选中后可预览移入回收站。",
+        ),
         "all" => pick(
             locale,
             "Explicit project folders. Global caches are included only after a new confirmation.",

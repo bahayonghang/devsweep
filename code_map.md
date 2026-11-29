@@ -67,6 +67,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-core/src/process/provider_dispatch.rs` - native provider dispatch and closed Windows Node-shim identities without shell execution.
 - `crates/devsweep-core/src/scan/mod.rs` - `Sweeper` merge/progress/report interface and sole
   production ranking call site.
+- `crates/devsweep-core/src/scan/downloads.rs` - opt-in Windows Downloads review and live MSI, age, identity and occupancy checks.
 - `crates/devsweep-core/src/scan/ranking.rs` - pure ordering and conservative default selection.
 - `crates/devsweep-core/src/scan/project/mod.rs` - marker-first traversal, diagnostics, and reviewed
   target rescan.
