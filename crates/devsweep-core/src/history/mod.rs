@@ -339,6 +339,17 @@ pub(crate) fn list_history_at(
         let (status, records) = read_domain_store(paths, domain)?;
         stores.push(status);
         operations.extend(summaries_from(domain, &records));
+        if domain == HistoryDomain::Software {
+            let mut batches = BTreeMap::<&str, Vec<&crate::software::UpdateBatchRecord>>::new();
+            for row in records.iter().filter_map(software_batch_record) {
+                batches.entry(&row.item.batch_id).or_default().push(row);
+            }
+            operations.extend(
+                batches
+                    .into_iter()
+                    .map(|(id, rows)| software_batch_summary(id, rows)),
+            );
+        }
     }
     operations.sort_by(|left, right| {
         right
@@ -372,11 +383,20 @@ pub(crate) fn show_history_at(
             .filter(|row| {
                 record_operation_id(row).as_deref() == Some(operation_id)
                     || optimize_batch_id(row) == Some(operation_id)
+                    || software_batch_record(row).is_some_and(|r| r.item.batch_id == operation_id)
             })
             .collect();
         if !matched.is_empty() {
             let summaries = summaries_from(domain, &matched);
             let summary = if matched
+                .iter()
+                .any(|r| software_batch_record(r).is_some_and(|s| s.item.batch_id == operation_id))
+            {
+                software_batch_summary(
+                    operation_id,
+                    matched.iter().filter_map(software_batch_record).collect(),
+                )
+            } else if matched
                 .iter()
                 .any(|row| optimize_batch_id(row) == Some(operation_id))
             {
@@ -397,6 +417,63 @@ pub(crate) fn show_history_at(
             operation_id: operation_id.to_string(),
             stores_incomplete,
         }),
+    }
+}
+
+fn software_batch_record(row: &HistoryRecordV1) -> Option<&crate::software::UpdateBatchRecord> {
+    match row {
+        HistoryRecordV1::SoftwareLifecycle {
+            record: SoftwareSupportLifecycleRecordV1::BatchUpdate(r),
+        } => Some(r),
+        _ => None,
+    }
+}
+
+fn software_batch_summary(
+    id: &str,
+    rows: Vec<&crate::software::UpdateBatchRecord>,
+) -> HistoryOperationSummaryV1 {
+    use crate::software::UpdateBatchState::*;
+    let mut latest = BTreeMap::new();
+    let count = rows[0].item.count;
+    let mut complete = rows
+        .iter()
+        .all(|r| r.item.count == count && r.item.index < count);
+    for row in &rows {
+        latest.insert(row.item.index, row.state);
+    }
+    complete &= latest.len() == count
+        && latest
+            .values()
+            .all(|s| !matches!(s, Planned | DispatchStarted));
+    let mut codes = std::collections::BTreeSet::new();
+    for state in latest.values() {
+        codes.insert(state.code().to_string());
+    }
+    let unknown = latest
+        .values()
+        .any(|s| matches!(s, DispatchStarted | Unknown));
+    let outcome = if unknown {
+        "unknown_after_dispatch"
+    } else if !complete {
+        "incomplete"
+    } else if codes.contains("failed") {
+        "failed"
+    } else if codes.len() == 1 {
+        codes.first().unwrap().as_str()
+    } else {
+        "partial"
+    };
+    HistoryOperationSummaryV1 {
+        domain: HistoryDomain::Software,
+        operation_id: id.into(),
+        first_timestamp_unix_ms: rows.iter().map(|r| r.timestamp_unix_ms).min().unwrap(),
+        last_timestamp_unix_ms: rows.iter().map(|r| r.timestamp_unix_ms).max().unwrap(),
+        outcome_code: outcome.into(),
+        partial: !complete || codes.len() > 1,
+        unknown,
+        unsupported: false,
+        stable_codes: codes.into_iter().collect(),
     }
 }
 
@@ -633,7 +710,7 @@ fn decode_line(domain: HistoryDomain, line: &str) -> LineDecode {
             .map(|record| HistoryRecordV1::Clean { record }),
         HistoryDomain::Software if value.get("phase").is_some() => {
             serde_json::from_str::<SoftwareSupportLifecycleRecordV1>(line)
-                .ok()
+                .ok().filter(|r| !matches!(r,SoftwareSupportLifecycleRecordV1::BatchUpdate(row) if !row.has_safe_fields()))
                 .map(|record| HistoryRecordV1::SoftwareLifecycle { record })
         }
         HistoryDomain::Software if value.get("record_kind").is_some() => {
@@ -720,6 +797,7 @@ fn record_operation_id(record: &HistoryRecordV1) -> Option<String> {
         HistoryRecordV1::Optimize { record } => Some(record.operation_id.clone()),
         HistoryRecordV1::Status { record } => Some(record.operation_id.clone()),
         HistoryRecordV1::SoftwareLifecycle { record } => Some(match record {
+            SoftwareSupportLifecycleRecordV1::BatchUpdate(r) => r.operation_id.clone(),
             SoftwareSupportLifecycleRecordV1::Started { operation_id, .. }
             | SoftwareSupportLifecycleRecordV1::Terminal { operation_id, .. } => {
                 operation_id.clone()
@@ -744,6 +822,7 @@ fn record_timestamp(record: &HistoryRecordV1) -> u64 {
         HistoryRecordV1::Optimize { record } => record.timestamp_unix_ms,
         HistoryRecordV1::Status { record } => record.timestamp_unix_ms,
         HistoryRecordV1::SoftwareLifecycle { record } => match record {
+            SoftwareSupportLifecycleRecordV1::BatchUpdate(r) => r.timestamp_unix_ms,
             SoftwareSupportLifecycleRecordV1::Started {
                 timestamp_unix_ms, ..
             }
@@ -777,6 +856,7 @@ fn record_codes(record: &HistoryRecordV1) -> Vec<String> {
         HistoryRecordV1::Optimize { record } => vec![json_code(record.status_code)],
         HistoryRecordV1::Status { record } => vec![json_code(record.status_code)],
         HistoryRecordV1::SoftwareLifecycle { record } => vec![match record {
+            SoftwareSupportLifecycleRecordV1::BatchUpdate(r) => r.state.code().into(),
             SoftwareSupportLifecycleRecordV1::Started { .. } => "dispatch_started".into(),
             SoftwareSupportLifecycleRecordV1::Terminal { result, .. } => json_code(result),
         }],

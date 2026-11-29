@@ -98,6 +98,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-core/src/analysis/walker.rs` - two-worker traversal with accounted caps.
 - `crates/devsweep-core/src/analysis/actions.rs` - node path rebuild, Explorer reveal, and the
   confirmed `analyze.trash` Recycle Bin plan run by the Clean executor.
+- `crates/devsweep-core/src/software/updates/batch.rs` - ordered package-update selection, shared preview digest and per-item execution gate.
 - `crates/devsweep-core/src/software/mod.rs` - installed-software inventory and preview planning.
   Never reads vendor uninstall command fields as authority.
 - `crates/devsweep-core/src/software/evidence.rs` - pure optional icon/date parsing and shared

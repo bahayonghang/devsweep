@@ -5,17 +5,36 @@ use super::*;
 struct HostReceipt {
     shell: Entity<ShellView>,
     theme: Theme,
-    optimize_page: bool,
+    surface: ReceiptSurface,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReceiptSurface {
+    Host,
+    Optimize,
+    Software,
 }
 
 impl Render for HostReceipt {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(16.));
-        if self.optimize_page {
-            let page = self
-                .shell
-                .update(cx, |shell, cx| shell.optimize_page(&self.theme, cx));
+        if self.surface != ReceiptSurface::Host {
+            let page = self.shell.update(cx, |shell, cx| {
+                if self.surface == ReceiptSurface::Software {
+                    // Only the opt-in test fixture constructs this view. Drive its injected
+                    // executor jobs after actual row, review and confirmation interactions.
+                    for job in shell.session.take_jobs() {
+                        shell.session.apply_job(job.run());
+                    }
+                    shell.software_page(&self.theme, window, cx)
+                } else {
+                    shell.optimize_page(&self.theme, cx)
+                }
+            });
             return div()
+                .when(self.surface == ReceiptSurface::Software, |node| {
+                    node.flex().flex_col().min_h_0()
+                })
                 .size_full()
                 .p(ui::SPACE_4)
                 .bg(self.theme.sheet_solid.color())
@@ -41,14 +60,18 @@ impl Render for HostReceipt {
 }
 
 pub(crate) fn run_host_receipt(session: Session) {
-    run_receipt(session, false);
+    run_receipt(session, ReceiptSurface::Host);
 }
 
 pub(crate) fn run_update_receipt(session: Session) {
-    run_receipt(session, true);
+    run_receipt(session, ReceiptSurface::Optimize);
 }
 
-fn run_receipt(session: Session, optimize_page: bool) {
+pub(crate) fn run_software_batch_receipt(session: Session) {
+    run_receipt(session, ReceiptSurface::Software);
+}
+
+fn run_receipt(session: Session, surface: ReceiptSurface) {
     application().with_assets(PackagedAssets).run(move |cx| {
         cx.text_system()
             .add_fonts(vec![Cow::Borrowed(ui::FONT_BYTES)])
@@ -64,7 +87,9 @@ fn run_receipt(session: Session, optimize_page: bool) {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    if optimize_page {
+                    if surface == ReceiptSurface::Software {
+                        size(px(980.), px(830.))
+                    } else if surface == ReceiptSurface::Optimize {
                         size(px(860.), px(620.))
                     } else {
                         size(px(860.), px(340.))
@@ -105,7 +130,7 @@ fn run_receipt(session: Session, optimize_page: bool) {
                     HostReceipt {
                         shell,
                         theme,
-                        optimize_page,
+                        surface,
                     }
                 })
             },

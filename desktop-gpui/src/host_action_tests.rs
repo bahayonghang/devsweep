@@ -348,6 +348,26 @@ fn update(id: &str) -> HostIntent {
 
 impl ActionExecutor for FakeExecutor {
     fn prepare(&self, intent: HostIntent) -> Result<Prepared, String> {
+        if let HostIntent::UpdateBatch { rows } = &intent {
+            let packages = rows
+                .iter()
+                .map(|r| devsweep_core::software::PlannedUpdate {
+                    package_id: r.id.clone(),
+                    source: r.source.clone(),
+                    installed_version: r.installed_version.clone(),
+                    available_version: r.available_version.clone(),
+                })
+                .collect();
+            return Ok(Prepared {
+                intent,
+                plan: Plan::UpdateBatch(devsweep_core::software::SoftwareUpdatePlanV2 {
+                    version: 2,
+                    packages,
+                    provider_fingerprint: format!("sha256:{}", "a".repeat(64)),
+                }),
+                digest: format!("sha256:{}", "b".repeat(64)),
+            });
+        }
         Ok(Prepared {
             intent,
             plan: Plan::Update(SoftwareUpdatePlanV1 {
@@ -360,6 +380,33 @@ impl ActionExecutor for FakeExecutor {
             }),
             digest: format!("sha256:{}", "b".repeat(64)),
         })
+    }
+    fn execute_update_batch(
+        &self,
+        item: &Prepared,
+        _: &Arc<FlagCancelObserver>,
+    ) -> Result<Vec<ActionResult>, String> {
+        let HostIntent::UpdateBatch { rows } = &item.intent else {
+            return Err("invalid_plan".into());
+        };
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| ActionResult {
+                intent: HostIntent::Update { row: row.clone() },
+                code: [
+                    "updated",
+                    "failed:winget_exit_27",
+                    "skipped:version_changed",
+                    "restart_required",
+                    "unknown_after_dispatch",
+                ][i % 5]
+                    .into(),
+                reverse: None,
+                uninstall: None,
+            })
+            .collect())
     }
     fn execute(&self, item: &Prepared, confirmed: bool) -> Result<ActionResult, String> {
         assert!(confirmed);
@@ -705,5 +752,47 @@ fn failed_startup_result_cannot_keep_a_stale_enabled_badge() {
             .expect("row")
             .version,
         "unknown"
+    );
+}
+
+#[test]
+fn selected_update_rows_invalidate_review_and_execute_as_one_ordered_batch() {
+    let fake = Arc::new(FakeExecutor::default());
+    let mut session = Session::unbacked();
+    session.host_executor = Some(fake.clone());
+    session.show_mode(Mode::Software);
+    let rows = ["One", "Two", "Three"].map(|id| {
+        let HostIntent::Update { row } = update(id) else {
+            unreachable!()
+        };
+        row
+    });
+    session
+        .software_review
+        .open_updates(rows.to_vec(), Locale::En);
+    session.sync_software_rows();
+    assert!(session.toggle_software_update("Two"));
+    assert!(session.toggle_software_update("One"));
+    assert!(session.preview_selected_updates());
+    apply_one(&mut session);
+    assert!(
+        matches!(&session.host_review.intents[..],[HostIntent::UpdateBatch{rows}] if rows.iter().map(|r|r.id.as_str()).collect::<Vec<_>>()==["Two","One"])
+    );
+    assert!(session.toggle_software_update("Three"));
+    assert!(!session.host_confirm(true));
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+    assert!(session.preview_selected_updates());
+    apply_one(&mut session);
+    assert!(session.host_confirm(true));
+    apply_one(&mut session);
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        session
+            .host_review
+            .results
+            .iter()
+            .map(|r| r.intent.id())
+            .collect::<Vec<_>>(),
+        ["Two", "One", "Three"]
     );
 }

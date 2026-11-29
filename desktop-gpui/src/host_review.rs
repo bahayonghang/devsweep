@@ -43,6 +43,9 @@ pub enum Intent {
         name: String,
         enabled: bool,
     },
+    UpdateBatch {
+        rows: Vec<SoftwareUpdateRowV1>,
+    },
     Update {
         row: SoftwareUpdateRowV1,
     },
@@ -59,6 +62,7 @@ impl Intent {
             Self::Leftovers(row) => &row.id,
             Self::KeepAwake { .. } => "keep-awake",
             Self::Startup { id, .. } => id,
+            Self::UpdateBatch { .. } => "software-update-batch",
             Self::Update { row } => &row.id,
             Self::Process { .. } => "process-termination",
         }
@@ -105,6 +109,11 @@ impl Intent {
                     copy::pick(locale, "Disable startup:", "禁用启动项：")
                 }
             ),
+            Self::UpdateBatch { rows } => format!(
+                "{} ({})",
+                copy::pick(locale, "Update selected apps", "更新所选应用"),
+                rows.len()
+            ),
             Self::Update { row } => format!(
                 "{}: {} ({} → {})",
                 copy::pick(locale, "Update current-user app", "更新当前用户应用"),
@@ -131,6 +140,7 @@ pub enum Plan {
     KeepAwake(KeepAwakePlan),
     Startup(StartupTogglePlanV1),
     Update(SoftwareUpdatePlanV1),
+    UpdateBatch(software::SoftwareUpdatePlanV2),
     Process(ProcessTerminationPlanV1),
 }
 
@@ -190,6 +200,13 @@ pub trait ActionExecutor: Send + Sync {
             return Err("canceled_before_start".to_string());
         }
         self.execute(prepared, confirmed)
+    }
+    fn execute_update_batch(
+        &self,
+        _prepared: &Prepared,
+        _cancel: &Arc<FlagCancelObserver>,
+    ) -> Result<Vec<ActionResult>, String> {
+        Err("unbacked_session".into())
     }
     fn query_awake(&self) -> Result<Option<AwakeSnapshot>, String> {
         Ok(None)
@@ -376,6 +393,30 @@ impl ActionExecutor for CoreExecutor {
                 }
                 .map_err(|error| error.code().to_string())?;
                 (Plan::Startup(plan), preview.digest)
+            }
+            Intent::UpdateBatch { rows } => {
+                let selections = rows
+                    .iter()
+                    .map(|r| software::UpdateSelection {
+                        package_id: r.id.clone(),
+                        source: r.source.clone(),
+                        available_version: r.available_version.clone(),
+                    })
+                    .collect::<Vec<_>>();
+                let program = OsStr::new("winget");
+                let plan = software::plan_software_update_batch(program, &selections)
+                    .map_err(|e| e.code().to_owned())?;
+                if !plan
+                    .packages
+                    .iter()
+                    .zip(rows)
+                    .all(|(p, r)| p.installed_version == r.installed_version)
+                {
+                    return Err("version_changed".into());
+                }
+                let preview = software::preview_software_update_batch(program, &plan)
+                    .map_err(|e| e.code().to_owned())?;
+                (Plan::UpdateBatch(plan), preview.digest)
             }
             Intent::Update { row } => {
                 let program = OsStr::new("winget");
@@ -569,6 +610,51 @@ impl ActionExecutor for CoreExecutor {
         })
     }
 
+    fn execute_update_batch(
+        &self,
+        prepared: &Prepared,
+        cancel: &Arc<FlagCancelObserver>,
+    ) -> Result<Vec<ActionResult>, String> {
+        self.check_intent(&prepared.intent)?;
+        let (Intent::UpdateBatch { rows }, Plan::UpdateBatch(plan)) =
+            (&prepared.intent, &prepared.plan)
+        else {
+            return Err("invalid_plan".into());
+        };
+        if plan.packages.len() != rows.len()
+            || !plan.packages.iter().zip(rows).all(|(p, r)| {
+                p.package_id == r.id
+                    && p.source == r.source
+                    && p.installed_version == r.installed_version
+                    && p.available_version == r.available_version
+            })
+        {
+            return Err("stale_confirmation".into());
+        }
+        let report = software::execute_software_update_batch(
+            OsStr::new("winget"),
+            plan,
+            &prepared.digest,
+            true,
+            cancel.as_ref(),
+        )
+        .map_err(|e| e.code().to_owned())?;
+        Ok(rows
+            .iter()
+            .zip(report.items)
+            .map(|(row, item)| {
+                let state = item.state.code();
+                ActionResult {
+                    intent: Intent::Update { row: row.clone() },
+                    code: item
+                        .error_code
+                        .map_or_else(|| state.into(), |reason| format!("{state}:{reason}")),
+                    reverse: None,
+                    uninstall: None,
+                }
+            })
+            .collect())
+    }
     fn query_awake(&self) -> Result<Option<AwakeSnapshot>, String> {
         let owner = self
             .awake
@@ -807,6 +893,16 @@ impl HostReview {
                 );
             }
         }
+        for item in &self.prepared {
+            if let Plan::UpdateBatch(plan) = &item.plan {
+                lines.extend(plan.packages.iter().map(|p| {
+                    format!(
+                        "{} · {} · {} → {}",
+                        p.package_id, p.source, p.installed_version, p.available_version
+                    )
+                }));
+            }
+        }
         lines.extend(
             self.prepared
                 .iter()
@@ -814,6 +910,17 @@ impl HostReview {
                 .map(|item| format!("{}…", item.digest.chars().take(23).collect::<String>())),
         );
         lines.extend(self.results.iter().map(|result| {
+            if matches!(self.intents.as_slice(), [Intent::UpdateBatch { .. }])
+                && let Intent::Update { row } = &result.intent
+            {
+                return format!(
+                    "{} · {} → {} · {}",
+                    row.name,
+                    row.installed_version,
+                    row.available_version,
+                    update_result_label(locale, &result.code)
+                );
+            }
             format!(
                 "{} · {}",
                 result.intent.label(locale),
@@ -858,23 +965,24 @@ pub fn run_actions(
 ) -> Vec<ActionResult> {
     prepared
         .into_iter()
-        .map(|item| {
-            if cancel.is_cancel_requested() {
-                return ActionResult {
-                    intent: item.intent,
-                    code: "canceled_before_start".to_string(),
-                    reverse: None,
-                    uninstall: None,
-                };
-            }
-            executor
-                .execute_cancellable(&item, true, cancel, progress)
-                .unwrap_or_else(|code| ActionResult {
+        .flat_map(|item| {
+            let result = if cancel.is_cancel_requested() {
+                Err("canceled_before_start".into())
+            } else if matches!(item.intent, Intent::UpdateBatch { .. }) {
+                executor.execute_update_batch(&item, cancel)
+            } else {
+                executor
+                    .execute_cancellable(&item, true, cancel, progress)
+                    .map(|r| vec![r])
+            };
+            result.unwrap_or_else(|code| {
+                vec![ActionResult {
                     intent: item.intent,
                     code,
                     reverse: None,
                     uninstall: None,
-                })
+                }]
+            })
         })
         .collect()
 }
@@ -888,9 +996,59 @@ fn valid_digest(digest: &str) -> bool {
     })
 }
 
+pub fn update_result_label(locale: Locale, code: &str) -> String {
+    let (state, reason) = code.split_once(':').unwrap_or((code, ""));
+    let outcome = match state {
+        "updated" => copy::pick(locale, "Updated", "已更新"),
+        "failed" => copy::pick(locale, "Failed", "失败"),
+        "skipped" => copy::pick(locale, "Skipped", "已跳过"),
+        "restart_required" => copy::pick(locale, "Restart required", "需要重启"),
+        "unknown" | "unknown_after_dispatch" => {
+            copy::pick(locale, "Unknown after dispatch", "派发后结果未知")
+        }
+        _ => return result_label(locale, code),
+    };
+    if reason.is_empty() || reason == state {
+        return outcome.into();
+    }
+    let detail = match reason {
+        "version_changed" => copy::pick(locale, "version changed", "版本已变更").into(),
+        "previous_update_unknown" => copy::pick(
+            locale,
+            "previous update has an unknown result",
+            "上次更新结果未知",
+        )
+        .into(),
+        "terminal_audit_unavailable" => copy::pick(
+            locale,
+            "could not save the final history record",
+            "无法保存终态历史记录",
+        )
+        .into(),
+        "audit_unavailable" => copy::pick(locale, "history unavailable", "无法写入历史记录").into(),
+        "canceled_before_start" => {
+            copy::pick(locale, "canceled before starting", "启动前已取消").into()
+        }
+        "update_not_observed" => copy::pick(
+            locale,
+            "the installed version did not change",
+            "已安装版本未变更",
+        )
+        .into(),
+        s if s.starts_with("winget_exit_") => format!(
+            "{} {}",
+            copy::pick(locale, "WinGet exit code", "WinGet 退出码"),
+            &s["winget_exit_".len()..]
+        ),
+        s => s.to_owned(),
+    };
+    format!("{outcome} · {detail}")
+}
+
 pub fn result_label(locale: Locale, code: &str) -> String {
     let label = match code.split_once(':').map_or(code, |(kind, _)| kind) {
         "succeeded" | "updated" => copy::pick(locale, "Completed", "已完成"),
+        "skipped" => copy::pick(locale, "Skipped", "已跳过"),
         "removed" => copy::pick(locale, "Uninstalled", "已卸载"),
         "leftover_audit_unknown" => copy::pick(
             locale,

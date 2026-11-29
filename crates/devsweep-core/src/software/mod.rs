@@ -35,7 +35,7 @@ mod updates;
 
 pub use audit::{
     SoftwareSupportAuditRecordV1, SoftwareSupportLifecycleRecordV1, SoftwareSupportOperation,
-    SoftwareSupportTerminalResult,
+    SoftwareSupportTerminalResult, UpdateBatchMember, UpdateBatchRecord, UpdateBatchState,
 };
 pub use evidence::validated_installed_on;
 pub use execution::{
@@ -90,11 +90,13 @@ pub use startup::{
     preview_startup_restore, preview_startup_toggle, set_startup_enabled, startup_fixture_entry_id,
 };
 pub use updates::{
-    SOFTWARE_UPDATE_PLAN_VERSION, SOFTWARE_UPDATES_VERSION, SoftwareUpdateError,
-    SoftwareUpdateOutcome, SoftwareUpdatePlanV1, SoftwareUpdatePreviewV1, SoftwareUpdateReportV1,
-    SoftwareUpdateRowV1, SoftwareUpdatesReason, SoftwareUpdatesV1, check_software_updates,
-    execute_software_update, execute_software_update_cancellable, plan_software_update,
-    preview_software_update,
+    PlannedUpdate, SOFTWARE_UPDATE_PLAN_VERSION, SOFTWARE_UPDATES_VERSION, SoftwareUpdateError,
+    SoftwareUpdateOutcome, SoftwareUpdatePlanV1, SoftwareUpdatePlanV2, SoftwareUpdatePreviewV1,
+    SoftwareUpdatePreviewV2, SoftwareUpdateReportV1, SoftwareUpdateReportV2, SoftwareUpdateRowV1,
+    SoftwareUpdatesReason, SoftwareUpdatesV1, UpdateItemResult, UpdateSelection,
+    check_software_updates, execute_software_update, execute_software_update_batch,
+    execute_software_update_cancellable, plan_software_update, plan_software_update_batch,
+    preview_software_update, preview_software_update_batch,
 };
 
 use model::{EligibilityFlags, SoftwareObservation};

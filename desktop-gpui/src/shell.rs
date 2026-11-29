@@ -1911,6 +1911,7 @@ impl Session {
                 matches!(
                     intent,
                     HostIntent::Process { .. }
+                        | HostIntent::UpdateBatch { .. }
                         | HostIntent::Uninstall(_)
                         | HostIntent::Leftovers(_)
                 )
@@ -2057,6 +2058,15 @@ impl Session {
                 .iter()
                 .any(|row| row == id)
             {
+                return;
+            }
+            if self.software_review.segment() == Some(crate::workbench::SoftwareSegment::Updates)
+                && matches!(
+                    self.software_review.host_intent(id),
+                    Ok(Some(HostIntent::Update { .. }))
+                )
+            {
+                self.toggle_software_update(id);
                 return;
             }
             let host_uninstall = self.software_review.segment()
@@ -2976,6 +2986,30 @@ impl Session {
 
     /// Cancellation invalidates UI authority immediately. A dispatched core
     /// call finishes truthfully; the token prevents later items from starting.
+    pub fn toggle_software_update(&mut self, id: &str) -> bool {
+        if self.host_action_busy() || !self.software_review.toggle_update(id) {
+            return false;
+        }
+        self.host_review.invalidate();
+        true
+    }
+    pub fn preview_selected_updates(&mut self) -> bool {
+        self.software_review
+            .batch_intent()
+            .is_some_and(|intent| self.host_preview(vec![intent]))
+    }
+    pub fn dismiss_or_cancel_host_review(&mut self) {
+        if self
+            .host_running
+            .iter()
+            .any(|i| matches!(i, HostIntent::UpdateBatch { .. }))
+            && let Some((_, flag)) = &self.host_job
+        {
+            flag.request_cancel();
+            return;
+        }
+        self.host_cancel();
+    }
     pub fn host_cancel(&mut self) {
         if let Some((_, cancel)) = &self.host_job {
             cancel.request_cancel();

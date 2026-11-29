@@ -175,6 +175,18 @@ fn record_kind_and_code(record: &HistoryRecordV1) -> (&'static str, String) {
         HistoryRecordV1::SoftwareLifecycle { record } => (
             "software",
             match record {
+                devsweep_core::software::SoftwareSupportLifecycleRecordV1::BatchUpdate(row) => {
+                    format!(
+                        "{} · {} · {}{}",
+                        row.item.package_id,
+                        row.item.batch_id,
+                        row.state.code(),
+                        row.error_code
+                            .as_deref()
+                            .map(|c| format!(" · {c}"))
+                            .unwrap_or_default()
+                    )
+                }
                 devsweep_core::software::SoftwareSupportLifecycleRecordV1::Started { .. } => {
                     "dispatch_started".into()
                 }

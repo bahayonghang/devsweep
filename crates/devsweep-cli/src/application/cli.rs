@@ -353,18 +353,24 @@ pub(super) struct SoftwareUpdatesPlanCommand {
     )]
     pub(super) provider: PathBuf,
     /// Package id from the update table.
-    #[arg(long = "package-id", id = "package_id", value_name = "PACKAGE_ID")]
-    pub(super) package_id: String,
+    #[arg(
+        long = "package-id",
+        id = "package_id",
+        value_name = "PACKAGE_ID",
+        required = true
+    )]
+    pub(super) package_id: Vec<String>,
     /// Package source. Only `winget` is supported.
-    #[arg(long, id = "update_source", value_name = "SOURCE")]
-    pub(super) source: String,
+    #[arg(long, id = "update_source", value_name = "SOURCE", required = true)]
+    pub(super) source: Vec<String>,
     /// Exact available version to plan.
     #[arg(
         long = "available-version",
         id = "available_version",
+        required = true,
         value_name = "VERSION"
     )]
-    pub(super) version: String,
+    pub(super) version: Vec<String>,
     /// New JSON plan file.
     #[arg(long, value_name = "FILE", value_parser = parse_regular_path)]
     pub(super) output: PathBuf,

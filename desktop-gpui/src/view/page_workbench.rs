@@ -138,6 +138,9 @@ impl ShellView {
     ) -> gpui::AnyElement {
         let locale = self.session.locale();
         let review = self.session.software_review();
+        let updates = review.segment() == Some(SoftwareSegment::Updates);
+        let selected = review.selected_updates();
+        let selectable_batch = updates && !selected.is_empty() && !self.session.host_action_busy();
         let sort_label = match review.sort() {
             SoftwareSort::Name => copy::pick(locale, "Sort: name", "排序：名称"),
             SoftwareSort::Source => copy::pick(locale, "Sort: source", "排序：来源"),
@@ -165,6 +168,40 @@ impl ShellView {
             .flex_wrap()
             .items_center()
             .gap(ui::SPACE_1)
+            .when(updates, |bar| {
+                bar.child(
+                    ui::button(
+                        t,
+                        "software-review-selected-updates",
+                        format!(
+                            "{} ({})",
+                            copy::pick(locale, "Review selected", "审阅所选更新"),
+                            selected.len()
+                        ),
+                        if selectable_batch {
+                            ButtonKind::Primary
+                        } else {
+                            ButtonKind::Disabled
+                        },
+                    )
+                    .accessibility_id("software-review-selected-updates")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if selectable_batch {
+                            this.session.preview_selected_updates();
+                        }
+                        cx.notify();
+                    }))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, move |this, cx| {
+                            if selectable_batch {
+                                this.session.preview_selected_updates();
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -397,24 +434,24 @@ impl ShellView {
                     .child(initial)
                     .into_any_element()
             };
+            let checked = updates && selected.contains(id);
+            let enabled_update = updates
+                && !self.session.host_action_busy()
+                && matches!(review.host_intent(id),Ok(Some(crate::host_review::Intent::Update{row})) if row.source=="winget");
             rows = rows.child(
-                ui::list_row(t, ElementId::Name(element_id.clone()), focused, focused)
+                ui::list_row(t, ElementId::Name(element_id.clone()), if updates{checked}else{focused},focused)
                     .flex_wrap()
                     .accessibility_id(element_id)
                     .aria_label(SharedString::from(text))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.session
-                            .select_mode_row(Mode::Software, select_id.clone());
-                        cx.notify();
+                    .when(updates,|row|row.role(gpui::Role::CheckBox).aria_toggled(if checked{gpui::Toggled::True}else{gpui::Toggled::False})
+                        .when(!enabled_update,|row|row.a11y_synthetic_children(|tree|tree.parent_node().set_disabled())))
+                    .on_click(cx.listener(move|this,_,_,cx|{
+                        if !updates{this.session.select_mode_row(Mode::Software,select_id.clone());}else if enabled_update{this.session.toggle_software_update(&select_id);}cx.notify();
                     }))
-                    .on_a11y_action(
-                        gpui::AccessibleAction::Click,
-                        on_view_a11y(cx, move |this, cx| {
-                            this.session
-                                .select_mode_row(Mode::Software, select_access_id.clone());
-                            cx.notify();
-                        }),
-                    )
+                    .on_a11y_action(gpui::AccessibleAction::Click,on_view_a11y(cx,move|this,cx|{
+                        if !updates{this.session.select_mode_row(Mode::Software,select_access_id.clone());}else if enabled_update{this.session.toggle_software_update(&select_access_id);}cx.notify();
+                    }))
+                    .when(updates,|row|row.child(ui::checkbox(t,checked,enabled_update)))
                     .child(avatar)
                     .child(ui::two_line(t, item.name.clone(), subtitle))
                     .when(
@@ -483,8 +520,9 @@ impl ShellView {
                             row.child(ui::muted(t, copy::pick(locale, "Size unknown", "容量未知")))
                         },
                     )
-                    .child(ui::badge(t, status, tone))
-                    .when(focused, |row| {
+                    .when(updates && item.last!=copy::workbench_not_run(locale),|row|row.child(ui::muted(t,item.last.clone())))
+                    .when(!updates || item.last==copy::workbench_not_run(locale),|row|row.child(ui::badge(t,status,tone)))
+                    .when(focused && !updates, |row| {
                         row.child(
                             div()
                                 .w_full()
@@ -650,7 +688,7 @@ impl ShellView {
                     })))
             })
             .child(ui::muted(t, match review.segment() {
-                Some(SoftwareSegment::Updates) => copy::pick(locale, "Review an update, then confirm to install it.", "审阅更新并确认后即可安装。"),
+                Some(SoftwareSegment::Updates) => copy::pick(locale, "Select apps in the order to update, then review.", "按更新顺序选择应用，再审阅所选项目。"),
                 Some(SoftwareSegment::Startup) => copy::pick(locale, "Review the startup change and confirm to apply it.", "审阅启动项更改并确认后即可应用。"),
                 _ => copy::pick(locale, "Eligible current-user MSIX and MSI apps can be uninstalled after review and confirmation.", "符合条件的当前用户 MSIX 和 MSI 应用可在审阅并确认后卸载。"),
             }))

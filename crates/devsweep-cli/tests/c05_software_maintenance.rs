@@ -1126,3 +1126,113 @@ fn ac4_cli_json_matches_the_shared_service() {
     ]);
     assert_status(&bulk, 2);
 }
+
+#[test]
+fn ordered_batch_selection_plans_both_exact_versions_without_dispatch() {
+    let winget = Double::new(json!({"rows":[
+        row("One", "Example.One", "1", "2"),
+        row("Two", "Example.Two", "1", "3")
+    ]}));
+    let output = winget.root.join("batch.json");
+    let args = [
+        "software",
+        "updates",
+        "plan",
+        "--provider",
+        winget.program.to_str().unwrap(),
+        "--package-id",
+        "Example.Two",
+        "--source",
+        "winget",
+        "--available-version",
+        "3",
+        "--package-id",
+        "Example.One",
+        "--source",
+        "winget",
+        "--available-version",
+        "2",
+        "--output",
+        output.to_str().unwrap(),
+    ]
+    .map(String::from);
+    assert_status(&run(&args), 0);
+    let plan = read_json(&output);
+    assert_eq!(plan["version"], 2);
+    let selected = plan["packages"].as_array().unwrap();
+    assert_eq!(selected.len(), 2);
+    assert_eq!(selected[0]["package_id"], "Example.Two");
+    assert_eq!(selected[0]["available_version"], "3");
+    assert_eq!(selected[1]["package_id"], "Example.One");
+    let first = winget.root.join("preview-one.json");
+    assert_status(&cli_preview(&winget, &output, &first, false), 0);
+    let old = read_json(&first)["data"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut reversed = plan.clone();
+    reversed["packages"].as_array_mut().unwrap().reverse();
+    fs::write(&output, serde_json::to_vec(&reversed).unwrap()).unwrap();
+    let second = winget.root.join("preview-two.json");
+    assert_status(&cli_preview(&winget, &output, &second, false), 0);
+    let current = read_json(&second)["data"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(current, old);
+    let execute = |d: &str| {
+        run(&[
+            "software",
+            "updates",
+            "execute",
+            "--provider",
+            winget.program.to_str().unwrap(),
+            "--plan",
+            output.to_str().unwrap(),
+            "--preview-digest",
+            d,
+            "--confirm",
+            "--format",
+            "json",
+        ]
+        .map(String::from))
+    };
+    let stale = execute(&old);
+    assert!(!stale.status.success());
+    let stale: Value = serde_json::from_slice(&stale.stdout).unwrap();
+    assert_eq!(stale["error"]["code"], "stale_confirmation");
+    assert_read_only(&winget.calls());
+    let applied = execute(&current);
+    let result: Value = serde_json::from_slice(&applied.stdout).unwrap();
+    let items = result["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|r| r["state"] == "failed"));
+    let batch = result["data"]["batch_id"].as_str().unwrap();
+    let history = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_devsweep"))
+            .arg("history")
+            .args(args)
+            .args(["--format", "json"])
+            .env("LOCALAPPDATA", winget.root.join("appdata"))
+            .output()
+            .unwrap();
+        assert_status(&out, 0);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].clone()
+    };
+    let operations = history(&["list"]);
+    assert!(
+        operations["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["operation_id"] == batch)
+    );
+    let batch_detail = history(&["show", "--operation-id", batch]);
+    assert_eq!(batch_detail["summary"]["outcome_code"], "failed");
+    assert_eq!(history(&["totals"])["software"]["succeeded"], 0);
+    for item in items {
+        let id = item["operation_id"].as_str().unwrap();
+        let detail = history(&["show", "--operation-id", id]);
+        assert_eq!(detail["records"].as_array().unwrap().len(), 3);
+    }
+}

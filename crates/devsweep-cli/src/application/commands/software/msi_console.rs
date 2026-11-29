@@ -34,14 +34,20 @@ pub(super) struct WaitCancellation {
 impl WaitCancellation {
     pub(super) fn observe(&mut self, event: MsiWaitProgress) {
         if matches!(event, MsiWaitProgress::Waiting(_)) && !self.installed {
-            *ACTIVE.lock().expect("console cancellation token") = Some(Arc::clone(&self.flag));
-            // SAFETY: the handler is static and ACTIVE owns its token.
-            self.installed = unsafe { SetConsoleCtrlHandler(Some(cancel), 1) != 0 };
-            if !self.installed {
-                ACTIVE.lock().expect("console cancellation token").take();
-            }
+            self.install();
         } else if event == MsiWaitProgress::Finished {
             self.clear();
+        }
+    }
+    pub(super) fn install(&mut self) {
+        if self.installed {
+            return;
+        }
+        *ACTIVE.lock().expect("console cancellation token") = Some(Arc::clone(&self.flag));
+        // SAFETY: the handler is static and ACTIVE owns its token.
+        self.installed = unsafe { SetConsoleCtrlHandler(Some(cancel), 1) != 0 };
+        if !self.installed {
+            ACTIVE.lock().expect("console cancellation token").take();
         }
     }
     fn clear(&mut self) {

@@ -1,4 +1,4 @@
-//! `winget upgrade` probe and one-package update execution.
+//! `winget upgrade` discovery and reviewed single-package or ordered batch execution.
 //!
 //! The check probe is read-only. Plan, preview, and execute keep program and
 //! argv separate. They never accept source or package agreements. Refusals
@@ -13,6 +13,9 @@ use std::{
     time::SystemTime,
 };
 
+mod batch;
+pub use batch::*;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -20,7 +23,8 @@ use crate::digest_encoding::hex_digest;
 
 use super::audit::{
     SoftwareSupportJournal, SoftwareSupportLifecycleRecordV1, SoftwareSupportOperation,
-    SoftwareSupportTerminalResult, SupportAppendFault,
+    SoftwareSupportTerminalResult, SupportAppendFault, UpdateBatchMember, UpdateBatchRecord,
+    UpdateBatchState,
 };
 use super::file_authority::{BoundFile, digest as authority_digest};
 use super::{SoftwareInventoryV1, unix_ms};
@@ -430,56 +434,7 @@ fn execute_software_update_with(
             .map_err(|_| SoftwareUpdateError::AuditUnavailable)?;
         return Err(error);
     }
-    let noop = NoopCancelObserver;
-    let request = upgrade_request(binding.file.path.as_os_str(), plan, &noop);
-    let result = run(&request);
-    // WinGet's HRESULT for RebootRequiredToFinish. Localized output is not
-    // execution evidence, including an injected `restart_required` line.
-    let restart_required = matches!(result.status, ProcessStatus::Exit { code: Some(code) } if code == 0x8A15_0109_u32 as i32);
-    let requery = bind_update_provider(program, &mut run).and_then(|live| {
-        if live.fingerprint != binding.fingerprint {
-            return Err(SoftwareUpdateError::ProviderChanged);
-        }
-        let rows = probe_rows(&mut run, live.file.path.as_os_str())?;
-        let mut selected = rows.iter().filter(|row| row.id == plan.package_id);
-        let current = selected.next();
-        if selected.next().is_some() {
-            return Err(SoftwareUpdateError::AmbiguousPackage);
-        }
-        if current.is_some_and(|row| row.source != plan.source) {
-            return Err(SoftwareUpdateError::UnsupportedSource);
-        }
-        Ok(rows)
-    });
-    let observation_error = requery.as_ref().err().map(|error| error.code().to_string());
-    let outcome = if restart_required {
-        SoftwareUpdateOutcome::RestartRequired
-    } else if matches!(result.status, ProcessStatus::Success) {
-        match requery {
-            Ok(rows) => {
-                let current = rows.iter().find(|row| row.id == plan.package_id);
-                if current.is_none()
-                    || current.is_some_and(|row| row.installed_version == plan.available_version)
-                {
-                    SoftwareUpdateOutcome::Updated
-                } else {
-                    SoftwareUpdateOutcome::Failed
-                }
-            }
-            Err(_) => SoftwareUpdateOutcome::Unknown,
-        }
-    } else if matches!(result.status, ProcessStatus::Exit { code: Some(_) }) {
-        SoftwareUpdateOutcome::Failed
-    } else {
-        SoftwareUpdateOutcome::Unknown
-    };
-    let error_code = match result.status {
-        ProcessStatus::Exit { code: Some(code) } => Some(format!("winget_exit_{}", code as u32)),
-        ProcessStatus::Success => observation_error.or_else(|| {
-            (outcome == SoftwareUpdateOutcome::Failed).then(|| "update_not_observed".to_string())
-        }),
-        _ => Some("unknown_after_dispatch".to_string()),
-    };
+    let (outcome, error_code) = dispatch_bound_update(&mut run, program, plan, &binding);
     let terminal = match outcome {
         SoftwareUpdateOutcome::Updated => SoftwareSupportTerminalResult::Succeeded,
         SoftwareUpdateOutcome::RestartRequired => SoftwareSupportTerminalResult::RebootRequired,
@@ -519,6 +474,65 @@ fn execute_software_update_with(
             Some("unknown_after_dispatch".to_string())
         },
     })
+}
+
+fn dispatch_bound_update(
+    run: &mut impl FnMut(&ProcessRequest<'_>) -> ProcessResult,
+    program: &OsStr,
+    plan: &SoftwareUpdatePlanV1,
+    binding: &UpdateBinding,
+) -> (SoftwareUpdateOutcome, Option<String>) {
+    let noop = NoopCancelObserver;
+    let request = upgrade_request(binding.file.path.as_os_str(), plan, &noop);
+    let result = run(&request);
+    // WinGet's HRESULT for RebootRequiredToFinish. Localized output is not
+    // execution evidence, including an injected `restart_required` line.
+    let restart_required = matches!(result.status, ProcessStatus::Exit { code: Some(code) } if code == 0x8A15_0109_u32 as i32);
+    let requery = bind_update_provider(program, run).and_then(|live| {
+        if live.fingerprint != binding.fingerprint {
+            return Err(SoftwareUpdateError::ProviderChanged);
+        }
+        let rows = probe_rows(run, live.file.path.as_os_str())?;
+        let mut selected = rows.iter().filter(|row| row.id == plan.package_id);
+        let current = selected.next();
+        if selected.next().is_some() {
+            return Err(SoftwareUpdateError::AmbiguousPackage);
+        }
+        if current.is_some_and(|row| row.source != plan.source) {
+            return Err(SoftwareUpdateError::UnsupportedSource);
+        }
+        Ok(rows)
+    });
+    let observation_error = requery.as_ref().err().map(|error| error.code().to_string());
+    let outcome = if restart_required {
+        SoftwareUpdateOutcome::RestartRequired
+    } else if matches!(result.status, ProcessStatus::Success) {
+        match requery {
+            Ok(rows) => {
+                let current = rows.iter().find(|row| row.id == plan.package_id);
+                if current.is_none()
+                    || current.is_some_and(|row| row.installed_version == plan.available_version)
+                {
+                    SoftwareUpdateOutcome::Updated
+                } else {
+                    SoftwareUpdateOutcome::Failed
+                }
+            }
+            Err(_) => SoftwareUpdateOutcome::Unknown,
+        }
+    } else if matches!(result.status, ProcessStatus::Exit { code: Some(_) }) {
+        SoftwareUpdateOutcome::Failed
+    } else {
+        SoftwareUpdateOutcome::Unknown
+    };
+    let error_code = match result.status {
+        ProcessStatus::Exit { code: Some(code) } => Some(format!("winget_exit_{}", code as u32)),
+        ProcessStatus::Success => observation_error.or_else(|| {
+            (outcome == SoftwareUpdateOutcome::Failed).then(|| "update_not_observed".to_string())
+        }),
+        _ => Some("unknown_after_dispatch".to_string()),
+    };
+    (outcome, error_code)
 }
 
 fn update_preflight_probe(
@@ -573,8 +587,25 @@ fn select_update_row(
         return Err(SoftwareUpdateError::UnsupportedSource);
     }
     let rows = probe_rows(run, program)?;
+    match_update_row(
+        &rows,
+        package_id,
+        source,
+        available_version,
+        installed_version,
+    )
+    .cloned()
+}
+
+fn match_update_row<'a>(
+    rows: &'a [ParsedRow],
+    package_id: &str,
+    source: &str,
+    available_version: &str,
+    installed_version: Option<&str>,
+) -> Result<&'a ParsedRow, SoftwareUpdateError> {
     let matches = rows
-        .into_iter()
+        .iter()
         .filter(|row| row.id == package_id)
         .collect::<Vec<_>>();
     if matches.len() > 1 {
@@ -1250,10 +1281,10 @@ mod tests {
     use super::*;
     use crate::process::ProcessOutput;
 
-    const ENGLISH: &str = include_str!("fixtures/winget-upgrade-en.txt");
+    pub(super) const ENGLISH: &str = include_str!("fixtures/winget-upgrade-en.txt");
     const CHINESE: &str = include_str!("fixtures/winget-upgrade-zh-CN.txt");
 
-    fn success(stdout: &str) -> ProcessResult {
+    pub(super) fn success(stdout: &str) -> ProcessResult {
         ProcessResult {
             status: ProcessStatus::Success,
             output: ProcessOutput {
@@ -1516,14 +1547,14 @@ mod tests {
         );
     }
 
-    fn native_fixture(root: &Path) -> PathBuf {
+    pub(super) fn native_fixture(root: &Path) -> PathBuf {
         let path = root.join("update-tool.exe");
         let header = if cfg!(windows) { b"MZxx" } else { b"\x7fELF" };
         std::fs::write(&path, header).expect("native header fixture");
         path
     }
 
-    fn fake_probe(request: &ProcessRequest<'_>) -> ProcessResult {
+    pub(super) fn fake_probe(request: &ProcessRequest<'_>) -> ProcessResult {
         if request.args.first().is_some_and(|arg| arg == "source") {
             success(SOURCE)
         } else if request.args == [OsString::from("--version")] {
@@ -2118,3 +2149,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "updates/batch_contract.rs"]
+mod batch_contract;

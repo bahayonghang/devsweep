@@ -1168,6 +1168,10 @@ impl SidecarLock {
 }
 
 pub(in crate::software) const SOFTWARE_SUPPORT_LIFECYCLE_VERSION: u32 = 1;
+#[path = "update_batch_audit.rs"]
+mod update_batch_audit;
+pub use update_batch_audit::{UpdateBatchMember, UpdateBatchRecord, UpdateBatchState};
+
 const SOFTWARE_SUPPORT_DOMAIN: &str = "software_support";
 
 /// Strict startup and leftover operations. These records never enter
@@ -1196,6 +1200,7 @@ pub enum SoftwareSupportTerminalResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SoftwareSupportLifecycleRecordV1 {
+    BatchUpdate(UpdateBatchRecord),
     Started {
         schema_version: u32,
         domain: String,
@@ -1262,6 +1267,7 @@ impl SoftwareSupportLifecycleRecordV1 {
 
     fn operation_id(&self) -> &str {
         match self {
+            Self::BatchUpdate(row) => &row.operation_id,
             Self::Started { operation_id, .. } | Self::Terminal { operation_id, .. } => {
                 operation_id
             }
@@ -1313,6 +1319,7 @@ impl SoftwareAuditInspection {
 
 #[derive(Debug, Clone)]
 struct SupportState {
+    batch: Option<(UpdateBatchMember, UpdateBatchState)>,
     operation: SoftwareSupportOperation,
     plan_identity: String,
     preview_digest: String,
@@ -1390,6 +1397,19 @@ impl SoftwareSupportJournal {
         self.v1.uninstall_removed(operation_id, identity)
     }
 
+    pub(in crate::software) fn unresolved_batch_update(&self, identity: &str) -> bool {
+        self.states.values().any(|row| {
+            row.plan_identity == identity
+                && matches!(
+                    row.batch,
+                    Some((
+                        _,
+                        UpdateBatchState::DispatchStarted | UpdateBatchState::Unknown
+                    ))
+                )
+        })
+    }
+
     pub(in crate::software) fn append_lifecycle(
         &mut self,
         record: SoftwareSupportLifecycleRecordV1,
@@ -1397,6 +1417,11 @@ impl SoftwareSupportJournal {
     ) -> Result<(), SoftwareAuditError> {
         validate_support_lifecycle(&self.states, &record)?;
         let fail = match &record {
+            SoftwareSupportLifecycleRecordV1::BatchUpdate(r) => match r.state {
+                UpdateBatchState::Planned => false,
+                UpdateBatchState::DispatchStarted => fault.fail_started,
+                _ => fault.fail_terminal,
+            },
             SoftwareSupportLifecycleRecordV1::Started { .. } => fault.fail_started,
             SoftwareSupportLifecycleRecordV1::Terminal { .. } => fault.fail_terminal,
         };
@@ -1458,6 +1483,21 @@ fn apply_support_lifecycle(
 ) -> Result<(), SoftwareAuditError> {
     validate_support_lifecycle(states, record)?;
     match record {
+        SoftwareSupportLifecycleRecordV1::BatchUpdate(r) => {
+            states.insert(
+                r.operation_id.clone(),
+                SupportState {
+                    batch: Some((r.item.clone(), r.state)),
+                    operation: SoftwareSupportOperation::Update,
+                    plan_identity: r.plan_identity.clone(),
+                    preview_digest: r.preview_digest.clone(),
+                    finished: !matches!(
+                        r.state,
+                        UpdateBatchState::Planned | UpdateBatchState::DispatchStarted
+                    ),
+                },
+            );
+        }
         SoftwareSupportLifecycleRecordV1::Started {
             operation,
             operation_id,
@@ -1468,6 +1508,7 @@ fn apply_support_lifecycle(
             states.insert(
                 operation_id.clone(),
                 SupportState {
+                    batch: None,
                     operation: *operation,
                     plan_identity: plan_identity.clone(),
                     preview_digest: preview_digest.clone(),
@@ -1494,6 +1535,7 @@ fn validate_support_lifecycle(
         detail,
     };
     let (schema_version, domain, operation_id, plan_identity, preview_digest) = match record {
+        SoftwareSupportLifecycleRecordV1::BatchUpdate(row) => return row.validate(states),
         SoftwareSupportLifecycleRecordV1::Started {
             schema_version,
             domain,
@@ -1526,6 +1568,7 @@ fn validate_support_lifecycle(
         return Err(invalid("support lifecycle shape is not V1"));
     }
     match record {
+        SoftwareSupportLifecycleRecordV1::BatchUpdate(_) => unreachable!(),
         SoftwareSupportLifecycleRecordV1::Started { .. } => {
             if states.contains_key(operation_id) {
                 return Err(invalid("support operation already started"));
@@ -1547,7 +1590,8 @@ fn validate_support_lifecycle(
             let Some(state) = states.get(operation_id) else {
                 return Err(invalid("support terminal has no start"));
             };
-            if state.finished
+            if state.batch.is_some()
+                || state.finished
                 || state.operation != *terminal_operation
                 || state.plan_identity != *plan_identity
                 || state.preview_digest != *preview_digest

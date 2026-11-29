@@ -22,6 +22,10 @@ impl ShellView {
         let leftovers = self.session.can_review_leftovers();
         let moving = review.intents.iter().any(|intent| matches!(intent, crate::host_review::Intent::Leftovers(row) if row.candidate.is_some()));
         let restore = review.results.iter().any(|result| result.reverse.is_some());
+        let update_batch = review
+            .intents
+            .iter()
+            .any(|intent| matches!(intent, crate::host_review::Intent::UpdateBatch { .. }));
         let uninstall = review
             .intents
             .iter()
@@ -37,12 +41,31 @@ impl ShellView {
                 .aria_label(copy::pick(locale, "Review host changes", "审阅主机更改"))
                 .gap(ui::SPACE_2)
                 .p(ui::SPACE_3)
-                .children(
-                    self.session
-                        .host_review_lines()
-                        .into_iter()
-                        .map(|line| ui::muted(t, line)),
-                )
+                .when(update_batch, |bar| {
+                    bar.child(
+                        div()
+                            .id("host-review-details")
+                            .max_h(px(260.))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(ui::SPACE_1)
+                            .children(
+                                self.session
+                                    .host_review_lines()
+                                    .into_iter()
+                                    .map(|line| ui::muted(t, line)),
+                            ),
+                    )
+                })
+                .when(!update_batch, |bar| {
+                    bar.children(
+                        self.session
+                            .host_review_lines()
+                            .into_iter()
+                            .map(|line| ui::muted(t, line)),
+                    )
+                })
                 .when(review.phase == Phase::Choosing, |bar| {
                     let mut choices = div()
                         .id("leftover-choices")
@@ -114,13 +137,13 @@ impl ShellView {
                             )
                             .accessibility_id("host-action-cancel")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.session.host_cancel();
+                                this.session.dismiss_or_cancel_host_review();
                                 cx.notify();
                             }))
                             .on_a11y_action(
                                 gpui::AccessibleAction::Click,
                                 on_view_a11y(cx, |this, cx| {
-                                    this.session.host_cancel();
+                                    this.session.dismiss_or_cancel_host_review();
                                     cx.notify();
                                 }),
                             ),
@@ -180,6 +203,8 @@ impl ShellView {
                                             "Confirm move to Recycle Bin",
                                             "确认移入回收站",
                                         )
+                                    } else if update_batch {
+                                        copy::pick(locale, "Confirm updates", "确认更新")
                                     } else if uninstall {
                                         copy::pick(locale, "Confirm uninstall", "确认卸载")
                                     } else if process {
