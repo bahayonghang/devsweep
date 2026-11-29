@@ -23,6 +23,10 @@ DevSweep 没有从 Mole 或其他第三方清理工具复制或轻度改写以�
 
 `.trellis/tasks/` 下的审计修复工作来自 DevSweep 自己的审计报告和不变量描述。
 
+## Mole for Windows 0.25
+
+2026 年 11 月 28 日的发布说明记录了项目构建产物默认不选，以及增长视图中其他位置的占用减少。DevSweep 在规格 #8 中将这两项行为作为参考。项目标记决定哪些产物可以审阅，Cargo 主目录仍只允许检查。[Mole for Windows 0.25.0 发布说明](https://mole.fit/windows/releases)
+
 ## 后续审查
 
 如果未来改动引入从 GPL 许可作品派生的材料，应在合并前停止并重新评估许可证义务。独立

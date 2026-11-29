@@ -47,6 +47,14 @@ DevSweep did not copy Mole code, images, textures, planet renders, copy,
 taglines, labels, or colour values. All interface copy is original DevSweep
 text in English and Simplified Chinese.
 
+## Mole for Windows 0.25
+
+The November 28, 2026 release notes describe project build outputs that start
+unselected and a growth view that accounts for decreases elsewhere. DevSweep
+used those behaviors as reference points for spec #8. DevSweep's own project
+markers determine which outputs qualify, and Cargo home remains inspect-only.
+[Mole for Windows 0.25.0 release notes](https://mole.fit/windows/releases)
+
 ## Natural Earth still
 
 The GPUI desktop landing image (`desktop-gpui/assets/earth-still.png`) is a
