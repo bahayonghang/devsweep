@@ -116,7 +116,9 @@ impl Roots {
         let path = self.app_data(family.base)?.join(family.relative);
         if matches!(
             family.layout,
-            CacheLayout::Launcher { .. } | CacheLayout::ShaderLeaf
+            CacheLayout::Launcher { .. }
+                | CacheLayout::ShaderLeaf
+                | CacheLayout::JetBrainsVersions { .. }
         ) && self.program_files.iter().any(|p| path_is_within(p, &path))
         {
             return Err(Failure(
@@ -141,7 +143,9 @@ impl Roots {
 
 fn current_activity(proof: OwnerProof) -> OwnerState {
     match proof {
-        OwnerProof::Processes { names, .. } => owner_state(names),
+        OwnerProof::Processes {
+            names, ambiguous, ..
+        } => process_activity(names, ambiguous),
         OwnerProof::TempEntry { .. }
         | OwnerProof::FileOccupancy
         | OwnerProof::Unattributed { .. } => OwnerState::Unknown,
@@ -174,6 +178,9 @@ pub(crate) fn validate_windows_cache(
 ) -> anyhow::Result<()> {
     if !cfg!(windows) {
         anyhow::bail!("Windows cache cleanup is unsupported on this platform")
+    }
+    if matches!(family.layout, CacheLayout::JetBrainsVersions { .. }) {
+        safe_ancestors(path).map_err(|error| anyhow::anyhow!(error.1))?;
     }
     let outcome = discover(
         &Roots::current(),
@@ -242,6 +249,9 @@ pub(crate) fn validate_windows_cache_location(
 ) -> anyhow::Result<()> {
     if !cfg!(windows) {
         anyhow::bail!("Windows cache cleanup is unsupported on this platform")
+    }
+    if matches!(family.layout, CacheLayout::JetBrainsVersions { .. }) {
+        safe_ancestors(path).map_err(|error| anyhow::anyhow!(error.1))?;
     }
     if let OwnerProof::Unattributed { reason } = family.owner {
         anyhow::bail!("{}", reason.en)
@@ -590,6 +600,47 @@ fn cache_children(
     Ok(())
 }
 
+/// Default product selectors introduced with the 2020.1 user-directory layout.
+fn jetbrains_version(name: &str) -> bool {
+    let Some(year_start) = name.find(|c: char| c.is_ascii_digit()) else {
+        return false;
+    };
+    let (product, version) = name.split_at(year_start);
+    if ![
+        "IntelliJIdea",
+        "IdeaIC",
+        "PyCharm",
+        "PyCharmCE",
+        "WebStorm",
+        "PhpStorm",
+        "RubyMine",
+        "CLion",
+        "Rider",
+        "DataGrip",
+        "GoLand",
+        "RustRover",
+        "DataSpell",
+        "Aqua",
+        "MPS",
+        "Writerside",
+        "JetBrainsGateway",
+        "JetBrainsClient",
+    ]
+    .contains(&product)
+    {
+        return false;
+    }
+    let mut parts = version.split('.');
+    let year = parts.next().unwrap_or_default();
+    year.len() == 4
+        && year.parse::<u16>().is_ok_and(|year| year >= 2020)
+        && matches!(parts.next(), Some("1" | "2" | "3"))
+        && parts.next().is_none_or(|patch| {
+            !patch.is_empty() && patch.len() <= 2 && patch.bytes().all(|b| b.is_ascii_digit())
+        })
+        && parts.next().is_none()
+}
+
 fn resolve(
     roots: &Roots,
     family: &WindowsCacheProfile,
@@ -600,6 +651,21 @@ fn resolve(
     directory(root)?;
     let mut paths = Vec::new();
     match family.layout {
+        CacheLayout::JetBrainsVersions { leaves } => {
+            for product in children(root, PROFILE_LIMIT, budget)? {
+                if !product
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(jetbrains_version)
+                {
+                    continue;
+                }
+                match directory(&product) {
+                    Ok(()) => cache_children(&product, leaves, &family.retained, &mut paths)?,
+                    Err(error) => issue(result, product, error),
+                }
+            }
+        }
         CacheLayout::ShaderLeaf => paths.push(root.to_owned()),
         CacheLayout::Launcher { profiles, leaves } => {
             for name in profiles {
@@ -920,7 +986,7 @@ fn retained_name(path: &Path, retained: &Retention) -> bool {
         .to_string_lossy()
         .to_ascii_lowercase();
     retained.names.contains(&name.as_str())
-        || retained.browser_data.is_some_and(|product| {
+        || retained.product_data.is_some_and(|product| {
             product
                 .iter()
                 .chain(retained.siblings)
@@ -1001,6 +1067,10 @@ fn verify_tree_with_probe(
 
 /// Closed callers supply executable basenames only; snapshot failure is never idle.
 pub(crate) fn owner_state(names: &[&str]) -> OwnerState {
+    process_activity(names, &[])
+}
+
+fn process_activity(names: &[&str], ambiguous: &[&str]) -> OwnerState {
     #[cfg(test)]
     if let Some(state) = TEST_OWNER_STATE.with(|value| value.get()) {
         return state;
@@ -1012,7 +1082,7 @@ pub(crate) fn owner_state(names: &[&str]) -> OwnerState {
     {
         return OwnerState::Unknown;
     }
-    native_owner_state(names)
+    native_owner_state(names, ambiguous)
 }
 
 #[cfg(test)]
@@ -1077,12 +1147,12 @@ fn with_expected_owner_sid_for_test<T>(sid: &[u8], f: impl FnOnce() -> T) -> T {
 }
 
 #[cfg(not(windows))]
-fn native_owner_state(_names: &[&str]) -> OwnerState {
+fn native_owner_state(_names: &[&str], _ambiguous: &[&str]) -> OwnerState {
     OwnerState::Unknown
 }
 
 #[cfg(windows)]
-fn native_owner_state(names: &[&str]) -> OwnerState {
+fn native_owner_state(names: &[&str], ambiguous: &[&str]) -> OwnerState {
     use windows_sys::Win32::{
         Foundation::{ERROR_NO_MORE_FILES, GetLastError},
         System::Diagnostics::ToolHelp::{
@@ -1103,6 +1173,7 @@ fn native_owner_state(names: &[&str]) -> OwnerState {
     if unsafe { Process32FirstW(snapshot.0, &mut entry) } == 0 {
         return OwnerState::Unknown;
     }
+    let mut state = OwnerState::Idle;
     for _ in 0..32_768 {
         let end = entry
             .szExeFile
@@ -1121,11 +1192,17 @@ fn native_owner_state(names: &[&str]) -> OwnerState {
         {
             return OwnerState::Busy;
         }
+        if ambiguous
+            .iter()
+            .any(|expected| name.eq_ignore_ascii_case(expected))
+        {
+            state = OwnerState::Unknown;
+        }
         // SAFETY: snapshot and sized output buffer remain valid; terminal error is checked.
         if unsafe { Process32NextW(snapshot.0, &mut entry) } == 0 {
             // SAFETY: reads this thread's immediately preceding Win32 error.
             return if unsafe { GetLastError() } == ERROR_NO_MORE_FILES {
-                OwnerState::Idle
+                state
             } else {
                 OwnerState::Unknown
             };
@@ -1316,6 +1393,59 @@ mod tests {
     fn profile(id: &str) -> &'static WindowsCacheProfile {
         crate::rules::windows_cache_family(id).unwrap()
     }
+    #[test]
+    fn jetbrains_review_exposes_only_the_cache_and_index_of_each_recognized_version() {
+        let (_temporary, roots) = fixture();
+        let vendor = roots.local.as_ref().unwrap().join("JetBrains");
+        for product in [
+            "IntelliJIdea2025.2",
+            "PyCharmCE2024.3",
+            "IntelliJIdea2025.2.backup",
+            "Anything2025.2",
+        ] {
+            for leaf in [
+                "caches",
+                "index",
+                "LocalHistory",
+                "options",
+                "plugins",
+                "log",
+            ] {
+                file(&vendor.join(product).join(leaf).join("sentinel"), leaf);
+            }
+        }
+        let family = profile("windows.jetbrains.ide_cache");
+        let result = discover(&roots, family, OwnerState::Idle, None);
+        let expected: Vec<_> = ["IntelliJIdea2025.2", "PyCharmCE2024.3"]
+            .into_iter()
+            .flat_map(|product| ["caches", "index"].map(|leaf| vendor.join(product).join(leaf)))
+            .collect();
+        assert_eq!(result.candidates, expected);
+        assert!(result.unavailable.is_empty());
+        assert!(!family.selected_by_default);
+        for (activity, status) in [
+            (OwnerState::Busy, ScanCoverageStatus::Busy),
+            (OwnerState::Unknown, ScanCoverageStatus::OwnershipUnknown),
+        ] {
+            let result = discover(&roots, family, activity, None);
+            assert!(result.candidates.is_empty());
+            assert_eq!(result.unavailable.len(), 1);
+            assert_eq!(result.unavailable[0].status, status);
+            assert_eq!(result.unavailable[0].path, vendor);
+        }
+        for name in [
+            "idea64.exe",
+            "idea.exe",
+            "pycharm.exe",
+            "gateway64.exe",
+            "jetbrains_client64.exe",
+            "rustrover64.exe",
+            "fleet.exe",
+        ] {
+            assert!(owner_names(family).contains(&name), "{name}");
+        }
+    }
+
     fn owner_names(profile: &WindowsCacheProfile) -> &[&str] {
         match profile.owner {
             OwnerProof::Processes { names, .. } => names,

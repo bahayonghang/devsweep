@@ -284,6 +284,13 @@ pub struct CleanGroup {
 
 impl CleanGroup {
     pub fn title(&self, locale: Locale) -> String {
+        if self.id == "windows.jetbrains.ide_cache" {
+            return match locale {
+                Locale::En => "JetBrains · IDE caches and indexes",
+                Locale::ZhCn => "JetBrains · IDE 缓存和索引",
+            }
+            .into();
+        }
         if let Some(product) = devsweep_core::rules::windows_stable_browser_product(&self.id) {
             return match locale {
                 Locale::En => format!("{product} · Browser cache"),
@@ -297,7 +304,9 @@ impl CleanGroup {
 fn row_group_id(row: &CleanRow) -> String {
     if !row.selectable() {
         "review-only".to_string()
-    } else if devsweep_core::rules::windows_stable_browser_product(&row.rule_id).is_some() {
+    } else if row.rule_id == "windows.jetbrains.ide_cache"
+        || devsweep_core::rules::windows_stable_browser_product(&row.rule_id).is_some()
+    {
         row.rule_id.clone()
     } else {
         format!("{:?}-{:?}", row.ecosystem, row.kind).to_ascii_lowercase()

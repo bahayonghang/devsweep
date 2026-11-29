@@ -1461,6 +1461,85 @@ mod windows_cache_pipeline {
         });
     }
 
+    mod jetbrains {
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/jetbrains.rs"));
+    }
+
+    #[test]
+    fn jetbrains_rechecks_the_entire_ide_family_before_dispatch_and_keeps_history() {
+        const KEY: &str = "DEVSWEEP_JETBRAINS_OWNER_TEST";
+        if std::env::var_os(KEY).is_none() {
+            spawn_isolated(concat!(module_path!(), "::jetbrains_rechecks_the_entire_ide_family_before_dispatch_and_keeps_history")
+                .trim_start_matches("devsweep_core::"), KEY, "jetbrains");
+            return;
+        }
+        let root = PathBuf::from(std::env::var_os("DEVSWEEP_WINDOWS_CACHE_FIXTURE_ROOT").unwrap());
+        let (expected, kept) = jetbrains::plant(&root);
+        let before = file_hashes(&kept);
+        let outside = root.join("unrelated");
+        write(&outside.join("caches/important"), "unrelated");
+        let linked = root.join("Local/JetBrains/WebStorm2024.2");
+        point_junction(&linked, &outside);
+        let report = with_owner_state_for_test(OwnerState::Idle, global_scan);
+        let vendor = report.plan.targets.iter().find(|t| t.rule_id == "jetbrains.caches").unwrap();
+        assert!(matches!(vendor.intent, CleanupIntent::InspectOnly { .. }));
+        assert!(!vendor.selected_by_default);
+        let targets: Vec<_> = report.plan.targets.iter().filter(|t| t.rule_id == jetbrains::RULE).collect();
+        assert_eq!(targets.len(), 4);
+        assert!(targets.iter().all(|t| !t.selected_by_default && expected.contains(t.path.as_ref().unwrap())));
+        let selected: Vec<_> = targets.iter().map(|t| t.id.clone()).collect();
+        for forbidden in [linked.join("caches"), root.join("Local/JetBrains"), kept[0].parent().unwrap().to_path_buf()] {
+            let mut forged = report.plan.clone();
+            let target = forged.targets.iter_mut().find(|t|t.rule_id == jetbrains::RULE).unwrap();
+            target.path = Some(forbidden);
+            assert!(with_owner_state_for_test(OwnerState::Idle, || validate_plan(&forged)).is_err());
+        }
+        let encoded = serde_json::to_vec(&report.plan).unwrap();
+        let plan = validate_plan(&serde_json::from_slice(&encoded).unwrap()).unwrap();
+        let trash = IsolatedRenameTrashRunner::default();
+        let command = RecordingCommandRunner::default();
+        let executor = test_executor(command.clone(), trash.clone());
+        let review = || executor.run_plan(&plan, request(selected.clone(), false, None, &root));
+        let digest = with_owner_state_for_test(OwnerState::Idle, review).unwrap().confirmation_digest;
+        let run = || executor.run_plan(&plan, request(selected.clone(), true, Some(digest.clone()), &root));
+
+        // The system sort utility waits for EOF. Give this private child the Gateway
+        // launcher basename so the real Windows process snapshot sees the new owner.
+        let owner = root.join("gateway64.exe");
+        fs::copy(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/sort.exe"), &owner).unwrap();
+        let mut process = Command::new(owner).stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null()).spawn().unwrap();
+        let busy = global_scan();
+        let denied = run();
+        drop(process.stdin.take());
+        assert!(process.wait().unwrap().success());
+        assert!(busy.plan.targets.iter().all(|t| t.rule_id != jetbrains::RULE));
+        assert!(busy.health.coverage.iter().any(|unit| unit.id == jetbrains::RULE && unit.status == crate::model::ScanCoverageStatus::Busy));
+        assert!(denied.is_err());
+        with_owner_state_for_test(OwnerState::Unknown, || {
+            assert!(review().is_err());
+            assert!(run().is_err());
+        });
+        assert!(trash.destinations().is_empty());
+        assert_eq!(file_hashes(&kept), before);
+        with_owner_state_for_test(OwnerState::Idle, || {
+            let sentinel = expected[0].join("LocalHistory/edits");
+            write(&sentinel, "after preview");
+            assert!(run().is_err());
+            fs::remove_file(sentinel).unwrap();
+            fs::remove_dir(expected[0].join("LocalHistory")).unwrap();
+            // Repreview after removing the planted state so mtimes are freshly bound.
+            let fresh = review().unwrap().confirmation_digest;
+            let result = executor.run_plan(&plan, request(selected.clone(), true, Some(fresh), &root)).unwrap();
+            assert_eq!(result.succeeded, 4);
+        });
+        assert!(command.requests().is_empty());
+        assert_eq!(trash.destinations().len(), 4);
+        assert!(expected.iter().all(|p| !p.exists()));
+        assert_eq!(fs::read(outside.join("caches/important")).unwrap(), b"unrelated");
+        assert_eq!(file_hashes(&kept), before);
+    }
+
     mod stable_browsers {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),

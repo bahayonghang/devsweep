@@ -74,6 +74,12 @@ fn rationale(locale: Locale, rule: &RuleProjectionV1) -> Result<String, Catalogu
     if let Some(note) = devsweep_core::rules::windows_game_cache_note(&rule.id, locale.into()) {
         return Ok(note);
     }
+    if rule.id == "windows.jetbrains.ide_cache"
+        && let Some(note) =
+            devsweep_core::rules::windows_cache_rebuild_cost(&rule.id, locale.into())
+    {
+        return Ok(note.into());
+    }
     let channel = match rule.id.as_str() {
         "windows.chrome_beta.cache" => "Chrome Beta",
         "windows.chrome_canary.cache" => "Chrome Canary",
