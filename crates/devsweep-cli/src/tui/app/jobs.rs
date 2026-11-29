@@ -109,13 +109,14 @@ impl App {
     }
 
     pub(super) fn maybe_finish_pending_mode(&mut self) -> Vec<Effect> {
-        let Some(mode) = self.pending_mode else {
+        let Some(transition) = self.pending_mode else {
             return Vec::new();
         };
         if self.has_active_mutation_job() || self.review.pending.is_some() {
             return Vec::new();
         }
         self.pending_mode = None;
+        let mode = transition.destination();
         let mut effects = Vec::new();
         if self.review.owns_review {
             effects.push(Effect::ReleaseReview);
@@ -137,6 +138,10 @@ impl App {
         let _ = self.shell.activate(mode);
         self.overlay = Overlay::None;
         self.filter_active = false;
+        if transition == ModeTransition::ReviewInClean {
+            let job_id = self.start_scan_job("Fresh Clean review requested from Analyze");
+            effects.push(Effect::StartScan { job_id });
+        }
         if mode == ModeId::Optimize
             && self.optimize.entries.is_none()
             && self.optimize.operation_id.is_none()

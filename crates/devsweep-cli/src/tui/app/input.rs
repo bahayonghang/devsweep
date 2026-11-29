@@ -344,10 +344,14 @@ impl App {
     }
 
     pub(super) fn request_mode(&mut self, mode: ModeId) -> Vec<Effect> {
-        if self.shell.active == mode || self.pending_mode == Some(mode) {
+        self.request_transition(ModeTransition::Switch(mode))
+    }
+
+    pub(super) fn request_transition(&mut self, transition: ModeTransition) -> Vec<Effect> {
+        if self.shell.active == transition.destination() || self.pending_mode == Some(transition) {
             return Vec::new();
         }
-        self.pending_mode = Some(mode);
+        self.pending_mode = Some(transition);
         if let Some(operation_id) = self.analyze.operation_id
             && self.shell.active == ModeId::Analyze
         {
@@ -395,12 +399,7 @@ impl App {
                     .is_some_and(|node| node.clean_rule_id.is_some())
                     && !self.analyze.is_active() =>
             {
-                let effects = self.request_mode(ModeId::Clean);
-                if self.shell.active == ModeId::Clean && effects.is_empty() {
-                    let job_id = self.start_scan_job("Fresh Clean review requested from Analyze");
-                    return vec![Effect::StartScan { job_id }];
-                }
-                effects
+                self.request_transition(ModeTransition::ReviewInClean)
             }
             KeyCode::Char('x') => {
                 if let Some(operation_id) = self.analyze.operation_id {

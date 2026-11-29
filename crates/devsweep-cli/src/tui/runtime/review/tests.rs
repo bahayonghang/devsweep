@@ -316,4 +316,20 @@ fn analyze_review_mixed_clean_managed_selection_uses_the_shared_plan() {
             .iter()
             .any(|row| row.contains(&format!("Recycle #{} ", ids[2])))
     );
+    app.update(crate::tui::app::UiEvent::Worker(
+        crate::tui::app::WorkerEvent::ReviewFinished {
+            job_id: *job_id,
+            output: Ok(preview),
+        },
+    ));
+    app.selected_ids
+        .insert(crate::model::TargetId::new("previous-clean-session"));
+    let handoff = app.update(key(KeyCode::Char('c')));
+    assert!(matches!(
+        handoff.as_slice(),
+        [Effect::ReleaseReview, Effect::StartScan { .. }]
+    ));
+    assert_eq!(app.shell.active, ModeId::Clean);
+    assert!(app.selected_ids.is_empty() && app.analyze.snapshot.is_none());
+    assert!(!app.review.open && app.review.nodes.is_empty() && app.review.preview_id.is_none());
 }

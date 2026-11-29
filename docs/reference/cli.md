@@ -147,6 +147,8 @@ Analyze checks current Clean ownership when building, previewing and confirming 
 
 ## Machine output and exit classes
 
+`analyze overview` omits missing locations. A reported location with an unknown size gives the report outcome `partial` and exit code 5 in both human and JSON formats. If every reported size is measured or a stated lower bound, the command exits 0.
+
 JSON uses `{schema_version, command, outcome, data, warnings, error}`. NDJSON
 contains one complete versioned event per line with an operation id and
 monotonic sequence. Machine keys, enum values, codes, plans, digests, and audit

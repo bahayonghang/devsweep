@@ -138,6 +138,8 @@ Analyze 在建立、预览和确认回收站计划时复查当前的 Clean 规�
 
 ## 机器输出和退出类别
 
+`analyze overview` 省略不存在的位置。只要报告中有一项大小未知，人类可读和 JSON 输出都以退出码 5 结束，JSON 的 `outcome` 为 `partial`。所有已报告大小均为测量值或明确下界时，退出码为 0。
+
 JSON 统一使用 `{schema_version, command, outcome, data, warnings, error}`；
 NDJSON 每行是一个完整的版本化事件，含 operation id 和单调递增 sequence。机器
 字段、枚举、稳定代码、计划、摘要和审计记录均不受语言影响。结果写入标准输出或

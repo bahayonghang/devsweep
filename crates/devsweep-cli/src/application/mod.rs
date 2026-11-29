@@ -109,7 +109,11 @@ fn terminate(cli: &Cli, mut error: ApplicationError) -> ! {
         std::process::exit(error.exit.code());
     }
     let exit = emit_error(cli, &error).unwrap_or_else(|write_error| {
-        eprintln!("{}: {}", write_error.code, write_error.message);
+        eprintln!(
+            "{}: {}",
+            write_error.code,
+            crate::i18n::sanitize_terminal_data(&write_error.message)
+        );
         error = write_error;
         error.exit
     });
@@ -119,7 +123,11 @@ fn terminate(cli: &Cli, mut error: ApplicationError) -> ! {
 fn emit_error(cli: &Cli, error: &ApplicationError) -> Result<ExitClass, ApplicationError> {
     match cli.result_format() {
         ResultFormat::Human | ResultFormat::PlanJson => {
-            eprintln!("{}: {}", error.code, error.message);
+            eprintln!(
+                "{}: {}",
+                error.code,
+                crate::i18n::sanitize_terminal_data(&error.message)
+            );
             Ok(error.exit)
         }
         ResultFormat::Json => {

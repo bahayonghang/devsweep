@@ -564,7 +564,7 @@ fn interpolate(template: &str, values: &BTreeMap<String, &str>) -> Result<String
     Ok(rendered)
 }
 
-fn sanitize_terminal_data(value: &str) -> String {
+pub(crate) fn sanitize_terminal_data(value: &str) -> String {
     let mut sanitized = String::with_capacity(value.len());
     for character in value.chars() {
         if character.is_control()

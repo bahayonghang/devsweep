@@ -75,7 +75,7 @@ impl App {
         }
         match key.code {
             KeyCode::Char('c') if self.shell.active == ModeId::Analyze && !self.review.history => {
-                return self.request_mode(ModeId::Clean);
+                return self.request_transition(ModeTransition::ReviewInClean);
             }
             KeyCode::Esc | KeyCode::F(2) => {
                 self.review.open = false;

@@ -41,18 +41,19 @@ pub(super) fn run(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
                 let value = serde_json::to_value(&report).map_err(|error| {
                     ApplicationError::failed("analyze_serialize_failed", error.to_string())
                 })?;
-                let partial = report
+                let outcome = if report
                     .rows
                     .iter()
-                    .any(|r| r.size == devsweep_core::analysis::OverviewSize::Unknown);
-                emit_data(
-                    cli,
-                    locale,
-                    "analyze.overview",
-                    if partial { "partial" } else { "succeeded" },
-                    value,
-                    |locale| Ok(presentation::analyze::overview(locale, &report)),
-                )
+                    .any(|r| r.size == devsweep_core::analysis::OverviewSize::Unknown)
+                {
+                    "partial"
+                } else {
+                    "succeeded"
+                };
+                emit_data(cli, locale, "analyze.overview", outcome, value, |locale| {
+                    Ok(presentation::analyze::overview(locale, &report))
+                })?;
+                finish_observed(outcome, "partial_overview", "analyze_overview_failed")
             }
             AnalyzeCommand::Roots(command) => run_roots(command, locale, cli),
             AnalyzeCommand::List(command) => run_list(command, locale, cli),
