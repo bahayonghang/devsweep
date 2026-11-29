@@ -96,6 +96,7 @@ pub(super) fn from_domain_code(code: &'static str, message: impl Into<String>) -
         | "ambiguous_package"
         | "version_changed"
         | "provider_changed"
+        | "previous_update_unknown"
         | "package_not_found"
         | "residue_changed" => ExitClass::InvalidAuthority,
         "requires_administrator"

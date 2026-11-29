@@ -184,7 +184,7 @@ pub(super) struct BatchRequest<'a> {
 }
 
 impl PlannedUpdate {
-    fn single(&self, fingerprint: &str) -> SoftwareUpdatePlanV1 {
+    pub(super) fn single(&self, fingerprint: &str) -> SoftwareUpdatePlanV1 {
         SoftwareUpdatePlanV1 {
             version: 1,
             package_id: self.package_id.clone(),
@@ -342,7 +342,8 @@ pub(super) fn execute_batch_with(
     for (item, mut record) in plan.packages.iter().zip(records) {
         let single = item.single(&plan.provider_fingerprint);
         let fault = fault(record.item.index);
-        let unresolved = journal.unresolved_batch_update(&record.plan_identity);
+        let (plan_identity, selector_digest) = single.audit_identities()?;
+        let unresolved = journal.unresolved_update(&single, &plan_identity, &selector_digest);
         let mut write = |state, reason: Option<String>| {
             record.timestamp_unix_ms = unix_ms(SystemTime::now());
             record.state = state;

@@ -1209,6 +1209,12 @@ pub enum SoftwareSupportLifecycleRecordV1 {
         timestamp_unix_ms: u64,
         plan_identity: String,
         preview_digest: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_selector_digest"
+        )]
+        update_selector_digest: Option<String>,
     },
     Terminal {
         schema_version: u32,
@@ -1224,6 +1230,16 @@ pub enum SoftwareSupportLifecycleRecordV1 {
     },
 }
 
+fn deserialize_selector_digest<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    let digest = Option::<String>::deserialize(d)?;
+    if digest.as_deref().is_some_and(|s| !is_sha256_digest(s)) {
+        return Err(serde::de::Error::custom("invalid update selector digest"));
+    }
+    Ok(digest)
+}
+
 impl SoftwareSupportLifecycleRecordV1 {
     pub(in crate::software) fn started(
         operation: SoftwareSupportOperation,
@@ -1231,6 +1247,7 @@ impl SoftwareSupportLifecycleRecordV1 {
         timestamp_unix_ms: u64,
         plan_identity: &str,
         preview_digest: &str,
+        update_selector_digest: Option<String>,
     ) -> Self {
         Self::Started {
             schema_version: SOFTWARE_SUPPORT_LIFECYCLE_VERSION,
@@ -1240,6 +1257,7 @@ impl SoftwareSupportLifecycleRecordV1 {
             timestamp_unix_ms,
             plan_identity: plan_identity.to_string(),
             preview_digest: preview_digest.to_string(),
+            update_selector_digest,
         }
     }
 
@@ -1320,10 +1338,11 @@ impl SoftwareAuditInspection {
 #[derive(Debug, Clone)]
 struct SupportState {
     batch: Option<(UpdateBatchMember, UpdateBatchState)>,
+    update_selector_digest: Option<String>,
     operation: SoftwareSupportOperation,
     plan_identity: String,
     preview_digest: String,
-    finished: bool,
+    terminal: Option<SoftwareSupportTerminalResult>,
 }
 
 /// Test-only injected append failures. Production passes [`SupportAppendFault::NONE`].
@@ -1397,16 +1416,28 @@ impl SoftwareSupportJournal {
         self.v1.uninstall_removed(operation_id, identity)
     }
 
-    pub(in crate::software) fn unresolved_batch_update(&self, identity: &str) -> bool {
+    pub(in crate::software) fn unresolved_update(
+        &self,
+        plan: &crate::software::SoftwareUpdatePlanV1,
+        legacy_plan_identity: &str,
+        selector_digest: &str,
+    ) -> bool {
         self.states.values().any(|row| {
-            row.plan_identity == identity
+            if let Some((member, state)) = &row.batch {
+                return matches!(
+                    state,
+                    UpdateBatchState::DispatchStarted | UpdateBatchState::Unknown
+                ) && member.package_id.eq_ignore_ascii_case(&plan.package_id)
+                    && member.source == plan.source
+                    && member.available_version == plan.available_version;
+            }
+            row.operation == SoftwareSupportOperation::Update
                 && matches!(
-                    row.batch,
-                    Some((
-                        _,
-                        UpdateBatchState::DispatchStarted | UpdateBatchState::Unknown
-                    ))
+                    row.terminal,
+                    None | Some(SoftwareSupportTerminalResult::Unknown)
                 )
+                && (row.update_selector_digest.as_deref() == Some(selector_digest)
+                    || row.plan_identity == legacy_plan_identity)
         })
     }
 
@@ -1488,19 +1519,18 @@ fn apply_support_lifecycle(
                 r.operation_id.clone(),
                 SupportState {
                     batch: Some((r.item.clone(), r.state)),
+                    update_selector_digest: None,
                     operation: SoftwareSupportOperation::Update,
                     plan_identity: r.plan_identity.clone(),
                     preview_digest: r.preview_digest.clone(),
-                    finished: !matches!(
-                        r.state,
-                        UpdateBatchState::Planned | UpdateBatchState::DispatchStarted
-                    ),
+                    terminal: None,
                 },
             );
         }
         SoftwareSupportLifecycleRecordV1::Started {
             operation,
             operation_id,
+            update_selector_digest,
             plan_identity,
             preview_digest,
             ..
@@ -1509,18 +1539,23 @@ fn apply_support_lifecycle(
                 operation_id.clone(),
                 SupportState {
                     batch: None,
+                    update_selector_digest: update_selector_digest.clone(),
                     operation: *operation,
                     plan_identity: plan_identity.clone(),
                     preview_digest: preview_digest.clone(),
-                    finished: false,
+                    terminal: None,
                 },
             );
         }
-        SoftwareSupportLifecycleRecordV1::Terminal { operation_id, .. } => {
+        SoftwareSupportLifecycleRecordV1::Terminal {
+            operation_id,
+            result,
+            ..
+        } => {
             let state = states
                 .get_mut(operation_id)
                 .expect("validate_support_lifecycle accepts only a known start");
-            state.finished = true;
+            state.terminal = Some(*result);
         }
     }
     Ok(())
@@ -1569,7 +1604,16 @@ fn validate_support_lifecycle(
     }
     match record {
         SoftwareSupportLifecycleRecordV1::BatchUpdate(_) => unreachable!(),
-        SoftwareSupportLifecycleRecordV1::Started { .. } => {
+        SoftwareSupportLifecycleRecordV1::Started {
+            operation,
+            update_selector_digest,
+            ..
+        } => {
+            if let Some(digest) = update_selector_digest
+                && (*operation != SoftwareSupportOperation::Update || !is_sha256_digest(digest))
+            {
+                return Err(invalid("invalid update selector digest"));
+            }
             if states.contains_key(operation_id) {
                 return Err(invalid("support operation already started"));
             }
@@ -1591,7 +1635,7 @@ fn validate_support_lifecycle(
                 return Err(invalid("support terminal has no start"));
             };
             if state.batch.is_some()
-                || state.finished
+                || state.terminal.is_some()
                 || state.operation != *terminal_operation
                 || state.plan_identity != *plan_identity
                 || state.preview_digest != *preview_digest

@@ -129,9 +129,14 @@ execution permission.
   a shared batch ID and a distinct operation ID per package. Changed packages
   and unstarted canceled members have skipped results. Keep a dispatched
   installer's real result through cancellation. Stop dispatch on audit failure.
-  A start without a terminal, or a durable unknown operation for the same
-  package and versions, prevents automatic re-dispatch. History exposes the
-  batch and its members. Only uninstall receipts feed the uninstall total.
+  Both executors hold `software.lock` while checking the Software support
+  journal and dispatching. An unfinished dispatch or unknown terminal blocks
+  that package ID, source and exact target version across single and batch
+  plans. Batch-planned records, known refusals and known results allow another
+  reviewed attempt. New single starts also store a selector digest alongside
+  the full plan hash. Older single starts contain only the full plan hash and
+  can only be matched to an identical binding. History exposes the batch and
+  its members. Only uninstall receipts feed the uninstall total.
 - Post-update observation must reject truncated/error output, conflicting source
   or duplicate matching IDs. An otherwise successful process plus unverifiable
   observation is Unknown with its real reason, not Updated.

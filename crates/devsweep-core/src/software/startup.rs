@@ -689,6 +689,7 @@ fn execute_startup_with(
                 unix_ms(SystemTime::now()),
                 &plan_identity,
                 &digest,
+                None,
             ),
             fault,
         )
