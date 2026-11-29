@@ -29,6 +29,12 @@ pub(in crate::tui) enum UiEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::tui) enum Effect {
+    Review {
+        job_id: JobId,
+        request: super::review::ReviewRequest,
+        locale: Locale,
+    },
+    ReleaseReview,
     StartAnalyze {
         job_id: JobId,
     },
@@ -95,6 +101,10 @@ pub(in crate::tui) enum Effect {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::tui) enum WorkerEvent {
+    ReviewFinished {
+        job_id: JobId,
+        output: Result<super::review::ReviewOutput, String>,
+    },
     PresentationLanguageSaved {
         request_id: u64,
         locale: Locale,

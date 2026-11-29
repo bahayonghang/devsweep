@@ -3,6 +3,23 @@ use super::*;
 impl App {
     pub(super) fn handle_worker_event(&mut self, event: WorkerEvent) -> Vec<Effect> {
         match event {
+            WorkerEvent::ReviewFinished { job_id, output }
+                if self.review.pending == Some(job_id) =>
+            {
+                self.review.pending = None;
+                let status = if output.is_ok() {
+                    JobStatus::Succeeded
+                } else {
+                    JobStatus::Failed
+                };
+                self.transition_job(job_id, status, "Review completed");
+                self.review.output = output.unwrap_or_else(|message| review::ReviewOutput {
+                    lines: vec![message],
+                    digest: None,
+                });
+                self.review.preview_id = self.review.output.digest.as_ref().map(|_| job_id);
+            }
+            WorkerEvent::ReviewFinished { .. } => return Vec::new(),
             WorkerEvent::PresentationLanguageSaved { request_id, locale } => {
                 if self.language_settings.pending_request != Some(request_id) {
                     return Vec::new();

@@ -70,7 +70,7 @@ fn worker_burst_yields_after_thirty_two_events_before_pending_scan() {
         &inventory,
         &clean,
         &Arc::new(AtomicBool::new(false)),
-        &Arc::new(Mutex::new(HashMap::new())),
+        &WorkerRegistry::default(),
     )
     .unwrap();
     assert_eq!(count, 32);
@@ -286,7 +286,7 @@ fn teardown_waits_for_dispatched_cleanup_without_implicit_cancel() {
     let inventory = FakeInventoryService {
         outcome: Ok(empty_inventory_report()),
     };
-    let registry: WorkerRegistry = Arc::new(Mutex::new(HashMap::new()));
+    let registry: WorkerRegistry = WorkerRegistry::default();
     let plan = representative_plan();
     dispatch_effect(
         Effect::StartClean {
@@ -304,9 +304,9 @@ fn teardown_waits_for_dispatched_cleanup_without_implicit_cancel() {
     )
     .unwrap();
     started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-    let token = registry.lock().unwrap()[&1].cancel.clone();
+    let token = registry.jobs.lock().unwrap()[&1].cancel.clone();
     let read_only_token = Arc::new(FlagCancelObserver::new());
-    registry.lock().unwrap().insert(
+    registry.jobs.lock().unwrap().insert(
         2,
         WorkerRegistration {
             cancel: read_only_token.clone(),
@@ -627,7 +627,7 @@ fn duplicate_clean_dispatch_starts_only_one_worker() {
     };
     let plan = representative_plan();
     let selected = plan.default_selected_ids();
-    let worker_registry: WorkerRegistry = Arc::new(Mutex::new(HashMap::new()));
+    let worker_registry: WorkerRegistry = WorkerRegistry::default();
 
     let immediate = dispatch_effects(
         vec![
@@ -689,7 +689,13 @@ fn duplicate_clean_dispatch_starts_only_one_worker() {
     }
     assert!(!clean_dispatch_in_flight.load(Ordering::Acquire));
     assert_eq!(invocations.load(Ordering::SeqCst), 1);
-    assert!(worker_registry.lock().expect("registry lock").is_empty());
+    assert!(
+        worker_registry
+            .jobs
+            .lock()
+            .expect("registry lock")
+            .is_empty()
+    );
 }
 
 #[test]
@@ -697,7 +703,7 @@ fn scan_dispatch_is_refused_until_prior_worker_terminal_is_joined() {
     let (worker_tx, worker_rx) = mailbox::channel();
     let (prior_tx, prior_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
-    let worker_registry: WorkerRegistry = Arc::new(Mutex::new(HashMap::new()));
+    let worker_registry: WorkerRegistry = WorkerRegistry::default();
     let prior_cancel = Arc::new(FlagCancelObserver::new());
     let prior_join = thread::spawn(move || {
         release_rx.recv().expect("prior worker release");
@@ -705,7 +711,7 @@ fn scan_dispatch_is_refused_until_prior_worker_terminal_is_joined() {
             .send(WorkerEvent::JobCanceled { job_id: 1 })
             .expect("prior terminal event");
     });
-    worker_registry.lock().expect("registry lock").insert(
+    worker_registry.jobs.lock().expect("registry lock").insert(
         1,
         WorkerRegistration {
             cancel: prior_cancel,
@@ -781,7 +787,13 @@ fn scan_dispatch_is_refused_until_prior_worker_terminal_is_joined() {
     ));
     join_terminal_worker(&terminal, &worker_registry).expect("replacement worker joins");
     assert_eq!(invocations.load(Ordering::SeqCst), 1);
-    assert!(worker_registry.lock().expect("registry lock").is_empty());
+    assert!(
+        worker_registry
+            .jobs
+            .lock()
+            .expect("registry lock")
+            .is_empty()
+    );
 }
 
 #[test]
@@ -808,7 +820,7 @@ fn cancel_effect_does_not_fabricate_a_cancellation_event() {
         &inventory,
         &clean,
         &clean_dispatch_in_flight,
-        &Arc::new(Mutex::new(HashMap::new())),
+        &WorkerRegistry::default(),
     )
     .expect("cancel effect dispatches");
 

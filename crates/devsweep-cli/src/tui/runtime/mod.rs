@@ -21,6 +21,7 @@ use super::{
 };
 
 mod mailbox;
+mod review;
 mod workers;
 use mailbox::{WorkerReceiver, WorkerSender};
 
@@ -42,7 +43,11 @@ struct WorkerRegistration {
     cancel_on_shutdown: bool,
 }
 
-type WorkerRegistry = Arc<Mutex<HashMap<JobId, WorkerRegistration>>>;
+#[derive(Default)]
+struct WorkerRegistry {
+    jobs: Mutex<HashMap<JobId, WorkerRegistration>>,
+    review: Arc<Mutex<review::ReviewHost>>,
+}
 
 pub(super) fn run_event_loop<S: ScanService, I: InventoryService, C: CleanService>(
     terminal: &mut Tui,
@@ -54,7 +59,7 @@ pub(super) fn run_event_loop<S: ScanService, I: InventoryService, C: CleanServic
     let mut app = App::with_shell(shell);
     let (worker_tx, worker_rx) = mailbox::channel();
     let clean_dispatch_in_flight = Arc::new(AtomicBool::new(false));
-    let worker_registry: WorkerRegistry = Arc::new(Mutex::new(HashMap::new()));
+    let worker_registry: WorkerRegistry = WorkerRegistry::default();
     let outcome = (|| {
         let startup_effects = app.startup_effects();
         dispatch_ui_effects(
@@ -114,6 +119,7 @@ pub(super) fn run_event_loop<S: ScanService, I: InventoryService, C: CleanServic
 
 fn join_shutdown_workers(worker_registry: &WorkerRegistry) -> Result<()> {
     let workers: Vec<_> = worker_registry
+        .jobs
         .lock()
         .map_err(|_| anyhow::anyhow!("worker registry lock poisoned on shutdown"))?
         .drain()
@@ -248,8 +254,55 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
             | Effect::StartOptimizeRun { .. }
     );
     match effect {
+        Effect::ReleaseReview => {
+            worker_registry
+                .review
+                .lock()
+                .map_err(|_| anyhow::anyhow!("review unavailable"))?
+                .release()?;
+        }
+        Effect::Review {
+            job_id,
+            request,
+            locale,
+        } => {
+            let mut jobs = worker_registry
+                .jobs
+                .lock()
+                .map_err(|_| anyhow::anyhow!("worker registry unavailable"))?;
+            if !jobs.is_empty() {
+                return Ok(Some(WorkerEvent::ReviewFinished {
+                    job_id,
+                    output: Err("worker_busy".into()),
+                }));
+            }
+            let host = Arc::clone(&worker_registry.review);
+            let cancel = Arc::new(FlagCancelObserver::new());
+            let worker_cancel = cancel.clone();
+            let cancel_on_shutdown =
+                !matches!(request, super::app::review::ReviewRequest::Confirm { .. });
+            let join = thread::spawn(move || {
+                let result = host
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("review unavailable"))
+                    .and_then(|mut h| h.run(job_id, request, locale, worker_cancel));
+                let _ = worker_tx.send(WorkerEvent::ReviewFinished {
+                    job_id,
+                    output: result.map_err(|e| e.to_string()),
+                });
+            });
+            jobs.insert(
+                job_id,
+                WorkerRegistration {
+                    cancel,
+                    join,
+                    cancel_on_shutdown,
+                },
+            );
+        }
         Effect::StartAnalyze { job_id } => {
             if !worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| anyhow::anyhow!("worker registry lock poisoned before Analyze start"))?
                 .is_empty()
@@ -264,6 +317,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
             let worker_cancel = Arc::clone(&cancel);
             let join = thread::spawn(move || run_analyze_worker(job_id, worker_tx, worker_cancel));
             worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| anyhow::anyhow!("worker registry lock poisoned after Analyze start"))?
                 .insert(
@@ -277,6 +331,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
         }
         Effect::StartScan { job_id } => {
             if !worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| anyhow::anyhow!("worker registry lock poisoned before scan start"))?
                 .is_empty()
@@ -292,6 +347,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
             let join =
                 thread::spawn(move || run_scan_worker(job_id, worker_tx, scan, worker_cancel));
             worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| anyhow::anyhow!("worker registry lock poisoned after scan start"))?
                 .insert(
@@ -311,6 +367,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
                 run_inventory_worker(job_id, worker_tx, inventory, worker_cancel)
             });
             worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned after inventory start")
@@ -326,6 +383,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
         }
         Effect::StartSoftwareInventory { job_id } => {
             if !worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned before Software inventory start")
@@ -343,6 +401,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
                 run_software_inventory_worker(job_id, worker_tx, worker_cancel)
             });
             worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned after Software inventory start")
@@ -362,6 +421,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
             selected_ids,
         } => {
             if !worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned before Software preview start")
@@ -385,6 +445,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
                 )
             });
             worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned after Software preview start")
@@ -404,6 +465,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
             preview_digest,
         } => {
             if !worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned before Software uninstall start")
@@ -427,6 +489,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
                 )
             });
             worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned after Software uninstall start")
@@ -442,6 +505,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
         }
         Effect::StartSoftwareAudit { job_id } => {
             if !worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned before Software audit start")
@@ -458,6 +522,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
             let join =
                 thread::spawn(move || run_software_audit_worker(job_id, worker_tx, worker_cancel));
             worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned after Software audit start")
@@ -473,6 +538,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
         }
         Effect::StartOptimizeList { job_id } => {
             if !worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned before Optimize list start")
@@ -489,6 +555,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
             let join =
                 thread::spawn(move || run_optimize_list_worker(job_id, worker_tx, worker_cancel));
             worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned after Optimize list start")
@@ -507,6 +574,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
             catalogue_id,
         } => {
             if !worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned before Optimize preview start")
@@ -524,6 +592,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
                 run_optimize_preview_worker(job_id, catalogue_id, worker_tx, worker_cancel)
             });
             worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned after Optimize preview start")
@@ -543,6 +612,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
             preview_digest,
         } => {
             if !worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned before Optimize run start")
@@ -560,6 +630,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
                 run_optimize_run_worker(job_id, plan, preview_digest, worker_tx, worker_cancel)
             });
             worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned after Optimize run start")
@@ -575,6 +646,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
         }
         Effect::StartOptimizeAudit { job_id } => {
             if !worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned before Optimize audit start")
@@ -591,6 +663,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
             let join =
                 thread::spawn(move || run_optimize_audit_worker(job_id, worker_tx, worker_cancel));
             worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned after Optimize audit start")
@@ -606,6 +679,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
         }
         Effect::StartStatusSnapshot { job_id } => {
             if !worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned before Status snapshot start")
@@ -622,6 +696,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
             let join =
                 thread::spawn(move || run_status_snapshot_worker(job_id, worker_tx, worker_cancel));
             worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned after Status snapshot start")
@@ -641,6 +716,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
             process_limit,
         } => {
             if !worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned before Status live start")
@@ -658,6 +734,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
                 run_status_live_worker(job_id, interval_ms, process_limit, worker_tx, worker_cancel)
             });
             worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| {
                     anyhow::anyhow!("worker registry lock poisoned after Status live start")
@@ -704,6 +781,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
                 )
             });
             worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| anyhow::anyhow!("worker registry lock poisoned after clean start"))?
                 .insert(
@@ -717,6 +795,7 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
         }
         Effect::CancelJob { job_id } => {
             if let Some(worker) = worker_registry
+                .jobs
                 .lock()
                 .map_err(|_| anyhow::anyhow!("worker registry lock poisoned during cancel"))?
                 .get(&job_id)
@@ -739,7 +818,8 @@ fn dispatch_effect<S: ScanService, I: InventoryService, C: CleanService>(
 
 fn join_terminal_worker(event: &WorkerEvent, worker_registry: &WorkerRegistry) -> Result<()> {
     let job_id = match event {
-        WorkerEvent::CleanFinished { job_id, .. }
+        WorkerEvent::ReviewFinished { job_id, .. }
+        | WorkerEvent::CleanFinished { job_id, .. }
         | WorkerEvent::AnalyzeFinished { job_id, .. }
         | WorkerEvent::SoftwareInventoryFinished { job_id, .. }
         | WorkerEvent::SoftwarePreviewFinished { job_id, .. }
@@ -759,6 +839,7 @@ fn join_terminal_worker(event: &WorkerEvent, worker_registry: &WorkerRegistry) -
     };
 
     let worker = worker_registry
+        .jobs
         .lock()
         .map_err(|_| anyhow::anyhow!("worker registry lock poisoned before join"))?
         .remove(&job_id);

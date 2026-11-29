@@ -834,3 +834,183 @@ fn rendered_paths_hide_windows_verbatim_prefixes() {
     assert!(rendered.contains("D:\\code\\devsweep\\target"));
     assert!(rendered.contains("cwd: D:\\code\\devsweep"));
 }
+
+#[test]
+fn analyze_actions_open_at_the_normal_key_boundary_in_a_narrow_terminal() {
+    let mut app = App::with_plan(representative_plan());
+    assert!(app.shell.activate(crate::tui::shell::ModeId::Analyze));
+    app.update(key(KeyCode::F(2)));
+    assert!(render_text_with_size(&app, 48, 20).contains("Largest files"));
+    app.update(key(KeyCode::Esc));
+    assert!(!app.should_quit);
+}
+
+#[test]
+fn review_keys_are_mode_local_confirmation_is_separate_and_status_ownership_is_released() {
+    use crate::i18n::Locale;
+    use crate::tui::{
+        app::{
+            Effect,
+            review::{ReviewOutput, ReviewRequest},
+        },
+        shell::{ModeId, ShellComposition},
+        support::{SupportKind, SupportOverlay},
+    };
+    for (locale, word, awake, batch, stats) in [
+        (
+            Locale::En,
+            "Largest files",
+            "keep-awake",
+            "Preview batch",
+            "Cumulative history",
+        ),
+        (Locale::ZhCn, "最大文件", "保持唤醒", "预览批次", "累计记录"),
+    ] {
+        let mut app = App::with_shell(ShellComposition::for_locale(locale).unwrap());
+        assert!(app.update(key(KeyCode::F(2))).is_empty());
+        assert!(!app.review.open);
+        for (mode, label) in [
+            (ModeId::Analyze, word),
+            (ModeId::Optimize, batch),
+            (ModeId::Status, awake),
+        ] {
+            app.shell.activate(mode);
+            assert!(app.update(key(KeyCode::F(2))).is_empty());
+            assert!(render_text_with_size(&app, 48, 19).contains(label));
+            assert!(app.update(key(KeyCode::Char('Y'))).is_empty());
+            app.update(key(KeyCode::Esc));
+            assert!(!app.review.open && !app.should_quit);
+        }
+        app.update(key(KeyCode::Char('?')));
+        assert!(render_text_with_size(&app, 48, 19).contains("Keyboard help"));
+        app.update(key(KeyCode::Esc));
+        app.update(key(KeyCode::F(2)));
+        let tasks = app.update(key(KeyCode::Char('w')));
+        let [
+            Effect::Review {
+                job_id,
+                request: ReviewRequest::Awake,
+                ..
+            },
+        ] = tasks.as_slice()
+        else {
+            panic!("one preparation")
+        };
+        assert!(app.update(key(KeyCode::Char('Y'))).is_empty());
+        app.update(UiEvent::Worker(WorkerEvent::ReviewFinished {
+            job_id: *job_id,
+            output: Ok(ReviewOutput {
+                digest: Some("sha256:reviewed".into()),
+                lines: vec!["fixture".into()],
+            }),
+        }));
+        assert!(app.update(key(KeyCode::Enter)).is_empty());
+        let run = app.update(key(KeyCode::Char('Y')));
+        let [
+            Effect::Review {
+                job_id: run_id,
+                request: ReviewRequest::Confirm { preview_id, digest },
+                ..
+            },
+        ] = run.as_slice()
+        else {
+            panic!("one confirmed lease")
+        };
+        assert_eq!((preview_id, digest.as_str()), (job_id, "sha256:reviewed"));
+        app.update(UiEvent::Worker(WorkerEvent::ReviewFinished {
+            job_id: *run_id,
+            output: Ok(ReviewOutput::default()),
+        }));
+        let switch = app.update(UiEvent::Key(crossterm::event::KeyEvent::new(
+            KeyCode::Char(
+                app.shell
+                    .navigation
+                    .iter()
+                    .find(|item| item.id == ModeId::Analyze)
+                    .unwrap()
+                    .accelerator
+                    .unwrap(),
+            ),
+            crossterm::event::KeyModifiers::ALT,
+        )));
+        assert_eq!(switch, vec![Effect::ReleaseReview]);
+        let mut support = SupportOverlay::menu();
+        support.kind = SupportKind::History;
+        app.overlay = Overlay::Support(support);
+        let jobs = app.update(key(KeyCode::Char('t')));
+        assert!(matches!(
+            jobs.as_slice(),
+            [Effect::Review {
+                request: ReviewRequest::Totals,
+                ..
+            }]
+        ));
+        assert!(render_text_with_size(&app, 48, 19).contains(stats));
+    }
+}
+
+#[test]
+fn protected_process_has_no_review_authority_and_v1_confirmation_keeps_its_keys() {
+    use crate::tui::{modes::optimize::OptimizePhase, shell::ModeId};
+    use devsweep_core::status::{AvailabilityV1, StatusSnapshotV1};
+    let mut app = App::with_plan(representative_plan());
+    app.shell.activate(ModeId::Optimize);
+    app.optimize.phase = OptimizePhase::Confirming;
+    assert!(app.update(key(KeyCode::F(2))).is_empty() && !app.review.open);
+    app.shell.activate(ModeId::Status);
+    let raw: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/cli/status-snapshot.json"
+    ))
+    .unwrap();
+    let mut status: StatusSnapshotV1 = serde_json::from_value(raw["data"].clone()).unwrap();
+    let AvailabilityV1::Partial { value, .. } = &mut status.processes else {
+        panic!("process fixture")
+    };
+    let mut row = value.items.first().unwrap().clone();
+    row.name = "lsass.exe".into();
+    value.items = vec![row];
+    app.status.snapshot = Some(status);
+    app.update(key(KeyCode::F(2)));
+    assert!(app.update(key(KeyCode::Char('p'))).is_empty());
+    assert!(app.update(key(KeyCode::Char('Y'))).is_empty());
+    assert!(render_text_with_size(&app, 48, 19).contains("Protected process"));
+}
+
+#[test]
+fn batch_keyboard_reaches_new_catalogue_rows_without_changing_the_v1_workbench() {
+    use crate::tui::{
+        app::{Effect, review::ReviewRequest},
+        modes::optimize::OptimizeAction,
+        shell::ModeId,
+    };
+    use devsweep_core::optimize::{catalogue_entries, published_entries};
+    let mut app = App::with_plan(representative_plan());
+    app.shell.activate(ModeId::Optimize);
+    app.optimize.reduce(OptimizeAction::ListStarted(1));
+    app.optimize.reduce(OptimizeAction::ListFinished {
+        job_id: 1,
+        entries: catalogue_entries().to_vec(),
+    });
+    app.update(key(KeyCode::F(2)));
+    app.update(key(KeyCode::Char(' ')));
+    let expected = vec!["dns.flush", "maintenance.clock_probe"];
+    for row in published_entries().iter().skip(1) {
+        app.update(key(KeyCode::Down));
+        if row.id.starts_with("settings.") || row.id == "maintenance.clock_probe" {
+            app.update(key(KeyCode::Char(' ')));
+        }
+        if row.id == "maintenance.clock_probe" {
+            break;
+        }
+    }
+    let screen = render_text_with_size(&app, 48, 19);
+    assert!(
+        screen.contains("[x] maintenance.clock_probe") && screen.contains("Marked: 2"),
+        "{screen}"
+    );
+    let effects = app.update(key(KeyCode::Char('p')));
+    assert!(
+        matches!(effects.as_slice(), [Effect::Review { request: ReviewRequest::Batch(ids), .. }] if ids == &expected)
+    );
+    assert_eq!(app.optimize.focused_entry().unwrap().id, expected[0]);
+}

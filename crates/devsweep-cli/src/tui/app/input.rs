@@ -24,6 +24,32 @@ impl App {
             return self.request_mode(mode);
         }
 
+        if self.review.open && !matches!(self.overlay, Overlay::QuitConfirm) {
+            return self.review_key(key);
+        }
+        if key.code == KeyCode::F(2)
+            && !(self.shell.active == ModeId::Optimize
+                && self.optimize.phase == OptimizePhase::Confirming)
+            && self.overlay == Overlay::None
+            && !self.filter_active
+            && !self.language_settings.open
+            && matches!(
+                self.shell.active,
+                ModeId::Analyze | ModeId::Optimize | ModeId::Status
+            )
+        {
+            self.review.open = true;
+            return Vec::new();
+        }
+        if key.code == KeyCode::Char('t')
+            && let Overlay::Support(support) = &self.overlay
+            && support.kind == super::super::support::SupportKind::History
+            && !support.filter_active
+        {
+            self.review.open = true;
+            self.review.history = true;
+            return self.start_review(review::ReviewRequest::Totals);
+        }
         if self.language_settings.open {
             return self.handle_language_settings_key(key);
         }
@@ -360,7 +386,10 @@ impl App {
     pub(super) fn handle_analyze_key(&mut self, key: KeyEvent) -> Vec<Effect> {
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.request_quit(),
-            KeyCode::Char('s') => self.start_analyze_job(),
+            KeyCode::Char('s') => {
+                self.review = Default::default();
+                self.start_analyze_job()
+            }
             KeyCode::Char('x') => {
                 if let Some(operation_id) = self.analyze.operation_id {
                     self.analyze

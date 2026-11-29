@@ -336,7 +336,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
     };
     frame.render_widget(
         Paragraph::new(format!(
-            " [Alt+C] Clean  [Alt+A] Analyze  [s] {start}{cancel}  [Enter] {open}  [Backspace] {up}  [/] {search}  [o] {sort}  [q] {quit}"
+            " [F2] {}  [Alt+C] Clean  [Alt+A] Analyze  [s] {start}{cancel}  [Enter] {open}  [Backspace] {up}  [/] {search}  [o] {sort}  [q] {quit}", app.review_text("Actions","操作")
         ))
         .style(panel_style()),
         area,

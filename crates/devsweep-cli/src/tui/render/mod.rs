@@ -16,6 +16,7 @@ mod inventory;
 mod jobs;
 mod optimize;
 mod overlays;
+mod review;
 mod software;
 mod status;
 mod targets;
@@ -58,22 +59,24 @@ struct FooterAction {
 }
 
 pub(super) fn render_app(frame: &mut Frame<'_>, app: &App) {
-    if app.shell.active == super::shell::ModeId::Analyze {
-        render_analyze(frame, app);
+    if app.review.open && matches!(app.overlay, Overlay::None | Overlay::Support(_)) {
+        review::render(frame, app);
         return;
     }
-    if app.shell.active == super::shell::ModeId::Software {
-        render_software(frame, app);
-        return;
+    use super::shell::ModeId;
+    match app.shell.active {
+        ModeId::Analyze => render_analyze(frame, app),
+        ModeId::Optimize => render_optimize(frame, app),
+        ModeId::Status => render_status(frame, app),
+        ModeId::Software => render_software(frame, app),
+        ModeId::Clean => return render_clean(frame, app),
     }
-    if app.shell.active == super::shell::ModeId::Optimize {
-        render_optimize(frame, app);
-        return;
+    if app.language_settings.open || !matches!(app.overlay, Overlay::None) {
+        render_overlay(frame, app);
     }
-    if app.shell.active == super::shell::ModeId::Status {
-        render_status(frame, app);
-        return;
-    }
+}
+
+fn render_clean(frame: &mut Frame<'_>, app: &App) {
     let area = frame.area();
     let chunks = Layout::default()
         .direction(Direction::Vertical)

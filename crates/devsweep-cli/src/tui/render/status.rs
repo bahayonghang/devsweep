@@ -240,7 +240,8 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
         };
     frame.render_widget(
         Paragraph::new(format!(
-            "{}  {}  {}",
+            "[F2] {}  {}  {}  {}",
+            app.review_text("Actions", "操作"),
             copy(locale, "status.v1.action.snapshot"),
             live,
             copy(locale, "status.v1.footer.help")

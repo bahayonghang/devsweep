@@ -94,3 +94,10 @@ be treated as stale after a new scan or cleanup job.
   single-flight state in `App`; those belong to `runtime/mod.rs`.
 - Do not let view modules mutate state or maintain a second confirmation,
   selection, progress, or inventory snapshot.
+
+
+## Reviewed host actions
+
+The TUI keeps the focused row, explicit selections and the ID/digest of the displayed preview in app state. The worker owns the temporary Analyze, process and Optimize plans, and the in-memory keep-awake session. Only the current preview can emit a confirmation effect. Switching modes clears selection and review state. Leaving Status and runtime teardown release the session. File moves, process termination and maintenance batches each use their own core entry point to revalidate the live digest.
+
+Largest files and cumulative History return observations. Reveal accepts the snapshot and selected node ID through the controlled Explorer adapter. Analyze displays each refusal returned by the shared plan, including the matching Clean rule when present.

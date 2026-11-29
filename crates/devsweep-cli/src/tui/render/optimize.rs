@@ -211,7 +211,14 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
         }
         None => copy(locale, "optimize.v1.summary.catalogue"),
     };
-    frame.render_widget(Paragraph::new(action).alignment(Alignment::Left), area);
+    frame.render_widget(
+        Paragraph::new(format!(
+            "[F2] {}  {action}",
+            app.review_text("Batch", "批次")
+        ))
+        .alignment(Alignment::Left),
+        area,
+    );
 }
 
 fn render_confirmation(frame: &mut Frame<'_>, app: &App) {

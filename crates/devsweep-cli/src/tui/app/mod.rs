@@ -34,6 +34,7 @@ use crate::i18n::Locale;
 mod events;
 mod input;
 mod jobs;
+pub(in crate::tui) mod review;
 mod selection;
 mod worker;
 
@@ -54,6 +55,7 @@ pub(super) struct App {
     pub(super) software: SoftwareModeState,
     pub(super) optimize: OptimizeModeState,
     pub(super) status: StatusModeState,
+    pub(super) review: review::ReviewState,
     pub(super) pending_mode: Option<ModeId>,
     pub(super) targets: Vec<CleanTarget>,
     pub(super) scan_health: ScanHealth,
@@ -149,6 +151,7 @@ impl App {
             software: SoftwareModeState::default(),
             optimize: OptimizeModeState::default(),
             status: StatusModeState::default(),
+            review: review::ReviewState::default(),
             pending_mode: None,
             targets: plan.targets,
             scan_health,
