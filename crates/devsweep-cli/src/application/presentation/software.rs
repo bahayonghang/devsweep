@@ -569,6 +569,25 @@ pub(crate) fn leftovers_scan(
         for candidate in &app.candidates {
             lines.push(leftover_candidate(locale, candidate)?);
         }
+        for row in &app.read_only {
+            let code = row.reason_code.code();
+            let reason = render(
+                locale,
+                &format!("software.cli.leftovers.reason.{code}"),
+                &[],
+                None,
+            )?;
+            lines.push(render(
+                locale,
+                "software.cli.leftovers.read_only",
+                &[
+                    ("path", &row.path.display().to_string()),
+                    ("reason", &reason),
+                    ("code", code),
+                ],
+                None,
+            )?);
+        }
     }
     Ok(lines.join("\n"))
 }

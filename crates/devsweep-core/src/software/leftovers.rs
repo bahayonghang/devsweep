@@ -21,6 +21,11 @@ use sha2::{Digest, Sha256};
 
 use crate::digest_encoding::hex_digest;
 
+mod protection;
+mod steam;
+pub use protection::LeftoverRefusalReason;
+use protection::LeftoverRefusalReason as Reason;
+
 use super::{
     SoftwareAuditError, SoftwareIdentity, SoftwareInventoryV1, SoftwareSizeBasis,
     SoftwareSizeEvidence, SoftwareSizeSourceCode, SoftwareSupportErrorCode,
@@ -93,6 +98,16 @@ pub struct SoftwareLeftoverCandidateV1 {
     pub size: SoftwareSizeEvidence,
 }
 
+/// A directory kept out of selection. The ID only correlates observations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoftwareLeftoverReadOnlyV1 {
+    pub id: String,
+    pub path: PathBuf,
+    pub origin: SoftwareLeftoverOrigin,
+    pub reason_code: LeftoverRefusalReason,
+}
+
 /// Leftover candidates for one inventory entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,6 +120,8 @@ pub struct SoftwareLeftoverAppV1 {
     pub publisher: Option<String>,
     pub app_size: SoftwareSizeEvidence,
     pub candidates: Vec<SoftwareLeftoverCandidateV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only: Vec<SoftwareLeftoverReadOnlyV1>,
 }
 
 /// Read-only leftover discovery. It carries no removal authority.
@@ -351,6 +368,8 @@ struct LeftoverEnvironment {
     /// A candidate may not sit inside any of these trees.
     system_trees: Vec<PathBuf>,
     protections: Vec<PathBuf>,
+    protection_budget: usize,
+    steam_clients: steam::Clients,
 }
 
 impl LeftoverEnvironment {
@@ -402,6 +421,8 @@ impl LeftoverEnvironment {
             system_roots,
             system_trees,
             protections,
+            protection_budget: protection::ENTRY_BUDGET,
+            steam_clients: steam::Clients::Registered,
         })
     }
 
@@ -582,7 +603,8 @@ fn discover_with(
             display_name: entry.display_name.clone(),
             publisher: entry.publisher.clone(),
             app_size: entry.size.clone(),
-            candidates,
+            candidates: candidates.candidates,
+            read_only: candidates.read_only,
         });
     }
     Ok(SoftwareLeftoverPreviewV1 {
@@ -620,7 +642,7 @@ fn plan_with(
         },
         cancel,
     );
-    let items = select_candidates(&candidates, &selection.selected_candidate_ids)?;
+    let items = select_candidates(&candidates.candidates, &selection.selected_candidate_ids)?;
     let plan = SoftwareLeftoverPlanV1 {
         version: SOFTWARE_LEFTOVER_VERSION,
         software_id: entry.id.clone(),
@@ -668,7 +690,7 @@ fn execute_with(
         },
         request.cancel.as_ref(),
     );
-    let items = select_candidates(&candidates, &plan.selected_candidate_ids)?;
+    let items = select_candidates(&candidates.candidates, &plan.selected_candidate_ids)?;
     if plan_digest(plan, &items)? != request.expected_preview_digest {
         return Err(SoftwareLeftoverError::DigestMismatch);
     }
@@ -688,8 +710,16 @@ fn execute_with(
                 None,
                 Some(SoftwareSupportErrorCode::Canceled),
             )
-        } else if let Some(code) = live_refusal(environment, &item.path) {
-            (SoftwareSupportOutcomeCode::Skipped, None, Some(code))
+        } else if let Some(code) = live_refusal(
+            environment,
+            &item.path,
+            &environment.steam_clients.libraries(),
+        ) {
+            (
+                SoftwareSupportOutcomeCode::Skipped,
+                None,
+                Some(code.support_code()),
+            )
         } else {
             match trash.move_to_trash(&item.path) {
                 Ok(()) => {
@@ -800,11 +830,17 @@ fn plan_digest(
     Ok(format!("sha256:{}", hex_digest(Sha256::digest(canonical))))
 }
 
+#[derive(Default)]
+struct Discovery {
+    candidates: Vec<SoftwareLeftoverCandidateV1>,
+    read_only: Vec<SoftwareLeftoverReadOnlyV1>,
+}
+
 fn discover_candidates(
     environment: &LeftoverEnvironment,
     subject: &LeftoverSubject<'_>,
     cancel: Option<&Arc<FlagCancelObserver>>,
-) -> Vec<SoftwareLeftoverCandidateV1> {
+) -> Discovery {
     let mut found: Vec<(PathBuf, SoftwareLeftoverOrigin, SoftwareLeftoverCertainty)> = Vec::new();
     if let Some(location) = &subject.install_location {
         found.push((
@@ -817,9 +853,7 @@ fn discover_candidates(
     let publisher = subject.publisher.and_then(path_component);
     if let Some(display) = display {
         for (root, origin) in environment.name_roots() {
-            if !SHARED_DIRECTORY_NAMES.contains(&display.to_lowercase().as_str())
-                && let Some(path) = child_named(root, display)
-            {
+            if let Some(path) = child_named(root, display) {
                 found.push((path, origin, SoftwareLeftoverCertainty::Uncertain));
             }
             if let Some(publisher) = publisher
@@ -833,6 +867,8 @@ fn discover_candidates(
 
     let mut seen = BTreeSet::new();
     let mut accepted = Vec::new();
+    let mut read_only = Vec::new();
+    let libraries = environment.steam_clients.libraries();
     for (path, origin, certainty) in found {
         let Ok(key) = normalize_absolute_path(&path).map(|path| path.to_lowercase()) else {
             continue;
@@ -840,10 +876,24 @@ fn discover_candidates(
         if !seen.insert(key.clone()) {
             continue;
         }
-        if live_refusal(environment, &path).is_some() {
-            continue;
+        let origin = if environment.personal_candidate(&path) {
+            SoftwareLeftoverOrigin::PersonalData
+        } else {
+            origin
+        };
+        let id = candidate_id(subject.software_id, origin, &key);
+        if let Some(reason_code) = live_refusal(environment, &path, &libraries) {
+            if reason_code != Reason::NotPresent {
+                read_only.push(SoftwareLeftoverReadOnlyV1 {
+                    id,
+                    path,
+                    origin,
+                    reason_code,
+                });
+            }
+        } else {
+            accepted.push((id, path, origin, certainty));
         }
-        accepted.push((key, path, origin, certainty));
     }
 
     let paths = accepted
@@ -852,41 +902,70 @@ fn discover_candidates(
         .collect::<Vec<_>>();
     let sizes = estimate_trees_with_budget_and_cancel(&paths, DEFAULT_SIZE_ENTRY_BUDGET, cancel);
     let observed_at_unix_ms = unix_ms(SystemTime::now());
-    accepted
+    let candidates = accepted
         .into_iter()
         .zip(sizes)
-        .map(|((key, path, origin, certainty), size)| {
-            let origin = if environment.personal_candidate(&path) {
-                SoftwareLeftoverOrigin::PersonalData
-            } else {
-                origin
-            };
-            SoftwareLeftoverCandidateV1 {
-                id: candidate_id(subject.software_id, origin, &key),
+        .map(
+            |((id, path, origin, certainty), size)| SoftwareLeftoverCandidateV1 {
+                id,
                 selected_by_default: origin != SoftwareLeftoverOrigin::PersonalData
                     && certainty == SoftwareLeftoverCertainty::Certain,
                 size: size_evidence(&size, observed_at_unix_ms),
                 path,
                 origin,
                 certainty,
-            }
-        })
-        .collect()
+            },
+        )
+        .collect();
+    Discovery {
+        candidates,
+        read_only,
+    }
 }
 
 /// Rejects paths that are excluded or are not plain, safe directories now.
 fn live_refusal(
     environment: &LeftoverEnvironment,
     path: &Path,
-) -> Option<SoftwareSupportErrorCode> {
-    if let Some(code) = environment.exclusion(path) {
-        return Some(code);
+    libraries: &Result<Vec<PathBuf>, Reason>,
+) -> Option<Reason> {
+    if !steam::disk_path(path) {
+        return Some(Reason::UnsafePath);
     }
-    let probe = SystemPathReparseProbe;
-    match inspect_entry_no_follow(path, &probe) {
-        Ok(entry) if entry.is_dir && entry.safety == PathSafety::Safe => None,
-        Ok(_) => Some(SoftwareSupportErrorCode::UnsafePath),
-        Err(_) => Some(SoftwareSupportErrorCode::NotPresent),
+    if path
+        .components()
+        .any(|part| part.as_os_str().eq_ignore_ascii_case("steamapps"))
+    {
+        return Some(Reason::SteamLibrary);
+    }
+    if let Ok(roots) = libraries
+        && roots
+            .iter()
+            .any(|registered| steam::contains_root(path, registered))
+    {
+        return Some(Reason::SteamLibrary);
+    }
+    if path.parent().is_none() || !steam::local_absolute(path) {
+        return Some(Reason::UnsafePath);
+    }
+    if let Err(reason) = steam::plain_ancestors(path) {
+        return Some(reason);
+    }
+    if let Some(code) = environment.exclusion(path) {
+        return Some(match code {
+            SoftwareSupportErrorCode::Protected => Reason::Protected,
+            _ => Reason::UnsafePath,
+        });
+    }
+    match inspect_entry_no_follow(path, &SystemPathReparseProbe) {
+        Ok(entry) if entry.is_dir && entry.safety == PathSafety::Safe => {
+            protection::check_directory(path, environment.protection_budget)
+                .err()
+                .or_else(|| libraries.as_ref().err().copied())
+        }
+        Ok(_) => Some(Reason::UnsafePath),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Reason::NotPresent),
+        Err(_) => Some(Reason::EnumerationUnavailable),
     }
 }
 
@@ -1162,30 +1241,39 @@ fn execute_strict_with(
     let mut moved_known_bytes = 0_u64;
     let mut lower_bound = false;
     let mut any_failed = false;
+    let mut refused = None;
     for item in &items {
-        let (outcome, estimated_bytes, error_code) =
-            if let Some(code) = live_refusal(environment, &item.path) {
-                (SoftwareSupportOutcomeCode::Skipped, None, Some(code))
-            } else {
-                match trash.move_to_trash(&item.path) {
-                    Ok(()) => {
-                        let (bytes, partial) = size_bytes(&item.size);
-                        if let Some(bytes) = bytes {
-                            moved_known_bytes = moved_known_bytes.saturating_add(bytes);
-                        }
-                        lower_bound |= partial || bytes.is_none();
-                        (SoftwareSupportOutcomeCode::Succeeded, bytes, None)
+        let (outcome, estimated_bytes, error_code) = if let Some(code) = live_refusal(
+            environment,
+            &item.path,
+            &environment.steam_clients.libraries(),
+        ) {
+            refused.get_or_insert(code);
+            (
+                SoftwareSupportOutcomeCode::Skipped,
+                None,
+                Some(code.support_code()),
+            )
+        } else {
+            match trash.move_to_trash(&item.path) {
+                Ok(()) => {
+                    let (bytes, partial) = size_bytes(&item.size);
+                    if let Some(bytes) = bytes {
+                        moved_known_bytes = moved_known_bytes.saturating_add(bytes);
                     }
-                    Err(_) => {
-                        any_failed = true;
-                        (
-                            SoftwareSupportOutcomeCode::Failed,
-                            None,
-                            Some(SoftwareSupportErrorCode::TrashFailed),
-                        )
-                    }
+                    lower_bound |= partial || bytes.is_none();
+                    (SoftwareSupportOutcomeCode::Succeeded, bytes, None)
                 }
-            };
+                Err(_) => {
+                    any_failed = true;
+                    (
+                        SoftwareSupportOutcomeCode::Failed,
+                        None,
+                        Some(SoftwareSupportErrorCode::TrashFailed),
+                    )
+                }
+            }
+        };
         outcomes.push(SoftwareLeftoverOutcomeV1 {
             candidate_id: item.id.clone(),
             certainty: item.certainty,
@@ -1200,6 +1288,23 @@ fn execute_strict_with(
             SoftwareLeftoverStrictOutcome::Failed,
             Some("trash_failed"),
         )
+    } else if let Some(reason) = refused {
+        if outcomes
+            .iter()
+            .all(|row| row.outcome == SoftwareSupportOutcomeCode::Skipped)
+        {
+            (
+                SoftwareSupportTerminalResult::Refused,
+                SoftwareLeftoverStrictOutcome::Refused,
+                Some(reason.code()),
+            )
+        } else {
+            (
+                SoftwareSupportTerminalResult::Failed,
+                SoftwareLeftoverStrictOutcome::Failed,
+                Some(reason.code()),
+            )
+        }
     } else {
         (
             SoftwareSupportTerminalResult::Succeeded,
@@ -1326,7 +1431,7 @@ fn bind_candidates(
         },
         cancel,
     );
-    let items = select_candidates(&candidates, &plan.selected_candidate_ids)?;
+    let items = select_candidates(&candidates.candidates, &plan.selected_candidate_ids)?;
     let v1_digest = plan_digest(plan, &items)?;
     let mut identities = Vec::with_capacity(items.len());
     for item in &items {
@@ -1667,6 +1772,8 @@ mod tests {
                 system_roots: vec![root.clone()],
                 system_trees: vec![root.join("Windows")],
                 protections: Vec::new(),
+                protection_budget: protection::ENTRY_BUDGET,
+                steam_clients: steam::Clients::Fixture(vec![]),
             },
             audit_path: root.join("audit").join("software.jsonl"),
             root,
@@ -1837,7 +1944,7 @@ mod tests {
             publisher: Some("Contoso"),
             install_location: Some(install.clone()),
         };
-        let candidates = discover_candidates(&fixture.environment, &subject, None);
+        let candidates = discover_candidates(&fixture.environment, &subject, None).candidates;
         assert_eq!(candidates.len(), 3);
         let certain = &candidates[0];
         assert_eq!(certain.path, install);
@@ -1901,7 +2008,7 @@ mod tests {
                 publisher: None,
                 install_location,
             };
-            let candidates = discover_candidates(&fixture.environment, &subject, None);
+            let candidates = discover_candidates(&fixture.environment, &subject, None).candidates;
             assert_eq!(candidates.len(), 1, "only the local name match survives");
             assert_eq!(candidates[0].origin, SoftwareLeftoverOrigin::LocalAppData);
             assert_eq!(
@@ -1916,7 +2023,11 @@ mod tests {
             publisher: None,
             install_location: None,
         };
-        assert!(discover_candidates(&fixture.environment, &shared, None).is_empty());
+        assert!(
+            discover_candidates(&fixture.environment, &shared, None)
+                .candidates
+                .is_empty()
+        );
         for name in ["..", "a\\b", "C:", "   "] {
             let subject = LeftoverSubject {
                 software_id: "software:v1:msix:fixture",
@@ -1924,7 +2035,11 @@ mod tests {
                 publisher: Some(name),
                 install_location: None,
             };
-            assert!(discover_candidates(&fixture.environment, &subject, None).is_empty());
+            assert!(
+                discover_candidates(&fixture.environment, &subject, None)
+                    .candidates
+                    .is_empty()
+            );
         }
     }
 
@@ -2207,6 +2322,320 @@ mod tests {
         )
         .unwrap();
         (stored, plan, candidate)
+    }
+
+    #[test]
+    fn protected_content_added_after_preview_refuses_every_move() {
+        let fixture = fixture();
+        let (inventory, plan, candidate) = name_plan(&fixture);
+        let preview = preview_strict_with(
+            &fixture.environment,
+            &fixture.audit_path,
+            &inventory,
+            &plan,
+            no_location,
+            None,
+        )
+        .unwrap();
+        let disk = candidate.path.join("container").join("ext4.vhdx");
+        write(&disk, 0);
+        let scan = discover_with(
+            &fixture.environment,
+            &inventory,
+            std::slice::from_ref(&plan.software_id),
+            no_location,
+            None,
+        )
+        .unwrap();
+        assert!(
+            scan.apps[0].candidates.is_empty(),
+            "a virtual disk must never become a selectable leftover"
+        );
+        let row = &scan.apps[0].read_only[0];
+        assert_eq!(row.reason_code, Reason::WslVirtualDisk);
+        assert_eq!(row.id, candidate.id);
+        let forced = SoftwareLeftoverSelectionV1 {
+            software_id: plan.software_id.clone(),
+            uninstall_operation_id: plan.uninstall_operation_id.clone(),
+            selected_candidate_ids: vec![row.id.clone()],
+        };
+        assert!(matches!(
+            plan_with(
+                &fixture.environment,
+                &fixture.audit_path,
+                &inventory,
+                &forced,
+                no_location,
+                None
+            ),
+            Err(SoftwareLeftoverError::StaleCandidate(_))
+        ));
+        assert!(matches!(
+            preview_strict_with(
+                &fixture.environment,
+                &fixture.audit_path,
+                &inventory,
+                &plan,
+                no_location,
+                None
+            ),
+            Err(SoftwareLeftoverError::StaleCandidate(_))
+        ));
+        let trash = RecordingTrash::default();
+        assert!(matches!(
+            execute_with(
+                &fixture.environment,
+                &fixture.audit_path,
+                &trash,
+                no_location,
+                SoftwareLeftoverExecutionRequest {
+                    plan: &plan,
+                    expected_preview_digest: &preview.v1_digest,
+                    confirmed: true,
+                    cancel: None,
+                }
+            ),
+            Err(SoftwareLeftoverError::StaleCandidate(_))
+        ));
+        assert!(
+            execute_strict_with(StrictLeftoverExecute {
+                environment: &fixture.environment,
+                audit_path: &fixture.audit_path,
+                trash: &trash,
+                locate: no_location,
+                inventory: &inventory,
+                plan: &plan,
+                expected_preview_digest: &preview.digest,
+                confirmed: true,
+                cancel: None,
+                fault: SupportAppendFault::NONE,
+            })
+            .is_err()
+        );
+        assert!(trash.moved.lock().unwrap().is_empty());
+        assert!(disk.exists() && candidate.path.join("cache.bin").exists());
+    }
+
+    #[test]
+    fn content_is_rechecked_before_each_individual_dispatch() {
+        struct AddDisk {
+            target: PathBuf,
+            moved: Mutex<Vec<PathBuf>>,
+        }
+        impl TrashRunner for AddDisk {
+            fn move_to_trash(&self, path: &Path) -> anyhow::Result<()> {
+                self.moved.lock().unwrap().push(path.to_owned());
+                write(&self.target, 4);
+                Ok(())
+            }
+        }
+        let fixture = fixture();
+        let (inventory, mut plan, local) = name_plan(&fixture);
+        let roaming = fixture
+            .environment
+            .roaming
+            .as_ref()
+            .unwrap()
+            .join("Contoso Tools");
+        write(&roaming.join("cache"), 1);
+        let scan = discover_with(
+            &fixture.environment,
+            &inventory,
+            std::slice::from_ref(&plan.software_id),
+            no_location,
+            None,
+        )
+        .unwrap();
+        plan.selected_candidate_ids = scan.apps[0]
+            .candidates
+            .iter()
+            .map(|row| row.id.clone())
+            .collect();
+        let preview = preview_strict_with(
+            &fixture.environment,
+            &fixture.audit_path,
+            &inventory,
+            &plan,
+            no_location,
+            None,
+        )
+        .unwrap();
+        assert_eq!(preview.items[0].path, roaming);
+        let trash = AddDisk {
+            target: local.path.join("late.vhd"),
+            moved: Mutex::default(),
+        };
+        let result = execute_strict_with(StrictLeftoverExecute {
+            environment: &fixture.environment,
+            audit_path: &fixture.audit_path,
+            trash: &trash,
+            locate: no_location,
+            inventory: &inventory,
+            plan: &plan,
+            expected_preview_digest: &preview.digest,
+            confirmed: true,
+            cancel: None,
+            fault: SupportAppendFault::NONE,
+        })
+        .unwrap();
+        assert_eq!(result.outcome, SoftwareLeftoverStrictOutcome::Failed);
+        assert_eq!(result.error_code.as_deref(), Some("virtual_disk"));
+        assert_eq!(
+            result.outcomes[1].outcome,
+            SoftwareSupportOutcomeCode::Skipped
+        );
+        assert_eq!(*trash.moved.lock().unwrap(), vec![roaming]);
+        assert_eq!(fs::read(&trash.target).unwrap(), vec![7; 4]);
+    }
+
+    #[test]
+    fn content_rules_cover_exact_names_types_and_one_wrapper() {
+        for (leaf, directory, expected) in [
+            ("SaVeGaMeS", true, Some(Reason::SavedGames)),
+            ("saved games", true, Some(Reason::SavedGames)),
+            ("savegames", false, None),
+            ("saves-old", true, None),
+            ("data.VhD", false, Some(Reason::VirtualDisk)),
+            ("data.vhdx", false, Some(Reason::VirtualDisk)),
+            ("data.VMDK", false, Some(Reason::VirtualDisk)),
+            ("data.vdi", false, Some(Reason::VirtualDisk)),
+            ("EXT4.VHDX", false, Some(Reason::WslVirtualDisk)),
+            ("data.vdi.bak", false, None),
+            ("data.vdi", true, None),
+        ] {
+            for (wrapper, in_scope) in [("", true), ("one", true), ("one/two", false)] {
+                let fixture = fixture();
+                let directory_path = fixture.environment.local.as_ref().unwrap().join("MyApp");
+                let leaf = directory_path.join(wrapper).join(leaf);
+                if directory {
+                    fs::create_dir_all(&leaf).unwrap();
+                } else {
+                    write(&leaf, 1);
+                }
+                let stored = inventory(msix_identity(), "MyApp", "Vendor");
+                let scan = discover_with(
+                    &fixture.environment,
+                    &stored,
+                    std::slice::from_ref(&stored.entries[0].id),
+                    no_location,
+                    None,
+                )
+                .unwrap();
+                let app = &scan.apps[0];
+                let expected = expected.filter(|_| in_scope);
+                assert_eq!(
+                    app.read_only.first().map(|row| row.reason_code),
+                    expected,
+                    "{leaf:?}"
+                );
+                assert_eq!(
+                    app.candidates.len(),
+                    usize::from(expected.is_none()),
+                    "{leaf:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn steam_library_roots_and_components_are_protected_even_with_custom_names() {
+        let mut fixture = fixture();
+        let client = fixture.root.join("Client");
+        let remote_library = fixture.root.join("External Disk").join("My Games");
+        let drive = fixture.root.ancestors().last().unwrap();
+        let manifest = client.join("steamapps/libraryfolders.vdf");
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        fs::create_dir_all(&remote_library).unwrap();
+        let escape = |path: &Path| path.display().to_string().replace('\\', "\\\\");
+        fs::write(&manifest, format!(r#""libraryfolders" {{ "0" {{ "path" "{}" "apps" {{ "123" "456" }} }} "1" {{ "path" "{}" }} }}"#, escape(&client), escape(&remote_library))).unwrap();
+        fixture.environment.steam_clients = steam::Clients::Fixture(vec![client.clone()]);
+        let libraries = fixture.environment.steam_clients.libraries();
+        assert!(libraries.is_ok());
+        for path in [
+            &client,
+            &remote_library,
+            &remote_library.join("StEaMaPpS/common/game/data"),
+            &client.join("steamapps"),
+            drive,
+        ] {
+            assert_eq!(
+                live_refusal(&fixture.environment, path, &libraries),
+                Some(Reason::SteamLibrary),
+                "{path:?}"
+            );
+        }
+        let similar = fixture.root.join("steamapps-backups/common");
+        fs::create_dir_all(&similar).unwrap();
+        assert_eq!(
+            live_refusal(&fixture.environment, &similar, &libraries),
+            None
+        );
+        let other = fixture.root.join("Unregistered library");
+        fs::create_dir_all(other.join("steamapps")).unwrap();
+        assert_eq!(
+            live_refusal(&fixture.environment, &other, &libraries),
+            Some(Reason::SteamLibrary)
+        );
+        fs::write(&manifest, r#""libraryfolders" { "0" { "other" "x" } }"#).unwrap();
+        let damaged = fixture.environment.steam_clients.libraries();
+        assert_eq!(
+            live_refusal(&fixture.environment, &similar, &damaged),
+            Some(Reason::SteamRegistrationUnavailable)
+        );
+    }
+
+    #[test]
+    fn exceeded_budget_makes_candidate_read_only() {
+        let mut fixture = fixture();
+        fixture.environment.protection_budget = 1;
+        let app = fixture.environment.local.as_ref().unwrap().join("MyApp");
+        write(&app.join("a"), 3);
+        write(&app.join("b"), 4);
+        let stored = inventory(msix_identity(), "MyApp", "");
+        let scan = discover_with(
+            &fixture.environment,
+            &stored,
+            std::slice::from_ref(&stored.entries[0].id),
+            no_location,
+            None,
+        )
+        .unwrap();
+        assert!(scan.apps[0].candidates.is_empty());
+        assert_eq!(
+            scan.apps[0].read_only[0].reason_code,
+            Reason::EntryBudgetExhausted
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unreadable_wrapper_is_read_only() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        let fixture = fixture();
+        let app = fixture.environment.local.as_ref().unwrap().join("MyApp");
+        let wrapper = app.join("wrapper");
+        write(&wrapper.join("keep.bin"), 13);
+        let _held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&wrapper)
+            .unwrap();
+        let stored = inventory(msix_identity(), "MyApp", "");
+        let scan = discover_with(
+            &fixture.environment,
+            &stored,
+            std::slice::from_ref(&stored.entries[0].id),
+            no_location,
+            None,
+        )
+        .unwrap();
+        assert!(scan.apps[0].candidates.is_empty());
+        assert_eq!(
+            scan.apps[0].read_only[0].reason_code,
+            Reason::EnumerationUnavailable
+        );
     }
 
     #[test]
@@ -2659,6 +3088,7 @@ mod tests {
             },
             None,
         );
+        let candidates = candidates.candidates;
         let install = candidates
             .iter()
             .find(|candidate| candidate.path == personal)

@@ -79,7 +79,7 @@ pub(super) fn install_location(
     let root = RegKey::open(predefined_hive(hive), UNINSTALL_ROOT, view).ok()??;
     let key = RegKey::open(root.raw(), subkey, view).ok()??;
     let value = key.string("InstallLocation").ok()??;
-    let trimmed = value.trim().trim_matches('"').trim_end_matches(['\\', '/']);
+    let trimmed = value.trim().trim_matches('"');
     (!trimmed.is_empty()).then(|| std::path::PathBuf::from(trimmed))
 }
 

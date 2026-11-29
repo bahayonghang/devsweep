@@ -2918,7 +2918,10 @@ impl Session {
         let [
             host_review::Prepared {
                 intent: HostIntent::Leftovers(context),
-                plan: host_review::Plan::LeftoverChoices(items),
+                plan:
+                    host_review::Plan::LeftoverChoices {
+                        candidates: items, ..
+                    },
                 ..
             },
         ] = self.host_review.prepared.as_slice()

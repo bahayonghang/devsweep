@@ -2064,6 +2064,44 @@ pub fn pick(locale: Locale, en: &'static str, zh: &'static str) -> &'static str 
     }
 }
 
+/// Human review of an excluded directory. The row has no action or selection index.
+pub fn leftover_read_only(
+    locale: Locale,
+    row: &devsweep_core::software::SoftwareLeftoverReadOnlyV1,
+) -> String {
+    use devsweep_core::software::LeftoverRefusalReason::*;
+    let reason = match row.reason_code {
+        SavedGames => pick(locale, "Saved games", "游戏存档"),
+        VirtualDisk => pick(locale, "Virtual disk", "虚拟磁盘"),
+        WslVirtualDisk => pick(locale, "WSL virtual disk", "WSL 虚拟磁盘"),
+        SteamLibrary => pick(locale, "Steam library", "Steam 游戏库"),
+        SteamRegistrationUnavailable => pick(
+            locale,
+            "Steam library registration could not be verified",
+            "无法核实 Steam 游戏库登记",
+        ),
+        EnumerationUnavailable => pick(
+            locale,
+            "Directory contents could not be verified",
+            "无法核实目录内容",
+        ),
+        EntryBudgetExhausted => pick(
+            locale,
+            "Directory inspection limit reached",
+            "目录检查已达条目上限",
+        ),
+        Protected => pick(locale, "Protected path", "受保护路径"),
+        UnsafePath => pick(locale, "Unsafe or shared path", "不安全或共享路径"),
+        NotPresent => pick(locale, "Directory no longer present", "目录已不存在"),
+    };
+    format!(
+        "{} · {} · {reason} ({})",
+        pick(locale, "Read only", "只读"),
+        crate::ui::display_path(&row.path),
+        row.reason_code.code()
+    )
+}
+
 /// First-row status of the Optimize landing: how many catalogue operations
 /// are listed and how many of them run after review.
 #[must_use]

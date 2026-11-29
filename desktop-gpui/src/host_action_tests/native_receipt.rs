@@ -34,6 +34,11 @@ fn native_host_review_receipt() {
             session.activate_mode_row(Mode::Software, id);
             session
         }
+        "leftover-choices" => {
+            let (mut session, _) = super::leftovers::Fixture::session();
+            assert!(session.review_leftovers(session.host_review.generation));
+            session
+        }
         "leftovers" => {
             let (mut session, _) = super::leftovers::Fixture::session();
             super::leftovers::start_review(&mut session);
@@ -90,7 +95,11 @@ fn native_host_review_receipt() {
         _ => panic!("unknown action"),
     };
     apply_one(&mut session);
-    assert_eq!(session.host_review.phase, HostPhase::Ready);
+    if *action == "leftover-choices" {
+        assert_eq!(session.host_review.phase, HostPhase::Choosing);
+    } else {
+        assert_eq!(session.host_review.phase, HostPhase::Ready);
+    }
     if *stage == "result" {
         assert!(session.host_confirm(true));
         apply_one(&mut session);
