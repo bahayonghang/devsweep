@@ -1,0 +1,7 @@
+{
+  "name": "devsweep-inspect",
+  "version": "2.0.0",
+  "author": { "name": "bahayonghang" },
+  "description": "Review developer caches with the installed DevSweep CLI and clean selected targets after confirmation.",
+  "skills": "./devsweep-inspect"
+}

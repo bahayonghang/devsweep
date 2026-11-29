@@ -1,0 +1,15 @@
+{
+  "name": "devsweep-local",
+  "metadata": {
+    "description": "Local DevSweep inspection tools"
+  },
+  "owner": {
+    "name": "bahayonghang"
+  },
+  "plugins": [
+    {
+      "name": "devsweep-inspect",
+      "source": "./skills"
+    }
+  ]
+}

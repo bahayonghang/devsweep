@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import re
 import sys
 import tempfile
 import unittest
@@ -162,6 +164,55 @@ class TestSkillDistribution(unittest.TestCase):
             encoding="utf-8",
         )
         self.assertNotEqual(sd.main(["check", "--repo-root", str(self.repo.root)]), 0)
+
+
+class TestLocalPluginDistribution(unittest.TestCase):
+    def test_hosts_install_the_canonical_inspect_skill(self) -> None:
+        package = REPO_ROOT / "skills" / "devsweep-inspect"
+        skill = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
+        for host, catalog in (
+            ("claude", ".claude-plugin/marketplace.json"),
+            ("codex", ".agents/plugins/marketplace.json"),
+        ):
+            with self.subTest(host=host):
+                market = json.loads((REPO_ROOT / catalog).read_text(encoding="utf-8"))
+                self.assertEqual(market["name"], "devsweep-local")
+                (entry,) = market["plugins"]
+                self.assertEqual(entry["name"], skill["name"])
+                source = entry["source"]
+                if host == "codex":
+                    self.assertEqual(source["source"], "local")
+                    source = source["path"]
+                root = (REPO_ROOT / source).resolve()
+                self.assertEqual(root, package.parent)
+                manifest = root / f".{host}-plugin" / "plugin.json"
+                plugin = json.loads(manifest.read_text(encoding="utf-8"))
+                self.assertEqual(plugin["name"], skill["name"])
+                self.assertEqual(plugin["version"], skill["version"])
+                entrypoint = root / plugin["skills"] / "SKILL.md"
+                self.assertEqual(entrypoint.resolve(), package / "SKILL.md")
+                self.assertTrue(entrypoint.is_file())
+
+    def test_install_guide_uses_repo_recipes_and_local_catalog_names(self) -> None:
+        guide = (REPO_ROOT / "llms.txt").read_text(encoding="utf-8")
+        recipes = just_recipes(JUSTFILE.read_text(encoding="utf-8"))
+        cargo_command = next(
+            line.strip() for line in recipes["install"].splitlines()
+            if line.strip().startswith("cargo install ")
+        )
+        self.assertIn(cargo_command, guide)
+        for name in ("install", "install-skill", "check-skills"):
+            self.assertIn(name, recipes)
+            self.assertIn(f"`just {name}`", guide)
+        for host, catalog, action in (
+            ("claude", ".claude-plugin/marketplace.json", "install"),
+            ("codex", ".agents/plugins/marketplace.json", "add"),
+        ):
+            market = json.loads((REPO_ROOT / catalog).read_text(encoding="utf-8"))
+            plugin_id = f"{market['plugins'][0]['name']}@{market['name']}"
+            self.assertIn(f"{host} plugin {action} {plugin_id}", guide)
+        for relative in re.findall(r"\]\(([^)]+)\)", guide):
+            self.assertTrue((REPO_ROOT / relative).is_file(), relative)
 
 
 class TestJustfileSkillRecipes(unittest.TestCase):

@@ -26,16 +26,27 @@ Trellis adapters for those tools are a later review, not this alignment.
 
 ## Project vs global boundary
 
+Local plugin installation was verified on 2026-11-29 with separate temporary
+host configurations. Claude Code 2.1.332 reported one skill in `plugin details`
+after installing `devsweep-inspect@devsweep-local`. Codex CLI 0.172.0 listed
+version 2.0.0 in the local catalog, installed it, and returned its enabled
+`SKILL.md` from the plugin cache through `skills/list`.
+
 In-repo, versioned contract:
 
 - `AGENTS.md` (and `CLAUDE.md` → `@AGENTS.md`)
 - `skills/devsweep-inspect/` as the inspect skill source
+- `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`
+  as local catalogs. Both point at the plugin manifests under `skills/`
+  and package the canonical inspect skill. See the repository's `llms.txt`
+  for the commands for each host.
 - `just install-skill` / `just check-skills` copy and compare discovery trees
   under `.agents/skills` and `.claude/skills` only
 
 Gitignored local adapters (present on this machine, not the source of truth):
 
-- `.agents/`, `.claude/`, `.codex/`, `.reasonix/`
+- Files under `.agents/` except the versioned plugin catalog, plus
+  `.claude/`, `.codex/`, and `.reasonix/`
 
 Do not change user-global configs, hooks, models, or skills to “finish”
 alignment. `just check-skills` after skill-integrity: discovery copies of

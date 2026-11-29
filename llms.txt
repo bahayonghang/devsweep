@@ -1,0 +1,46 @@
+# DevSweep
+
+> Review developer caches and build output with the installed DevSweep CLI. The devsweep-inspect skill reports evidence, risk, and estimated recoverable space for the selected roots.
+
+## Install from this checkout
+
+Run the following commands in PowerShell from the repository root. Install the binary with `just install`, or run the same Cargo recipe directly:
+
+    cargo install --locked --path crates/devsweep-cli --bin devsweep
+
+Put Cargo's bin directory on PATH. Check the installation with `devsweep --version`. The skill also needs Python 3.
+
+For skill discovery inside this checkout, run `just install-skill`, then `just check-skills`. To install as a local plugin, choose the commands for your host.
+
+Claude Code:
+
+    claude plugin marketplace add (Resolve-Path .).Path
+    claude plugin install devsweep-inspect@devsweep-local
+
+Codex:
+
+    codex plugin marketplace add .
+    codex plugin add devsweep-inspect@devsweep-local
+
+## Inspect and review
+
+Use the PATH installation. Choose a project root explicitly and use a new output file:
+
+    devsweep clean scan --root PROJECT_PATH --scope all --format json --output observation.json
+
+For advice, show the observed targets and stop. For cleanup, show the selectable IDs, paths, evidence, risks and size estimates, then wait for the user to confirm the displayed list or a subset. Keep inspect-only entries out of the plan.
+
+## After the user confirms selected IDs
+
+    devsweep clean plan --observation observation.json --select TARGET_ID --output plan.json
+    devsweep clean preview --plan plan.json
+
+Show the preview and its live digest. Execute only the confirmed selection, using that exact digest:
+
+    devsweep clean execute --plan plan.json --preview-digest sha256:DIGEST --confirm
+
+TARGET_ID and DIGEST are placeholders. The inspect skill excludes Optimize execution, software uninstall, and ad hoc deletion.
+
+- [Inspect skill and bundled helpers](skills/devsweep-inspect/SKILL.md)
+- [Confirmation workflow](skills/devsweep-inspect/references/confirmed-clean.md)
+- [CLI reference](docs/reference/cli.md)

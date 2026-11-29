@@ -1,0 +1,20 @@
+{
+  "name": "devsweep-local",
+  "interface": {
+    "displayName": "DevSweep (local)"
+  },
+  "plugins": [
+    {
+      "name": "devsweep-inspect",
+      "source": {
+        "source": "local",
+        "path": "./skills"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

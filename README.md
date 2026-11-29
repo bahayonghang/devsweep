@@ -91,6 +91,19 @@ caches only. Per-root/provider coverage distinguishes empty results from failed,
 unsupported or incomplete checks. See the [scan guide](docs/guide/scan.md) for
 scope, supported Windows cache boundaries and reviewed size rechecks.
 
+## Install the inspect skill · 安装检查技能
+
+From the repository root, run `just install` to install the DevSweep binary on
+PATH. To use the skill in this checkout, run `just install-skill` and verify
+with `just check-skills`. Claude Code and Codex can also install
+`devsweep-inspect@devsweep-local` from this checkout. See the
+[local plugin installation commands](llms.txt).
+
+在仓库根运行 `just install` 安装 CLI，并将 Cargo 的 bin 目录加入 PATH。
+运行 `just install-skill` 可在当前仓库使用检查技能，`just check-skills`
+可核对副本。Claude Code 和 Codex 的[本地插件安装命令](llms.txt)分别列出。
+技能会先展示候选项，等你确认清单后再创建计划、预览并执行。
+
 ## Documentation
 
 The complete English and Simplified Chinese documentation site lives in

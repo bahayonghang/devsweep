@@ -8,7 +8,7 @@ Agent 在「磁盘满了」「帮我清理」上容易改用 `du`、`Remove-Item
 
 ## 安装
 
-语义真源是仓库内的 `skills/devsweep-inspect/`。工具发现的是下面两份**仓库内**副本，不要为每个 harness 再写一份业务正文，也不要拷到用户全局 skill 目录：
+语义真源是仓库内的 `skills/devsweep-inspect/`。Claude Code 和 Codex 可通过仓库根的 `llms.txt` 中各自的命令，安装本地插件 `devsweep-inspect@devsweep-local`。在本仓库开发时，也可同步以下发现目录：
 
 | 发现根 | 适用（已核实的共享路径） |
 |---|---|
