@@ -105,7 +105,7 @@ JSON 的 `last_accessed_ms` 使用 Unix 毫秒。Windows 更新访问时间可�
 | 命令 | 选项和默认值 |
 | --- | --- |
 | `analyze scan` | 必需 `--root <PATH>`；`--format <human|json>`；可选 `--output`。不得创建可执行计划。 |
-| `analyze overview` | 只读观察主目录、AppData、旧下载、临时目录、回收站、用户虚拟磁盘、AI 主目录和包缓存。主目录排除 AppData，嵌套观察标明归属且不可重复相加。90 天未修改的下载为下界，测量失败显示未知。前往清理后重新扫描审阅。 |
+| `analyze overview` | 只读观察主目录、AppData、旧下载、临时目录、回收站、用户虚拟磁盘、AI 主目录和包缓存。主目录排除 AppData，嵌套观察标明归属且不可重复相加。Windows 上的下载行跟随当前账户的已知文件夹和重定向位置，按最后修改时间统计 90 天旧下载的容量下界。目录不存在时省略，位置解析失败时显示未知。前往清理后重新扫描审阅。 |
 | `analyze roots` | 可重复的可选 `--root <PATH>`；`--format <human|json>`；可选 `--output`。列出卷及当前用户可见的总容量和可用容量。容量读取失败时显示未知，缺失的根只记为该根的错误。不回退到用户配置文件。只读。 |
 | `analyze list` | 必需 `--snapshot <FILE>` 和 `--node <NODE_ID>`；`--offset` 默认 `0`；`--limit <1..1000>` 默认 `100`；`--format <human|json>`；可选 `--output`。一个节点的有界子项。只读。 |
 | `analyze compare --before FILE --after FILE [--limit N]` | 显式比较同一规范根目录和已知卷的两个快照。默认按路径列出前 100 项差异，上限 1000。根或卷不符退出 2。只有两侧大小均完整时 JSON 才给出十进制字符串 `delta_bytes`；对侧父目录不完整时，单侧条目标记为不可比较。 |
