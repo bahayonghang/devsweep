@@ -323,6 +323,181 @@ fn case(name: &str, escaped: bool) -> Case {
     }
 }
 
+#[cfg(windows)]
+fn analyze_owner_selection(
+    c: &Case,
+    root: &Path,
+    relative: &[&str],
+    expected_owners: &[Option<&str>],
+) -> (PathBuf, Vec<u64>) {
+    let scan = c.cli.json(&[
+        "analyze",
+        "scan",
+        "--root",
+        root.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    let nodes = scan["data"]["nodes"].as_array().unwrap();
+    let mut ids = Vec::new();
+    for (&path, &owner) in relative.iter().zip(expected_owners) {
+        let mut id = 0u64;
+        for part in path.split('/') {
+            id = nodes
+                .iter()
+                .find(|n| n["parent_id"] == id && n["name"] == part)
+                .unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        }
+        assert_eq!(
+            nodes.iter().find(|n| n["id"] == id).unwrap()["clean_rule_id"].as_str(),
+            owner,
+            "{path}"
+        );
+        ids.push(id);
+    }
+    let snap = c.cli.root.join("analysis.json");
+    fs::write(&snap, serde_json::to_vec(&scan).unwrap()).unwrap();
+    let plan = c.cli.root.join("analysis-plan.json");
+    let mut args = vec![
+        "analyze",
+        "trash-plan",
+        "--snapshot",
+        snap.to_str().unwrap(),
+        "--output",
+        plan.to_str().unwrap(),
+    ];
+    let selectors: Vec<_> = ids.iter().map(u64::to_string).collect();
+    for value in &selectors {
+        args.extend(["--select", value]);
+    }
+    let result = c.cli.run(&args);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    (plan, ids)
+}
+
+#[cfg(windows)]
+#[test]
+fn analyze_conda_uses_the_verified_tarball_list_and_rereads_it_at_preview() {
+    let c = case("conda", false);
+    let root = c.cli.home.join(".conda");
+    file(&root, "pkgs/unlisted.conda", b"another");
+    let overview = c.cli.json(&["analyze", "overview", "--format", "json"]);
+    let row = overview["data"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["rule_id"] == c.rule)
+        .unwrap();
+    assert_eq!(row["size"], json!({"status":"measured","bytes":7}));
+    let (plan, ids) = analyze_owner_selection(
+        &c,
+        &root,
+        &[
+            "pkgs/sample-1.0-0.conda",
+            "pkgs",
+            "pkgs/sample-1.0-0/info/index.json",
+            "pkgs/unlisted.conda",
+        ],
+        &[Some(c.rule), None, None, None],
+    );
+    let preview = || {
+        c.cli.json(&[
+            "analyze",
+            "trash-preview",
+            "--plan",
+            plan.to_str().unwrap(),
+            "--format",
+            "json",
+        ])["data"]
+            .clone()
+    };
+    let first = preview();
+    assert_eq!(first["items"].as_array().unwrap().len(), 2);
+    for id in &ids[..2] {
+        assert!(
+            first["refused"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["node_id"] == *id && r["rule_id"] == c.rule)
+        );
+    }
+    let mut config: Value = serde_json::from_slice(&fs::read(&c.config).unwrap()).unwrap();
+    let answers = config["answers"].as_array_mut().unwrap();
+    let answer = answers.iter_mut().find(|row| row[0][0] == "clean").unwrap();
+    let mut response: Value = serde_json::from_str(answer[1].as_str().unwrap()).unwrap();
+    let tarballs = &mut response["tarballs"];
+    let name = tarballs["pkgs_dirs"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    tarballs["pkgs_dirs"][&name]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("unlisted.conda"));
+    tarballs["pkg_sizes"][&name]["unlisted.conda"] = json!(7);
+    tarballs["total_size"] = json!(14);
+    answer[1] = json!(response.to_string());
+    fs::write(&c.config, serde_json::to_vec(&config).unwrap()).unwrap();
+    let latest = preview();
+    assert_ne!(first["digest"], latest["digest"]);
+    assert_eq!(latest["items"].as_array().unwrap().len(), 1);
+    assert_eq!(latest["items"][0]["node_id"], ids[2]);
+    assert!(
+        latest["refused"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["node_id"] == ids[3] && r["rule_id"] == c.rule)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn analyze_mise_covers_both_reviewed_state_directories_and_keeps_history_independent() {
+    let c = case("mise", false);
+    let (plan, ids) = analyze_owner_selection(
+        &c,
+        &c.cli.home.join(".local/state"),
+        &[
+            "mise/env-cache/data",
+            "mise/task-artifacts/task",
+            "mise",
+            "mise/history/keep",
+        ],
+        &[Some(c.rule), Some(c.rule), None, None],
+    );
+    let preview = c.cli.json(&[
+        "analyze",
+        "trash-preview",
+        "--plan",
+        plan.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    let data = &preview["data"];
+    assert_eq!(data["items"].as_array().unwrap().len(), 1);
+    assert_eq!(data["items"][0]["node_id"], ids[3]);
+    for id in &ids[..3] {
+        assert!(
+            data["refused"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["node_id"] == *id && r["rule_id"] == c.rule)
+        );
+    }
+}
+
 const PROVIDERS: &[&str] = &[
     "conda", "poetry", "http", "temp", "deno", "mise", "corepack",
 ];

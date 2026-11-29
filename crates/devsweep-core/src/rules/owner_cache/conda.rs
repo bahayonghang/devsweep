@@ -92,6 +92,7 @@ pub(super) fn archives(
         "conda archive sizes disagree"
     );
     proof.archive_bytes = Some(total);
+    proof.archive_paths = archives.keys().map(|name| root.join(name)).collect();
     proof.configuration.push(serde_json::to_string(&archives)?);
     Ok(root)
 }

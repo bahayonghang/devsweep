@@ -4,7 +4,8 @@ use crate::{
     scan::project_clean_rule_at,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
 };
@@ -12,9 +13,35 @@ use std::{
 #[derive(Debug, Default)]
 pub(crate) struct CleanCoverage {
     pub(crate) downloads: crate::scan::downloads::AnalyzeFiles,
+    archives: Vec<ReviewedArchives>,
     global: Vec<(PathBuf, &'static str)>,
     checked: HashMap<PathBuf, Option<&'static str>>,
     cargo_targets: std::sync::Mutex<HashMap<PathBuf, Option<PathBuf>>>,
+}
+
+#[derive(Debug)]
+struct ReviewedArchives {
+    root: PathBuf,
+    names: HashSet<OsString>,
+    rule: &'static str,
+}
+
+fn name_key(name: &OsStr) -> OsString {
+    if cfg!(windows) {
+        name.to_ascii_lowercase()
+    } else {
+        name.to_owned()
+    }
+}
+
+impl ReviewedArchives {
+    fn contains(&self, path: &Path) -> bool {
+        path.file_name()
+            .is_some_and(|name| self.names.contains(&name_key(name)))
+            && path
+                .parent()
+                .is_some_and(|p| crate::filesystem::paths_equal(p, &self.root))
+    }
 }
 
 impl CleanCoverage {
@@ -47,6 +74,7 @@ impl CleanCoverage {
         let this = Self {
             downloads: crate::scan::downloads::AnalyzeFiles::for_scope(scope),
             global,
+            archives: Vec::new(),
             checked: HashMap::new(),
             cargo_targets: Default::default(),
         };
@@ -62,14 +90,33 @@ impl CleanCoverage {
     }
 
     pub(crate) fn add_providers(&mut self, scope: &Path) {
-        self.global.extend(
-            crate::scan::provider_footprints()
-                .into_iter()
-                .filter(|(p, _)| {
-                    crate::filesystem::path_is_within(p, scope)
-                        || crate::filesystem::path_is_within(scope, p)
-                }),
-        );
+        let overlaps = |path: &Path| {
+            crate::filesystem::path_is_within(path, scope)
+                || crate::filesystem::path_is_within(scope, path)
+        };
+        for footprint in crate::scan::provider_footprints() {
+            if let Some((root, _)) = footprint.archive_total {
+                if overlaps(&root) {
+                    self.archives.push(ReviewedArchives {
+                        root,
+                        rule: footprint.rule_id,
+                        names: footprint
+                            .paths
+                            .iter()
+                            .filter_map(|p| p.file_name().map(name_key))
+                            .collect(),
+                    });
+                }
+            } else {
+                self.global.extend(
+                    footprint
+                        .paths
+                        .into_iter()
+                        .filter(|p| overlaps(p))
+                        .map(|p| (p, footprint.rule_id)),
+                );
+            }
+        }
     }
 
     /// Attach provider observations after the bounded walk. No second filesystem
@@ -79,37 +126,44 @@ impl CleanCoverage {
         let Ok(root) = normalize_absolute_path(root).map(PathBuf::from) else {
             return;
         };
-        let mut footprints = HashMap::new();
-        for (path, rule) in &self.global {
-            let Ok(path) = normalize_absolute_path(path).map(PathBuf::from) else {
-                continue;
-            };
+        let find_node = |path: &Path| -> Option<u32> {
+            let path = normalize_absolute_path(path).ok().map(PathBuf::from)?;
+            let relative = path.strip_prefix(&root).ok()?;
             let mut parent = 0;
-            if let Ok(relative) = path.strip_prefix(&root) {
-                let mut found = true;
-                for component in relative.components() {
-                    let child = snapshot.nodes.iter().find(|node| {
-                        let name = std::ffi::OsStr::new(&node.name);
+            for component in relative.components() {
+                parent = snapshot
+                    .nodes
+                    .iter()
+                    .find(|node| {
+                        let name = OsStr::new(&node.name);
                         node.parent_id == Some(parent)
                             && (name == component.as_os_str()
                                 || cfg!(windows)
                                     && name.eq_ignore_ascii_case(component.as_os_str()))
-                    });
-                    let Some(child) = child else {
-                        found = false;
-                        break;
-                    };
-                    parent = child.id;
-                }
-                if !found {
-                    continue;
-                }
-            } else if !root.starts_with(path) {
-                continue;
+                    })?
+                    .id;
             }
-            footprints.insert(parent, *rule);
+            Some(parent)
+        };
+        let mut footprints = HashMap::new();
+        for (path, rule) in &self.global {
+            if let Some(id) = find_node(path) {
+                footprints.insert(id, *rule);
+            } else if normalize_absolute_path(path).is_ok_and(|p| root.starts_with(p)) {
+                footprints.insert(0, *rule);
+            }
         }
-        if footprints.is_empty() {
+        // Locate each reviewed package directory once. Match its direct children
+        // by name, even when the dry-run contains thousands of individual files.
+        let mut archive_dirs = HashMap::new();
+        for archive in &self.archives {
+            if let Some(id) = find_node(&archive.root) {
+                archive_dirs.insert(id, archive);
+            } else if archive.contains(&root) {
+                footprints.insert(0, archive.rule);
+            }
+        }
+        if footprints.is_empty() && archive_dirs.is_empty() {
             return;
         }
         for index in 0..snapshot.nodes.len() {
@@ -117,8 +171,18 @@ impl CleanCoverage {
             let inherited = node
                 .parent_id
                 .and_then(|id| snapshot.nodes[id as usize].clean_rule_id.as_deref());
+            let archive = node
+                .parent_id
+                .and_then(|id| archive_dirs.get(&id))
+                .filter(|dir| {
+                    node.kind == super::AnalyzeNodeKind::File
+                        && dir.names.contains(&name_key(OsStr::new(&node.name)))
+                })
+                .map(|dir| dir.rule);
             if node.clean_rule_id.is_none()
-                && let Some(rule) = footprints.get(&node.id).copied().or(inherited)
+                && let Some(rule) = archive
+                    .or_else(|| footprints.get(&node.id).copied())
+                    .or(inherited)
             {
                 let cost = super::model::string_owned_bytes(rule.len());
                 if snapshot.accounted_owned_bytes.saturating_add(cost) > super::MAX_OWNED_BYTES {
@@ -191,6 +255,13 @@ impl CleanCoverage {
         rule
     }
 
+    fn file_rule(&self, path: &Path) -> anyhow::Result<Option<&'static str>> {
+        if let Some(archive) = self.archives.iter().find(|archive| archive.contains(path)) {
+            return Ok(Some(archive.rule));
+        }
+        self.downloads.rule_for_file(path)
+    }
+
     pub(crate) fn root_owner(&self, path: &Path) -> Option<&'static str> {
         project_owner(path.ancestors().filter_map(|p| self.exact_rule(p)))
     }
@@ -202,7 +273,7 @@ impl CleanCoverage {
         }
         let owner = project_owner(path.ancestors().filter_map(|p| self.exact(p)));
         if owner.is_none() && entry.is_file {
-            return self.downloads.rule_for_file(path).ok().flatten();
+            return self.file_rule(path).ok().flatten();
         }
         owner
     }
@@ -221,7 +292,7 @@ impl CleanCoverage {
             return Ok(Some(rule));
         }
         if !directory {
-            return self.downloads.rule_for_file(path).map_err(|_| ());
+            return self.file_rule(path).map_err(|_| ());
         }
         if let Some((_, rule)) = self
             .global
@@ -229,6 +300,13 @@ impl CleanCoverage {
             .find(|(p, _)| crate::filesystem::path_is_within(path, p))
         {
             return Ok(Some(*rule));
+        }
+        if let Some(archive) = self
+            .archives
+            .iter()
+            .find(|a| crate::filesystem::path_is_within(path, &a.root))
+        {
+            return Ok(Some(archive.rule));
         }
         let mut pending = vec![path.to_owned()];
         let mut remaining = super::MAX_STORED_NODES;
