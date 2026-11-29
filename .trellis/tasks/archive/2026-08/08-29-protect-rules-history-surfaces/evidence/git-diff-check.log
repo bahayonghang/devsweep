@@ -1,2 +1,0 @@
-command: rtk git diff --check
-exit: 0
