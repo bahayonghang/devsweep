@@ -135,8 +135,12 @@ fn measure(root: &Path, filter: Filter<'_>) -> Option<OverviewSize> {
     let started = Instant::now();
     let result = (|| -> io::Result<()> {
         while let Some(path) = pending.pop() {
+            if started.elapsed() >= Duration::from_secs(2) {
+                incomplete = true;
+                break;
+            }
             let entry = info(&path)?;
-            if entry.safety != PathSafety::Safe {
+            if entry.safety != PathSafety::Safe || !(entry.is_file || entry.is_dir) {
                 incomplete = true;
                 continue;
             }
@@ -444,6 +448,18 @@ pub fn analyze_overview() -> AnalyzeOverviewV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn special_files_leave_the_regular_file_total_as_a_lower_bound() {
+        let temp = tempfile::tempdir().unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(temp.path().join("socket")).unwrap();
+        fs::write(temp.path().join("regular"), b"abc").unwrap();
+        assert_eq!(
+            measure(temp.path(), Filter::All),
+            Some(OverviewSize::LowerBound { bytes: 3 })
+        );
+    }
 
     #[cfg(windows)]
     #[test]

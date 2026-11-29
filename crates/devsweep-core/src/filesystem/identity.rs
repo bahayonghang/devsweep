@@ -4,7 +4,7 @@ use std::{
 };
 
 #[cfg(unix)]
-use std::fs::File;
+use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -75,7 +75,11 @@ pub(crate) fn capture_path_identity(path: &Path) -> io::Result<PathIdentity> {
     }
     #[cfg(unix)]
     {
-        let file = File::open(path)?;
+        // A regular entry can be replaced with a FIFO after its metadata check.
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)?;
         let metadata = file.metadata()?;
         use std::os::unix::fs::MetadataExt;
         Ok(PathIdentity {
