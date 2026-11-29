@@ -14,6 +14,68 @@ struct Fixture {
     home: PathBuf,
     environment: Vec<(String, std::ffi::OsString)>,
 }
+
+#[cfg(windows)]
+#[test]
+fn developer_cache_partial_scan_shows_each_refusal_in_both_languages() {
+    let fixture = Fixture::new("unused", "1.0", None);
+    let local = fixture.home.join("AppData/Local");
+    let layouts = [
+        ("windows.node_gyp.headers", "node-gyp/Cache/22.14.0"),
+        (
+            "windows.electron.downloads",
+            "electron/Cache/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        ),
+        ("windows.tsserver.typings", "Microsoft/TypeScript/5.9"),
+        (
+            "windows.pyinstaller.bincache",
+            "pyinstaller/bincache01py31264bit",
+        ),
+    ];
+    for (_, path) in layouts {
+        fs::create_dir_all(local.join(path)).unwrap();
+    }
+    let scan = ["clean", "scan", "--scope", "global"];
+    for (language, label) in [("en", "Ownership unresolved"), ("zh-CN", "归属未确认")] {
+        let output = fixture.run(&[&scan[..], &["--language", language]].concat());
+        assert_eq!(
+            output.status.code(),
+            Some(5),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = std::str::from_utf8(&output.stdout).unwrap();
+        for (id, _) in layouts {
+            assert!(
+                text.lines()
+                    .any(|line| line.contains(id) && line.contains(label)),
+                "{id}"
+            );
+        }
+    }
+    let output = fixture.run(&[&scan[..], &["--format", "json"]].concat());
+    assert_eq!(output.status.code(), Some(5));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for (id, path) in layouts {
+        let unit = report["data"]["health"]["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|unit| unit["id"] == id)
+            .expect(id);
+        assert_eq!(unit["status"], "ownership_unknown");
+        assert_eq!(unit["target_count"], 0);
+        assert_eq!(Path::new(unit["path"].as_str().unwrap()), local.join(path));
+        assert!(
+            report["data"]["plan"]["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["rule_id"] != id)
+        );
+    }
+}
+
 impl Fixture {
     fn new(name: &str, version: &str, script: Option<&str>) -> Self {
         let dir = TempDir::new().expect("fixture");
