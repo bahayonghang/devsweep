@@ -163,7 +163,7 @@ After durable dispatch-start, poll the exact hive/view/subkey every two
 seconds for up to ten minutes. Authoritative absence means removed, continued
 presence means still installed, and conflicting or unreadable evidence means
 unknown. Restart reconciles a pending dispatch by observation alone.
-Steam removal receipts never grant leftover authority.
+Game entries skip leftover directory discovery, including application-data name matches outside a library. Steam removal receipts never grant leftover authority.
 
 Post-uninstall folder moves retain the original inventory, software identity
 and durable uninstall operation ID. A selected candidate goes through strict

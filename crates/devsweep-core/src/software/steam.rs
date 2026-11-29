@@ -16,6 +16,10 @@ pub(super) fn app_id(identity: &SoftwareIdentity) -> Option<u32> {
     else {
         return None;
     };
+    parse_app_id(subkey)
+}
+
+pub(super) fn parse_app_id(subkey: &str) -> Option<u32> {
     let digits = subkey.strip_prefix("Steam App ")?;
     if !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;

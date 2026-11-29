@@ -587,16 +587,22 @@ fn discover_with(
             .find(|entry| &entry.id == id)
             .ok_or_else(|| SoftwareLeftoverError::UnknownSelection(id.clone()))?;
         verify_software_id(&entry.id, &entry.identity)?;
-        let candidates = discover_candidates(
-            environment,
-            &LeftoverSubject {
-                software_id: &entry.id,
-                display_name: entry.display_name.as_deref(),
-                publisher: entry.publisher.as_deref(),
-                install_location: locate(&entry.identity),
-            },
-            cancel,
-        );
+        // Steam owns game storage, including per-user data outside library roots.
+        let candidates = if matches!(&entry.identity, SoftwareIdentity::Arp {subkey,..} if super::steam::parse_app_id(subkey).is_some())
+        {
+            Discovery::default()
+        } else {
+            discover_candidates(
+                environment,
+                &LeftoverSubject {
+                    software_id: &entry.id,
+                    display_name: entry.display_name.as_deref(),
+                    publisher: entry.publisher.as_deref(),
+                    install_location: locate(&entry.identity),
+                },
+                cancel,
+            )
+        };
         apps.push(SoftwareLeftoverAppV1 {
             software_id: entry.id.clone(),
             identity: entry.identity.clone(),
@@ -1779,6 +1785,21 @@ mod tests {
             root,
             _temp: temp,
         }
+    }
+
+    #[test]
+    fn steam_game_discovery_never_suggests_name_matched_data_outside_a_library() {
+        let f = fixture();
+        let game = SoftwareIdentity::Arp {
+            hive: super::super::RegistryHive::CurrentUser,
+            view: super::super::RegistryView::Registry64,
+            subkey: "Steam App 42".into(),
+        };
+        let inventory = inventory(game, "Orbit Fixture", "Orbit");
+        write(&f.root.join("Local/Orbit Fixture/save.dat"), 5);
+        let id = inventory.entries[0].id.clone();
+        let report = discover_with(&f.environment, &inventory, &[id], |_| None, None).unwrap();
+        assert!(report.apps[0].candidates.is_empty());
     }
 
     fn msix_identity() -> SoftwareIdentity {
