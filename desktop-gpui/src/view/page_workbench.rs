@@ -699,7 +699,8 @@ impl ShellView {
             })),
             Some(Ok(preview)) => {
                 let candidates = preview.apps.iter().flat_map(|app| &app.candidates).collect::<Vec<_>>();
-                if candidates.is_empty() {
+                let read_only: Vec<_> = preview.apps.iter().flat_map(|app| &app.read_only).collect();
+                if candidates.is_empty() && read_only.is_empty() {
                     panel.child(ui::muted(t, copy::pick(locale,
                         "No candidates found in the locations checked. Other directories may exist.",
                         "已检查的位置中未发现候选；其他位置仍可能存在相关目录。")))
@@ -715,7 +716,8 @@ impl ShellView {
                         ui::muted(t, format!("{} · {size}", ui::display_path(&candidate.path)))
                     });
                     panel.child(div().id("software-related-paths").flex().flex_col()
-                        .max_h(ui::SPACE_6 * 2.0).overflow_y_scroll().children(lines))
+                        .max_h(ui::SPACE_6 * 2.0).overflow_y_scroll().children(lines)
+                        .children(read_only.into_iter().map(|row| ui::muted(t, copy::leftover_read_only(locale, row)))))
                 }
             }
         };

@@ -72,7 +72,10 @@ pub(crate) fn run_host_receipt(session: Session) {
                     clean_page_scroll: gpui::ScrollHandle::new(),
                     clean_rows_scroll: gpui::ScrollHandle::new(),
                 });
-                cx.new(|_| HostReceipt { shell, theme })
+                cx.new(|cx| {
+                    cx.observe(&shell, |_, _, cx| cx.notify()).detach();
+                    HostReceipt { shell, theme }
+                })
             },
         )
         .expect("open receipt window");

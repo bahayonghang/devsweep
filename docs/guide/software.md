@@ -28,3 +28,7 @@ devsweep software uninstall --plan software-plan.json --preview-digest sha256:DI
 Execution records one closed outcome per exact identity: removed, reboot required, still present, failed, or unknown after dispatch. Cancellation before dispatch is recorded separately. On restart, DevSweep re-queries an interrupted dispatch from the Software audit journal and does not dispatch the removal again. The journal is stored only at `%LOCALAPPDATA%\DevSweep\audit\v1\software.jsonl`. Legacy `%APPDATA%\devsweep\audit.jsonl` is not used or imported.
 
 Before exercising uninstall in a native build, use a disposable, user-confirmed MSIX target. Inventory and preview are read-only; never substitute an arbitrary installed package as an uninstall test target.
+
+## Review directories after uninstall
+
+Run `software leftovers scan --inventory FILE --select SOFTWARE_ID` to review related directories. Read-only rows explain why a path must be kept, including saved games, virtual disks, Steam libraries and incomplete directory checks. Only rows under `candidates` can enter a removal plan. Removing a directory requires a successful uninstall receipt, a current preview and explicit confirmation.

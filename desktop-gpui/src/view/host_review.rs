@@ -53,11 +53,19 @@ impl ShellView {
                         .gap(ui::SPACE_1);
                     if let [
                         crate::host_review::Prepared {
-                            plan: crate::host_review::Plan::LeftoverChoices(items),
+                            plan:
+                                crate::host_review::Plan::LeftoverChoices {
+                                    candidates: items,
+                                    read_only,
+                                },
                             ..
                         },
                     ] = review.prepared.as_slice()
                     {
+                        for row in read_only {
+                            choices =
+                                choices.child(ui::muted(t, copy::leftover_read_only(locale, row)));
+                        }
                         for (index, item) in items.iter().enumerate() {
                             let label = format!(
                                 "{} · {}",

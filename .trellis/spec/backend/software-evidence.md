@@ -90,6 +90,27 @@ back up registry keys, or move files. Discovery errors and incomplete sizing
 remain explicit. Removal authorization belongs to the separate host-actions
 workflow and still requires a succeeded uninstall plus live confirmation.
 
+Leftover scan keeps eligible `candidates` separate from `read_only` observations
+(`id`, `path`, `origin`, `reason_code`). A read-only ID can correlate a stale plan
+but cannot enter a new plan, live preview, or either execution path. The content
+check runs again immediately before moving each reviewed directory.
+
+Use case-insensitive whole leaf names. At the candidate root and inside each
+immediate child directory, protect the directory leaves `savegames`, `saves` and
+`saved games` (`saved_games`), the file `ext4.vhdx` (`wsl_virtual_disk`) and
+files ending in `.vhd`, `.vhdx`, `.vmdk`, or `.vdi` (`virtual_disk`). Deeper
+contents are outside this content check. A failed enumeration or reparse check
+during the content scan gives `enumeration_unavailable`. More than 4,096 entries
+across those two levels gives `entry_budget_exhausted`.
+
+A directory containing a direct `steamapps` directory, an exact `steamapps`
+component and its descendants, or a directory containing/equal to a registered
+library root is protected (`steam_library`). Read the client's local SteamPath
+or InstallPath under the current-user or machine Valve registration, then its
+bounded (1 MiB) `steamapps/libraryfolders.vdf`, including custom library roots.
+Unverifiable registration gives `steam_registration_unavailable`. Both UIs show
+the stable code alongside a localized reason.
+
 ## 4. Validation & Error Matrix
 
 | Input/state | Required result |

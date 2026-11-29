@@ -28,3 +28,7 @@ devsweep software uninstall --plan software-plan.json --preview-digest sha256:DI
 每个精确标识只会得到一个封闭终态：已移除、需要重启、仍存在、失败或分派后未知；分派前取消单独记录。应用重启后会根据软件审计日志重新查询中断的分派，不会再次执行移除。日志只写入 `%LOCALAPPDATA%\DevSweep\audit\v1\software.jsonl`。不会使用或导入遗留的 `%APPDATA%\devsweep\audit.jsonl`。
 
 在原生构建中验证卸载前，必须使用由用户确认的可丢弃 MSIX 目标。清单与预览是只读操作；不得随意选择已安装软件作为卸载测试目标。
+
+## 审阅卸载残留目录
+
+使用 `software leftovers scan --inventory FILE --select SOFTWARE_ID` 查看相关目录。只读行会说明保留原因，包括游戏存档、虚拟磁盘、Steam 游戏库以及目录检查不完整。只有 `candidates` 中的行可以进入移除计划。移入回收站还需要成功卸载凭据、实时预览及显式确认。

@@ -356,6 +356,67 @@ fn startup_preview_matches_the_core_service() {
 }
 
 #[test]
+fn protected_leftover_scan_explains_read_only_rows_in_both_languages() {
+    let temp = TempDir::new().unwrap();
+    let path = temp
+        .path()
+        .join("Evidence Fixture")
+        .join("wrap")
+        .join("sAvEgAmEs");
+    fs::create_dir_all(&path).unwrap();
+    let inventory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../devsweep-core/tests/fixtures/software/inventory-evidence.json");
+    let stored: SoftwareInventoryV1 =
+        serde_json::from_slice(&fs::read(&inventory).unwrap()).unwrap();
+    for (lang, label, reason) in [
+        (Some("en"), "Read only", "Saved games"),
+        (Some("zh-CN"), "只读", "游戏存档"),
+        (None, "", ""),
+    ] {
+        let mut args = vec![
+            "software".into(),
+            "leftovers".into(),
+            "scan".into(),
+            "--inventory".into(),
+            path_arg(&inventory),
+            "--select".into(),
+            stored.entries[0].id.clone(),
+        ];
+        if let Some(lang) = lang {
+            args.extend(["--language".into(), lang.into()]);
+        } else {
+            args.extend(["--format".into(), "json".into()]);
+        }
+        let run = run_devsweep(
+            &args,
+            &[
+                ("APPDATA", temp.path()),
+                ("LOCALAPPDATA", temp.path()),
+                ("ProgramData", temp.path()),
+                ("USERPROFILE", temp.path()),
+            ],
+            Stdio::piped(),
+        );
+        assert_eq!(run.status, Some(0), "{} {}", run.stderr, run.stdout);
+        if lang.is_none() {
+            let json: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+            let app = &json["data"]["apps"][0];
+            assert_eq!(app["candidates"], serde_json::json!([]));
+            assert_eq!(app["read_only"][0]["reason_code"], "saved_games");
+        } else {
+            assert!(
+                run.stdout.contains(label)
+                    && run.stdout.contains(reason)
+                    && run.stdout.contains("saved_games"),
+                "{}",
+                run.stdout
+            );
+        }
+    }
+    assert!(path.is_dir());
+}
+
+#[test]
 fn leftover_preview_matches_the_core_service() {
     let _lock = lock_env();
     let temp = TempDir::new().expect("leftover roots");

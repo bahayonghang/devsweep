@@ -82,7 +82,13 @@ impl Leftovers {
                 .into_iter()
                 .find(|app| app.software_id == self.id)
                 .ok_or("stale_candidate")?;
-            (Plan::LeftoverChoices(app.candidates), String::new())
+            (
+                Plan::LeftoverChoices {
+                    candidates: app.candidates,
+                    read_only: app.read_only,
+                },
+                String::new(),
+            )
         };
         Ok(Prepared {
             intent: Intent::Leftovers(self.clone()),

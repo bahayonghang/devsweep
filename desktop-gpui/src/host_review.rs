@@ -117,7 +117,10 @@ impl Intent {
 #[derive(Clone, Debug)]
 pub enum Plan {
     Uninstall(software::SoftwareSelectionPlanV1),
-    LeftoverChoices(Vec<software::SoftwareLeftoverCandidateV1>),
+    LeftoverChoices {
+        candidates: Vec<software::SoftwareLeftoverCandidateV1>,
+        read_only: Vec<software::SoftwareLeftoverReadOnlyV1>,
+    },
     Leftover(software::SoftwareLeftoverPlanV1),
     KeepAwake(KeepAwakePlan),
     Startup(StartupTogglePlanV1),
@@ -633,7 +636,7 @@ impl HostReview {
             return false;
         }
         match result {
-            Ok(prepared) if matches!(prepared.as_slice(), [Prepared { intent: Intent::Leftovers(Leftovers { candidate: None, .. }), plan: Plan::LeftoverChoices(_), digest }] if digest.is_empty()) =>
+            Ok(prepared) if matches!(prepared.as_slice(), [Prepared { intent: Intent::Leftovers(Leftovers { candidate: None, .. }), plan: Plan::LeftoverChoices { .. }, digest }] if digest.is_empty()) =>
             {
                 self.prepared = prepared;
                 self.phase = Phase::Choosing;
@@ -706,8 +709,12 @@ impl HostReview {
         ];
         lines.extend(self.intents.iter().map(|intent| intent.label(locale)));
         for item in &self.prepared {
-            if let Plan::LeftoverChoices(choices) = &item.plan {
-                if choices.is_empty() {
+            if let Plan::LeftoverChoices {
+                candidates,
+                read_only,
+            } = &item.plan
+            {
+                if candidates.is_empty() && read_only.is_empty() {
                     lines.push(
                         copy::pick(
                             locale,

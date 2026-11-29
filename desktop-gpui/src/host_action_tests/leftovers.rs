@@ -59,7 +59,25 @@ impl ActionExecutor for Fixture {
             };
             (Plan::Leftover(plan), format!("sha256:{}", "a".repeat(64)))
         } else {
-            (Plan::LeftoverChoices(vec![dir]), String::new())
+            (
+                Plan::LeftoverChoices {
+                    candidates: vec![dir],
+                    read_only: [
+                        ("Game", LeftoverRefusalReason::SavedGames),
+                        ("Linux", LeftoverRefusalReason::WslVirtualDisk),
+                        ("Library", LeftoverRefusalReason::SteamLibrary),
+                    ]
+                    .into_iter()
+                    .map(|(name, reason_code)| SoftwareLeftoverReadOnlyV1 {
+                        id: format!("excluded-{name}"),
+                        path: std::path::Path::new(r"C:\DevSweep Fixture").join(name),
+                        origin: SoftwareLeftoverOrigin::InstallLocation,
+                        reason_code,
+                    })
+                    .collect(),
+                },
+                String::new(),
+            )
         };
         Ok(Prepared {
             intent,
@@ -140,6 +158,23 @@ pub(super) fn start_review(session: &mut Session) {
     assert_eq!(session.host_review.phase, HostPhase::Choosing);
     assert!(!session.host_confirm(true));
     assert!(session.choose_leftover(session.host_review.generation, 0));
+}
+
+#[test]
+fn read_only_rows_cannot_be_chosen_or_confirmed() {
+    let (mut session, fixture) = Fixture::session();
+    let generation = session.host_review.generation;
+    assert!(session.review_leftovers(generation));
+    apply_one(&mut session);
+    let generation = session.host_review.generation;
+    for index in 1..=3 {
+        assert!(!session.choose_leftover(generation, index));
+    }
+    assert!(!session.host_confirm(true));
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+    assert!(session.choose_leftover(generation, 0));
+    apply_one(&mut session);
+    assert_eq!(session.host_review.phase, HostPhase::Ready);
 }
 
 #[test]
