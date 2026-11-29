@@ -51,6 +51,10 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-core/src/filesystem/mod.rs` - shared filesystem safety and sizing interface.
 - `crates/devsweep-core/src/filesystem/identity.rs` - lexical normalization and live file identity.
 - `crates/devsweep-core/src/filesystem/containment.rs` - containment and current-executable checks.
+- `crates/devsweep-core/src/filesystem/occupancy.rs` - bounded per-file occupancy facts.
+  Windows cross-checks Restart Manager owners against the exact file handle's PID list to
+  detect mapped views. Windows reserves this PID information class, so unsupported or
+  incomplete replies yield unknown. Analyze retains its V1 owner fields.
 - `crates/devsweep-core/src/filesystem/reparse.rs` - no-follow symlink/reparse-point inspection.
 - `crates/devsweep-core/src/filesystem/sizing.rs` - bounded, cancelable, no-follow tree sizing.
 - `crates/devsweep-core/src/process/mod.rs` - bounded process runner and typed request/result policy.

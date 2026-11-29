@@ -2,6 +2,7 @@
 
 mod containment;
 mod identity;
+pub mod occupancy;
 mod reparse;
 mod sizing;
 

@@ -327,3 +327,31 @@ fn explain_human_text_is_not_a_cleanup_plan() {
     assert!(!chinese_text.contains("CleanupPlan"));
     assert!(english_text.contains("no process was terminated"));
 }
+
+#[cfg(windows)]
+#[test]
+fn explain_keeps_the_v1_lock_and_owner_fields() {
+    let fixture = fixture();
+    let _hold = fs::File::open(fixture.root.join("notes.bin")).expect("hold explained file");
+    let run = run_devsweep(&[
+        "analyze".into(),
+        "explain".into(),
+        "--snapshot".into(),
+        path_arg(&fixture.snapshot_path),
+        "--node".into(),
+        node_id(&fixture.snapshot, "notes.bin").to_string(),
+        "--format".into(),
+        "json".into(),
+    ]);
+    assert_eq!(run.status, Some(0), "{} {}", run.stdout, run.stderr);
+    let json: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    let name = json["data"]["lock"]["owners"][0]["name"].as_str().unwrap();
+    assert!(!name.is_empty());
+    assert_eq!(
+        json["data"]["lock"],
+        serde_json::json!({
+            "supported": true, "terminates_process": false, "truncated": false,
+            "owners": [{ "pid": std::process::id(), "name": name }]
+        })
+    );
+}
