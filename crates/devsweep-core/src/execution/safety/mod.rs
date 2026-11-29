@@ -409,6 +409,11 @@ impl SafetyPolicy {
                 Ok(())
             }
             Scope::Global => {
+                if rule_id == crate::scan::downloads::RULE {
+                    return crate::scan::downloads::validate(path, &target.id).map_err(|e| {
+                        denial(ProtectionCategory::AuthorizedFootprint, path, e.to_string())
+                    });
+                }
                 if let Some(family) = crate::rules::windows_cache_family(rule_id) {
                     return crate::rules::windows_caches::validate_windows_cache(family, path)
                         .map_err(|error| {

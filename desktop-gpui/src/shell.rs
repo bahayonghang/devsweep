@@ -3804,6 +3804,9 @@ impl Session {
                 self.clean.require_global_confirmation();
                 false
             }
+            CleanScope::Downloads => {
+                self.start_clean_scan(CleanScope::Downloads, Vec::new(), false)
+            }
             CleanScope::Project | CleanScope::All => self.request_project_scan(),
         }
     }
@@ -3820,7 +3823,11 @@ impl Session {
 
     /// Explicitly request a new global confirmation; choosing All alone never grants it.
     pub fn clean_request_global_confirmation(&mut self) {
-        if self.shell.operation_id().is_some() || self.clean.selected_scope() == CleanScope::Project
+        if self.shell.operation_id().is_some()
+            || !matches!(
+                self.clean.selected_scope(),
+                CleanScope::Global | CleanScope::All
+            )
         {
             return;
         }
@@ -3841,8 +3848,7 @@ impl Session {
     /// The folder is remembered through the existing scan-root store when one
     /// is available; otherwise it stays explicit for this session only.
     pub fn clean_pick_scan_root(&mut self, root: PathBuf) -> bool {
-        if self.shell.operation_id().is_some() || self.clean.selected_scope() == CleanScope::Global
-        {
+        if self.shell.operation_id().is_some() || !self.clean.selected_scope().uses_projects() {
             return false;
         }
         let Ok(validated) =
@@ -4296,6 +4302,9 @@ impl Session {
     pub fn clean_rescan(&mut self) -> bool {
         match self.clean.last_scope() {
             Some(CleanScope::Project | CleanScope::All) => self.request_project_scan(),
+            Some(CleanScope::Downloads) => {
+                self.start_clean_scan(CleanScope::Downloads, Vec::new(), false)
+            }
             Some(CleanScope::Global) => {
                 self.clean.reset_to_landing();
                 self.clean.require_global_confirmation();
@@ -4369,6 +4378,12 @@ impl Session {
         self.clean_progress_seen = 0;
         let mailbox = Arc::clone(&self.mailbox);
         dispatch_blocking(mailbox, move || {
+            if scope == CleanScope::Downloads {
+                return MailEvent::CleanScan {
+                    id,
+                    payload: crate::clean_workbench::scan_download_rows(&cancel),
+                };
+            }
             let payload = scan_clean_rows(&options, &cancel, &mut |snapshot| {
                 progress.store(snapshot.found, Ordering::SeqCst);
                 *observations
@@ -6472,6 +6487,59 @@ mod tests {
         let result = AnalyzeWindow::compare_file(&baseline, &snapshot).unwrap();
         assert!(result.rows.len() >= 3);
         window.finish_comparison(&snapshot, second, Ok(result));
+        crate::view::run(session);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens native Clean with a redirected, disposable Downloads known folder"]
+    fn native_downloads_review() {
+        mod test_hive {
+            include!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../crates/devsweep-core/tests/support/downloads_hive.rs"
+            ));
+        }
+        test_hive::use_fixture_hive();
+        let build = || {
+            let mut session = Session::unbacked();
+            session.clean_choose_scope(CleanScope::Downloads);
+            assert!(session.clean_start_selected_scope());
+            drain_until_idle(&mut session);
+            session.clean_begin_review();
+            assert_eq!(session.clean.rows().len(), 1);
+            assert_eq!(session.clean.selected_count(), 0);
+            let row = &session.clean.rows()[0];
+            assert_eq!(row.rule_id, "windows.downloads.old_msi");
+            assert_eq!(
+                PathBuf::from(row.path.as_ref().unwrap()),
+                PathBuf::from(env::var_os("DEVSWEEP_DOWNLOADS_TARGET").unwrap())
+            );
+            assert!(row.selectable() && !row.selected_by_default);
+            session
+        };
+        let mut session = build();
+        assert!(!session.clean_preview_selection());
+        let id = session.clean.rows()[0].id.clone();
+        assert!(session.clean.toggle_selected(&id));
+        assert!(session.clean_preview_selection());
+        assert!(session.clean_confirm_execute_with(|_, start| {
+            assert_eq!(start.selected.len(), 1);
+            true
+        }));
+        let mut session = build();
+        let scene = env::var("DEVSWEEP_DOWNLOADS_SCENE").unwrap();
+        let (lang, theme) = scene.split_once(':').unwrap();
+        session.set_locale(if lang == "zh" {
+            Locale::ZhCn
+        } else {
+            Locale::En
+        });
+        session.set_theme(if theme == "dark" {
+            DesktopTheme::Dark
+        } else {
+            DesktopTheme::Light
+        });
         crate::view::run(session);
     }
 

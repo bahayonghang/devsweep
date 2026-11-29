@@ -137,6 +137,18 @@ impl RuleRegistry {
     }
 
     fn resolve_trash(&self, target: &UntrustedTarget) -> Result<ActionSpec> {
+        if target.rule_id == crate::scan::downloads::RULE {
+            let path = global_target_path(target)?;
+            require_target_facts(
+                target,
+                &Ecosystem::Generic,
+                &TargetKind::InstallerPackage,
+                &RiskLevel::High,
+                true,
+            )?;
+            crate::scan::downloads::validate(&path, &target.id)?;
+            return Ok(trash_spec(path, &target.rule_id, &RiskLevel::High));
+        }
         if let Some(family) = super::windows_cache_family(&target.rule_id) {
             let path = global_target_path(target)?;
             super::windows_caches::validate_windows_cache_location(family, &path)?;

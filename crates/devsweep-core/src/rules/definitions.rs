@@ -21,7 +21,7 @@ pub(crate) const WINDOWS_CACHE_COVERAGE_OMISSIONS: &[(&str, &str)] = &[
     ),
     (
         "windows.user_downloads",
-        "The profile Downloads folder is personal data and is not a cache target.",
+        "Global scans omit Downloads. Use the explicit Downloads scope to review eligible Windows Installer files.",
     ),
     (
         "ai.claude.cache",

@@ -106,3 +106,7 @@ in the last column. A junction in the root or the matching child produces
 ## 规则（简体中文）
 
 规则是内置注册表的只读投影，不能在此编辑、导入或执行。升级后请重新查看 `clean rules`，因为目录属于该程序版本的行为。
+
+## Explicit Downloads review
+
+Windows resolves the Downloads known folder for the current user, including redirected locations. The `windows.downloads.old_msi` rule inspects its direct files only. The newer of creation and last-write time must be at least 14 days old. The file must open as a Windows Installer database with the MSI compound-storage root class, under any filename. Busy files and files with incomplete occupancy evidence are skipped. Every row starts unchecked. Preview and confirmed move recheck the folder, file identity, both times, content and occupancy. User-protected paths stay protected.

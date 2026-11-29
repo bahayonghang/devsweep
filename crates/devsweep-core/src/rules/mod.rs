@@ -298,6 +298,14 @@ pub fn rule_catalogue() -> Vec<RuleDoc> {
     }
 
     docs.push(PYCACHE_RULE_DOC);
+    docs.push(RuleDoc {
+        id: crate::scan::downloads::RULE,
+        ecosystem: Ecosystem::Generic,
+        scope: RuleScope::Global,
+        risk: RiskLevel::High,
+        action: "trash",
+        summary: "Explicit Downloads review of idle Windows Installer databases at least 14 days old.",
+    });
     for profile in WINDOWS_CACHE_RULES {
         docs.push(RuleDoc {
             id: profile.id,
