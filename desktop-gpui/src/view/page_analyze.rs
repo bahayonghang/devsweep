@@ -151,7 +151,16 @@ impl ShellView {
             return;
         };
         let locale = self.session.locale();
-        let recycle_refusal = if !window.board().eligible(id) || window.stale() {
+        let recycle_refusal = if let Some(rule) = window
+            .board()
+            .node(id)
+            .and_then(|node| node.clean_rule_id.as_deref())
+        {
+            Some(format!(
+                "{} · {rule}",
+                copy::pick(locale, "Review in Clean", "前往清理审阅")
+            ))
+        } else if !window.board().eligible(id) || window.stale() {
             Some(
                 copy::pick(
                     locale,
@@ -167,7 +176,10 @@ impl ShellView {
                 &[id],
             ) {
                 Ok(preview) => preview.refused.first().map(|item| {
-                    crate::analyze_window::refusal_label(locale, item.reason_code).to_string()
+                    let label = crate::analyze_window::refusal_label(locale, item.reason_code);
+                    item.rule_id
+                        .as_ref()
+                        .map_or_else(|| label.to_string(), |rule| format!("{label} · {rule}"))
                 }),
                 Err(_) => Some(
                     copy::pick(locale, "Cannot verify this item", "无法核实此项目").to_string(),
@@ -442,13 +454,111 @@ impl ShellView {
     fn analyze_landing(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let locale = self.session.locale();
         let roots = self.session.analyze_roots();
-        if roots.is_empty() {
-            return ui::any(ui::card(t).child(ui::empty_state(
+        let language = match locale {
+            copy::Locale::En => devsweep_core::presentation_settings::PresentationLanguageTag::En,
+            copy::Locale::ZhCn => {
+                devsweep_core::presentation_settings::PresentationLanguageTag::ZhCn
+            }
+        };
+        let mut overview =
+            ui::card(t)
+                .id("analyze-overview")
+                .gap(ui::SPACE_2)
+                .child(ui::card_header(
+                    t,
+                    copy::pick(locale, "Storage overview", "空间占用概览"),
+                ));
+        if let Some(report) = self.session.analyze_overview() {
+            let mut grid = div().flex().flex_row().flex_wrap().gap(ui::SPACE_2);
+            for (index, row) in report.rows.iter().enumerate() {
+                use devsweep_core::analysis::OverviewSize;
+                let size = match row.size {
+                    OverviewSize::Measured { bytes } => ui::bytes(bytes),
+                    OverviewSize::LowerBound { bytes } => {
+                        observed_size(locale, bytes, AnalyzeEvidence::Incomplete)
+                    }
+                    OverviewSize::Unknown => observed_size(locale, 0, AnalyzeEvidence::Unknown),
+                };
+                let id = SharedString::from(format!("analyze-overview-{index}"));
+                let label = row.location.label(language);
+                let caption = row.included_in.map_or_else(
+                    || {
+                        if row.additive {
+                            copy::pick(locale, "Additive", "可相加").to_string()
+                        } else {
+                            copy::pick(locale, "Separate observation", "单独观察").to_string()
+                        }
+                    },
+                    |parent| match locale {
+                        copy::Locale::En => format!(
+                            "Included in {}",
+                            if parent == devsweep_core::analysis::OverviewLocation::Home {
+                                "Home"
+                            } else {
+                                parent.label(language)
+                            }
+                        ),
+                        copy::Locale::ZhCn => format!(
+                            "已计入{}",
+                            if parent == devsweep_core::analysis::OverviewLocation::Home {
+                                "主目录"
+                            } else {
+                                parent.label(language)
+                            }
+                        ),
+                    },
+                );
+                let target = copy::mode_name(locale, row.mode.as_str());
+                let description = row
+                    .rule_id
+                    .as_ref()
+                    .map_or_else(|| target.to_string(), |r| format!("{target} · {r}"));
+                let source = row
+                    .path
+                    .as_deref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str());
+                let name = if matches!(
+                    row.location,
+                    devsweep_core::analysis::OverviewLocation::AiHome
+                        | devsweep_core::analysis::OverviewLocation::PackageCache
+                        | devsweep_core::analysis::OverviewLocation::WslDisk
+                ) {
+                    source.map_or_else(|| label.to_string(), |leaf| format!("{label} · {leaf}"))
+                } else {
+                    label.to_string()
+                };
+                grid = grid.child(
+                    div()
+                        .id(ElementId::Name(id.clone()))
+                        .accessibility_id(id)
+                        .role(gpui::Role::Button)
+                        .aria_label(SharedString::from(format!("{name} {size} {description}")))
+                        .keyboard_focus(t)
+                        .cursor_pointer()
+                        .w(rems(19.))
+                        .max_w_full()
+                        .p(ui::SPACE_2)
+                        .rounded(ui::RADIUS_WELL)
+                        .bg(t.well.color())
+                        .hover({
+                            let fill = t.control_fill.color();
+                            move |s| s.bg(fill)
+                        })
+                        .child(ui::two_line(t, name, format!("{size} · {caption}")))
+                        .child(ui::muted(t, description))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.session.review_overview_row(index);
+                            cx.notify();
+                        })),
+                );
+            }
+            overview = overview.child(grid);
+        } else {
+            overview = overview.child(ui::muted(
                 t,
-                "drive",
-                copy::analyze_empty_title(locale),
-                copy::analyze_empty_detail(locale),
-            )));
+                copy::pick(locale, "Measuring locations…", "正在测量位置…"),
+            ));
         }
         let cards = roots.iter().enumerate().map(|(index, choice)| {
             let ready = choice.error.is_none();
@@ -555,6 +665,15 @@ impl ShellView {
             .flex()
             .flex_col()
             .gap(ui::SPACE_2)
+            .child(overview)
+            .when(roots.is_empty(), |col| {
+                col.child(ui::empty_state(
+                    t,
+                    "drive",
+                    copy::analyze_empty_title(locale),
+                    copy::analyze_empty_detail(locale),
+                ))
+            })
             .child(ui::eyebrow(t, copy::pick(locale, "LOCATIONS", "位置")))
             .child(
                 div()
@@ -739,6 +858,10 @@ impl ShellView {
             let id = child.id;
             let is_selected = window.board().is_checked(id);
             let size = observed_size(locale, child.bytes, child.evidence);
+            let tile_label = child.clean_rule_id.as_ref().map_or_else(
+                || child.name.clone(),
+                |rule| format!("{} · {rule}", child.name),
+            );
             let hue = match child.kind {
                 AnalyzeNodeKind::Directory | AnalyzeNodeKind::File => {
                     t.category([0, 2, 1, 4, 6, 3][rect.index % 6])
@@ -750,7 +873,7 @@ impl ShellView {
                 .id(gpui::ElementId::named_usize("analyze-tile", id as usize))
                 .accessibility_id(SharedString::from(format!("analyze-tile-{id}")))
                 .role(gpui::Role::Button)
-                .aria_label(SharedString::from(format!("{} {}", child.name, size)))
+                .aria_label(SharedString::from(format!("{tile_label} {size}")))
                 .absolute()
                 .left(gpui::relative((rect.x + 1.0) / TREEMAP_W))
                 .top(px(rect.y + 1.0))
@@ -778,7 +901,7 @@ impl ShellView {
                         .text_size(ui::TYPE_META)
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(t.ink))
-                        .child(SharedString::from(child.name.clone())),
+                        .child(SharedString::from(tile_label)),
                 );
                 if h >= 38.0 * text_scale {
                     tile = tile.child(
@@ -928,7 +1051,25 @@ impl ShellView {
                                     .child(SharedString::from(size)),
                             ),
                     )
-                    .child(ui::meter(t, share, t.input)),
+                    .child(ui::meter(t, share, t.input))
+                    .when_some(child.clean_rule_id.as_ref(), |row, rule| {
+                        row.child(
+                            ui::button(
+                                t,
+                                ElementId::named_usize("analyze-clean-handoff", id as usize),
+                                format!(
+                                    "{} · {rule}",
+                                    copy::pick(locale, "Review in Clean", "前往清理审阅")
+                                ),
+                                ButtonKind::Ghost,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.session.analyze_open_clean();
+                                cx.notify();
+                            })),
+                        )
+                    }),
             )
             .when(drillable, |row| {
                 row.child(ui::icon("chevron-right", t.muted))
@@ -946,6 +1087,23 @@ impl ShellView {
                         ui::display_path_text(&chosen.name),
                         observed_size(locale, chosen.bytes, chosen.evidence),
                     ));
+            if let Some(rule) = chosen.clean_rule_id.as_deref() {
+                card = card.child(
+                    ui::button(
+                        t,
+                        "analyze-clean-review",
+                        format!(
+                            "{} · {rule}",
+                            copy::pick(locale, "Review in Clean", "前往清理审阅")
+                        ),
+                        ButtonKind::Secondary,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.session.analyze_open_clean();
+                        cx.notify();
+                    })),
+                );
+            }
             if let Some(result) = window.explanation(chosen.id) {
                 card = card.child(match result {
                     Ok(explained) => {

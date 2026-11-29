@@ -103,6 +103,7 @@ pub(crate) struct EntryMeta {
     pub last_accessed_ms: Option<u64>,
     pub object_id: Option<ObjectId>,
     pub size_unstable: bool,
+    pub clean_rule_id: Option<&'static str>,
 }
 
 /// Read-only filesystem adapter used by the walker.
@@ -117,6 +118,8 @@ pub(crate) trait AnalyzeFs: Send + Sync {
 pub(crate) struct NativeFs {
     probe: SystemPathReparseProbe,
     access_volume: Option<String>,
+    scope: Option<PathBuf>,
+    coverage: super::coverage::CleanCoverage,
 }
 
 impl AnalyzeFs for NativeFs {
@@ -140,6 +143,7 @@ impl AnalyzeFs for NativeFs {
                 size: metadata.len(),
                 mtime_ms,
                 object_id,
+                clean_rule_id: None,
                 size_unstable: false,
             }),
             PathSafety::Unverified { .. } => Ok(EntryMeta {
@@ -148,6 +152,7 @@ impl AnalyzeFs for NativeFs {
                 size: metadata.len(),
                 mtime_ms,
                 object_id,
+                clean_rule_id: None,
                 size_unstable: false,
             }),
             PathSafety::Safe if metadata.is_dir() => Ok(EntryMeta {
@@ -156,6 +161,11 @@ impl AnalyzeFs for NativeFs {
                 size: 0,
                 mtime_ms,
                 object_id,
+                clean_rule_id: if self.scope.as_deref() == Some(path) {
+                    path.ancestors().find_map(|p| self.coverage.exact_rule(p))
+                } else {
+                    self.coverage.exact_rule(path)
+                },
                 size_unstable: false,
             }),
             PathSafety::Safe => {
@@ -177,6 +187,7 @@ impl AnalyzeFs for NativeFs {
                     size: verified.len().min(metadata.len()),
                     mtime_ms,
                     object_id,
+                    clean_rule_id: None,
                     size_unstable,
                 })
             }
@@ -190,6 +201,12 @@ impl AnalyzeFs for NativeFs {
             let entry = entry.map_err(map_io)?;
             let name = entry.file_name().to_string_lossy().into_owned();
             children.push(DirChild::named(name));
+        }
+        if children
+            .iter()
+            .any(|entry| entry.name.eq_ignore_ascii_case("Cargo.toml"))
+        {
+            self.coverage.observe_cargo(path);
         }
         children.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(children)
@@ -422,9 +439,17 @@ pub fn analyze_path(
 ) -> Result<AnalyzeRunOutcome> {
     let fs = NativeFs {
         access_volume: super::access_time::recording_volume(root),
-        ..NativeFs::default()
+        scope: Some(root.to_owned()),
+        ..Default::default()
     };
-    analyze_with_fs(root, &fs, cancel, progress)
+    fs.coverage.observe_cargo_ancestors(root);
+    let mut outcome = analyze_with_fs(root, &fs, cancel, progress)?;
+    if let AnalyzeRunOutcome::Completed { snapshot } = &mut outcome {
+        let absolute = PathBuf::from(&snapshot.root.normalized);
+        super::coverage::CleanCoverage::for_observation(&absolute)
+            .annotate_global(&absolute, snapshot);
+    }
+    Ok(outcome)
 }
 
 pub(crate) fn analyze_with_fs(
@@ -707,6 +732,7 @@ fn try_store_node(
         parent_id,
         kind,
         name,
+        clean_rule_id: None,
         bytes: 0,
         immediate_count: 0,
         recursive_count: 0,
@@ -739,6 +765,18 @@ fn vec_growth_cost(element_size: usize, len: usize, capacity: usize) -> u64 {
 }
 
 fn apply_meta(state: &mut WalkState, id: u32, meta: &EntryMeta, path: &Path) {
+    let owner = meta.clean_rule_id.or_else(|| {
+        let parent = state.nodes[id as usize].parent_id?;
+        state.nodes[parent as usize].clean_rule_id.as_deref()
+    });
+    if let Some(rule) = owner {
+        let rule = exact_string(rule);
+        if !state.budget.try_charge(string_owned_bytes(rule.capacity())) {
+            hit_budget(state, Some(id));
+            return;
+        }
+        state.nodes[id as usize].clean_rule_id = Some(rule);
+    }
     if meta.size_unstable {
         attach_warning(state, id, AnalyzeWarningClass::Churn);
         state.incomplete.insert(id);
@@ -1250,6 +1288,7 @@ mod test_fs {
                     mtime_ms: Some(1),
                     last_accessed_ms: None,
                     object_id: Some(ObjectId("vol:link".to_string())),
+                    clean_rule_id: None,
                     size_unstable: false,
                 }),
                 FakeKind::ChurnFile => Ok(EntryMeta {
@@ -1258,6 +1297,7 @@ mod test_fs {
                     mtime_ms: Some(1),
                     last_accessed_ms: None,
                     object_id: Some(ObjectId(format!("vol:{}", parts.join("/")))),
+                    clean_rule_id: None,
                     size_unstable: true,
                 }),
                 FakeKind::Unknown => Err(FsFail::NotFound),
@@ -1404,6 +1444,7 @@ mod test_fs {
             mtime_ms: Some(1),
             last_accessed_ms: None,
             object_id: Some(ObjectId(format!("dir:{}", parts.join("/")))),
+            clean_rule_id: None,
             size_unstable: false,
         }
     }
@@ -1415,6 +1456,7 @@ mod test_fs {
             mtime_ms: Some(1),
             last_accessed_ms: None,
             object_id: Some(ObjectId(format!("file:{}", parts.join("/")))),
+            clean_rule_id: None,
             size_unstable: false,
         }
     }
@@ -1453,6 +1495,7 @@ mod test_fs {
             mtime_ms: Some(1_700_000_000_000),
             last_accessed_ms: None,
             object_id: Some(ObjectId(id.to_string())),
+            clean_rule_id: None,
             size_unstable: false,
         }
     }
@@ -1464,6 +1507,7 @@ mod test_fs {
             mtime_ms: Some(1_700_000_000_000),
             last_accessed_ms: None,
             object_id: Some(ObjectId(id.to_string())),
+            clean_rule_id: None,
             size_unstable: false,
         }
     }
@@ -1475,6 +1519,7 @@ mod test_fs {
             mtime_ms: Some(1),
             last_accessed_ms: None,
             object_id: Some(ObjectId(id.to_string())),
+            clean_rule_id: None,
             size_unstable: false,
         }
     }

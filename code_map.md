@@ -92,6 +92,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-core/src/analysis/largest.rs` - bounded size ranking of retained snapshot files.
 - `crates/devsweep-core/src/analysis/mod.rs` - bounded read-only Analyze walker and snapshots.
   The walker never creates cleanup authority.
+- `crates/devsweep-core/src/analysis/overview.rs` and `coverage.rs` - read-only storage observations and live Clean footprint checks.
 - `crates/devsweep-core/src/analysis/model.rs` - Analyze V1 snapshot, node, warning, and budget
   types.
 - `crates/devsweep-core/src/analysis/walker.rs` - two-worker traversal with accounted caps.

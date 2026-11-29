@@ -68,18 +68,33 @@ pub(crate) fn query_cargo_metadata(
 }
 
 fn probe_cargo_metadata(runner: &ProcessRunner, manifest_dir: &Path) -> CargoMetadataProbeResult {
+    metadata_with_options(runner, manifest_dir, false)
+}
+
+/// Analyze never resolves dependencies over the network or creates a lockfile.
+pub(crate) fn read_only_target_directory(manifest_dir: &Path) -> Option<PathBuf> {
+    match metadata_with_options(&ProcessRunner::default(), manifest_dir, true) {
+        CargoMetadataProbeResult::Resolved(scope) => Some(scope.target_directory),
+        CargoMetadataProbeResult::Failed(_) => None,
+    }
+}
+
+fn metadata_with_options(
+    runner: &ProcessRunner,
+    manifest_dir: &Path,
+    frozen: bool,
+) -> CargoMetadataProbeResult {
     let manifest = manifest_dir.join("Cargo.toml");
     let cancel = NoopCancelObserver;
     let request = ProcessRequest {
         program: OsString::from("cargo"),
-        args: vec![
-            OsString::from("metadata"),
-            OsString::from("--format-version"),
-            OsString::from("1"),
-            OsString::from("--no-deps"),
-            OsString::from("--manifest-path"),
-            OsString::from(manifest.as_os_str()),
-        ],
+        args: ["metadata", "--format-version", "1", "--no-deps"]
+            .into_iter()
+            .chain(frozen.then_some("--frozen"))
+            .chain(["--manifest-path"])
+            .map(OsString::from)
+            .chain([manifest.into_os_string()])
+            .collect(),
         cwd: CwdPolicy::Explicit {
             path: manifest_dir.to_path_buf(),
             reason: "cargo metadata for rust target scope".to_string(),

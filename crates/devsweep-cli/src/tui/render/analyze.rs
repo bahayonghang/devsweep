@@ -266,8 +266,16 @@ fn render_directory(frame: &mut Frame<'_>, area: Rect, app: &App) {
             } else {
                 format_bytes(node.bytes)
             };
+            let owner = node
+                .clean_rule_id
+                .as_deref()
+                .map(|rule| match app.shell.locale {
+                    crate::i18n::Locale::En => format!("  Review in Clean · {rule}"),
+                    crate::i18n::Locale::ZhCn => format!("  前往清理审阅 · {rule}"),
+                })
+                .unwrap_or_default();
             let line = format!(
-                "{marker} {kind:<10} {evidence:<14} {bytes:>10} {bar:<bar_width$} {}{}",
+                "{marker} {kind:<10} {evidence:<14} {bytes:>10} {bar:<bar_width$} {}{owner}{}",
                 node.name,
                 if warning.is_empty() {
                     String::new()
@@ -306,6 +314,21 @@ fn render_directory(frame: &mut Frame<'_>, area: Rect, app: &App) {
 
 fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let messages = catalogue(app.shell.locale);
+    if let Some(rule) = app
+        .analyze
+        .focused_node()
+        .and_then(|node| node.clean_rule_id.as_deref())
+    {
+        let hint = match app.shell.locale {
+            crate::i18n::Locale::En => "Review in Clean",
+            crate::i18n::Locale::ZhCn => "前往清理审阅",
+        };
+        frame.render_widget(
+            Paragraph::new(format!(" [c] {hint} · {rule}")).style(panel_style()),
+            area,
+        );
+        return;
+    }
     let start = messages
         .static_text("analyze.v1.action.start")
         .unwrap_or("Analyze path");

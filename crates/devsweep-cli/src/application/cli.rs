@@ -782,6 +782,8 @@ pub(super) struct OptimizePlanCommand {
 pub(super) enum AnalyzeCommand {
     /// Scan one analysis root.
     Scan(AnalyzeScanCommand),
+    /// Observe current-user storage locations and their review destinations.
+    Overview(SnapshotOutputArgs),
     /// List volumes the snapshot source can see.
     Roots(AnalyzeRootsCommand),
     /// List bounded children of one snapshot node.
@@ -1290,6 +1292,7 @@ impl Cli {
             },
             Some(Command::Analyze(group)) => match &group.command {
                 AnalyzeCommand::Scan(_)
+                | AnalyzeCommand::Overview(_)
                 | AnalyzeCommand::Roots(_)
                 | AnalyzeCommand::List(_)
                 | AnalyzeCommand::Compare(_)
@@ -1415,6 +1418,7 @@ impl Cli {
             }),
             Command::Analyze(group) => Some(match &group.command {
                 AnalyzeCommand::Scan(_) => "analyze.scan",
+                AnalyzeCommand::Overview(_) => "analyze.overview",
                 AnalyzeCommand::Roots(_) => "analyze.roots",
                 AnalyzeCommand::List(_) => "analyze.list",
                 AnalyzeCommand::Compare(_) => "analyze.compare",
@@ -1532,6 +1536,7 @@ impl Cli {
             },
             Some(Command::Analyze(group)) => match &group.command {
                 AnalyzeCommand::Scan(command) => command.output.format.into(),
+                AnalyzeCommand::Overview(command) => command.format.into(),
                 AnalyzeCommand::Roots(command) => command.output.format.into(),
                 AnalyzeCommand::List(command) => command.output.format.into(),
                 AnalyzeCommand::Compare(command) => command.output.format.into(),
@@ -1663,6 +1668,7 @@ impl Cli {
             },
             Command::Analyze(group) => match &group.command {
                 AnalyzeCommand::Scan(command) => command.output.output.as_deref(),
+                AnalyzeCommand::Overview(command) => command.output.as_deref(),
                 AnalyzeCommand::Roots(command) => command.output.output.as_deref(),
                 AnalyzeCommand::List(command) => command.output.output.as_deref(),
                 AnalyzeCommand::Compare(command) => command.output.output.as_deref(),
@@ -1813,6 +1819,7 @@ impl Cli {
             },
             Some(Command::Analyze(group)) => match &group.command {
                 AnalyzeCommand::Scan(command) => command.output.format == SnapshotFormat::Human,
+                AnalyzeCommand::Overview(command) => command.format == SnapshotFormat::Human,
                 AnalyzeCommand::Roots(command) => command.output.format == SnapshotFormat::Human,
                 AnalyzeCommand::List(command) => command.output.format == SnapshotFormat::Human,
                 AnalyzeCommand::Compare(command) => command.output.format == SnapshotFormat::Human,
@@ -2094,6 +2101,7 @@ fn chinese_command_description(path: &[String]) -> &'static str {
         "optimize health" => "打印只读磁盘健康。此命令不修复。",
         "analyze" => "分析磁盘占用，并在明确确认后把选定节点移入回收站。",
         "analyze scan" => "分析一个磁盘根目录。",
+        "analyze overview" => "只读观察当前用户的空间占用及其审阅入口。",
         "analyze roots" => "列出现有快照来源能看到的卷。缺失的根只记为该根的错误。",
         "analyze compare" => "比较同一根目录的两份已保存快照。",
         "analyze largest" => "按大小列出快照中保留的文件。",

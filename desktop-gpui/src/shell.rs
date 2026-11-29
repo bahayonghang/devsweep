@@ -1169,6 +1169,7 @@ pub struct Session {
     analyze_roots: Vec<AnalyzeRootChoice>,
     analyze_notice: Option<String>,
     analyze_landing_prepared: bool,
+    analyze_overview: Option<devsweep_core::analysis::AnalyzeOverviewV1>,
     status_phase: StatusPhase,
     status_snapshot: Option<StatusSnapshotV1>,
     status_query: String,
@@ -1270,6 +1271,7 @@ pub enum BackgroundJob {
     StatusSnapshot {
         generation: u64,
     },
+    AnalyzeOverview,
     AnalyzeScan {
         generation: u64,
         path: PathBuf,
@@ -1319,6 +1321,7 @@ pub enum JobResult {
         /// Boxed: a snapshot is far larger than the other results.
         result: Result<Box<StatusSnapshotV1>, String>,
     },
+    AnalyzeOverview(devsweep_core::analysis::AnalyzeOverviewV1),
     AnalyzeScan {
         generation: u64,
         result: Result<Box<AnalyzeWindow>, String>,
@@ -1469,6 +1472,9 @@ impl BackgroundJob {
                     .map(Box::new)
                     .map_err(|error| error.to_string()),
             },
+            Self::AnalyzeOverview => {
+                JobResult::AnalyzeOverview(devsweep_core::analysis::analyze_overview())
+            }
             Self::AnalyzeScan {
                 generation,
                 path,
@@ -1573,6 +1579,7 @@ impl Session {
             analyze_roots: Vec::new(),
             analyze_notice: None,
             analyze_landing_prepared: false,
+            analyze_overview: None,
             status_phase: StatusPhase::Landing,
             status_snapshot: None,
             status_query: String::new(),
@@ -1767,6 +1774,10 @@ impl Session {
                 }
                 self.status_job = None;
                 self.apply_status_capture(result.map(|snapshot| *snapshot));
+                true
+            }
+            JobResult::AnalyzeOverview(report) => {
+                self.analyze_overview = Some(report);
                 true
             }
             JobResult::AnalyzeScan { generation, result } => {
@@ -2404,6 +2415,9 @@ impl Session {
             return;
         }
         self.analyze_landing_prepared = true;
+        if self.background_jobs {
+            self.jobs.push(BackgroundJob::AnalyzeOverview);
+        }
         let drives = crate::analyze_window::landing_roots(&[]);
         let extras = self
             .shell
@@ -2421,6 +2435,36 @@ impl Session {
         if self.shell.mode() == Mode::Analyze {
             self.shell
                 .set_row_ids(Mode::Analyze, self.analyze_root_ids());
+        }
+    }
+
+    pub fn analyze_overview(&self) -> Option<&devsweep_core::analysis::AnalyzeOverviewV1> {
+        self.analyze_overview.as_ref()
+    }
+
+    pub fn review_overview_row(&mut self, index: usize) {
+        let Some(row) = self
+            .analyze_overview
+            .as_ref()
+            .and_then(|report| report.rows.get(index))
+        else {
+            return;
+        };
+        use devsweep_core::analysis::OverviewMode;
+        match row.mode {
+            OverviewMode::Clean => {
+                let ai = row.location == devsweep_core::analysis::OverviewLocation::AiHome;
+                self.analyze_open_clean();
+                if ai {
+                    self.clean_ai_open();
+                }
+            }
+            OverviewMode::Analyze => {
+                if let Some(path) = row.path.clone() {
+                    self.install_analyze_scan(&path);
+                }
+            }
+            OverviewMode::Status => self.show_mode(Mode::Status),
         }
     }
 
@@ -3786,6 +3830,17 @@ impl Session {
     }
 
     /// Changes the visible scan configuration without dispatching work.
+    pub fn analyze_open_clean(&mut self) {
+        if self.shell.operation_id().is_some() {
+            return;
+        }
+        self.show_mode(Mode::Clean);
+        self.clean.reset_to_landing();
+        self.clean_ai = CleanAiView::new();
+        self.reset_clean_row_view();
+        self.refresh_clean_row_ids();
+    }
+
     pub fn clean_choose_scope(&mut self, scope: CleanScope) {
         if self.shell.operation_id().is_some() || self.clean.selected_scope() == scope {
             return;
@@ -6233,6 +6288,132 @@ mod tests {
         );
         assert_eq!(dispatched.len(), 1);
         assert_eq!(dispatched[0].as_str(), id);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens native Analyze on an isolated Windows desktop"]
+    fn native_analyze_storage_overview() {
+        let root = PathBuf::from(
+            std::env::var_os("DEVSWEEP_OVERVIEW_FIXTURE").expect("isolated overview root"),
+        );
+        assert!(
+            root.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("devsweep-overview-")
+        );
+        assert_eq!(
+            std::env::var_os("USERPROFILE").map(PathBuf::from),
+            Some(root.join("Home"))
+        );
+        let scene = std::env::var("DEVSWEEP_OVERVIEW_SCENE").unwrap();
+        let (language, theme) = scene.split_once(':').unwrap();
+        let mut session = Session::unbacked();
+        session.set_locale(if language == "en" {
+            Locale::En
+        } else {
+            Locale::ZhCn
+        });
+        session.set_theme(if theme == "light" {
+            DesktopTheme::Light
+        } else {
+            DesktopTheme::Dark
+        });
+        session.show_mode(Mode::Analyze);
+        session.offer_analyze_roots(&[root.join("project")]);
+        let overview = devsweep_core::analysis::analyze_overview();
+        assert!(
+            overview
+                .rows
+                .iter()
+                .any(|row| row.rule_id.as_deref() == Some("maven.repository"))
+        );
+        assert!(session.apply_job(JobResult::AnalyzeOverview(overview)));
+        crate::view::run(session);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn clean_managed_analyze_node_is_visible_and_cannot_be_checked() {
+        let root = isolated_multi_cache_project();
+        let project = root.join("sample");
+        fs::create_dir_all(project.join("node_modules/pkg")).unwrap();
+        fs::write(project.join("package.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("plain/node_modules")).unwrap();
+        let mut session = Session::unbacked();
+        session.show_mode(Mode::Analyze);
+        session.offer_analyze_roots(std::slice::from_ref(&root));
+        assert!(session.analyze_open_listed(0));
+        let window = session.analyze_window().unwrap();
+        let managed = window
+            .snapshot()
+            .nodes
+            .iter()
+            .find(|row| {
+                row.clean_rule_id.as_deref() == Some("node.node_modules")
+                    && row.name == "node_modules"
+            })
+            .unwrap();
+        assert_eq!(managed.clean_rule_id.as_deref(), Some("node.node_modules"));
+        let id = managed.id;
+        let parent_id = managed.parent_id.unwrap();
+        assert!(!window.board().eligible(parent_id));
+        let plain_id = window
+            .snapshot()
+            .nodes
+            .iter()
+            .find(|row| row.name == "node_modules" && row.clean_rule_id.is_none())
+            .unwrap()
+            .id;
+        assert!(window.board().eligible(plain_id));
+        assert!(!window.board().eligible(id));
+        session.analyze_mark(id, false);
+        assert!(
+            session
+                .analyze_window()
+                .unwrap()
+                .board()
+                .recycle_ids()
+                .is_empty()
+        );
+        session.analyze_mark(plain_id, false);
+        session.analyze_mark(parent_id, false);
+        assert_eq!(
+            session.analyze_window().unwrap().board().recycle_ids(),
+            vec![plain_id]
+        );
+        #[cfg(windows)]
+        {
+            assert!(session.analyze_preview_recycle());
+            let mut moved = Vec::new();
+            let locale = session.locale();
+            session
+                .analyze_window
+                .as_mut()
+                .unwrap()
+                .execute_confirmed_with(locale, |plan, digest| {
+                    let preview = devsweep_core::analysis::preview_analyze_trash_plan(plan)?;
+                    assert_eq!(preview.digest, digest);
+                    moved.extend(preview.items.into_iter().map(|item| item.node_id));
+                    Ok(devsweep_core::analysis::AnalyzeTrashStrictReportV1 {
+                        version: 1,
+                        operation_id: plan.operation_id.clone(),
+                        moved_node_ids: moved.clone(),
+                        report: None,
+                    })
+                })
+                .unwrap();
+            assert_eq!(moved, vec![plain_id]);
+        }
+        assert!(
+            project.join("node_modules/pkg").is_dir() && root.join("plain/node_modules").is_dir()
+        );
+        session.analyze_open_clean();
+        assert_eq!(session.shell.mode(), Mode::Clean);
+        assert_eq!(session.clean.phase(), CleanPhase::Landing);
+        assert!(session.clean.rows().is_empty());
+        cleanup(&root);
     }
 
     #[cfg(windows)]

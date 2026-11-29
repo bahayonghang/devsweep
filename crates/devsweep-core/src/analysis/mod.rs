@@ -5,9 +5,15 @@
 mod access_time;
 mod actions;
 mod compare;
+mod coverage;
 mod largest;
 mod model;
 mod observe;
+mod overview;
+pub use overview::{
+    AnalyzeOverviewRowV1, AnalyzeOverviewV1, OverviewLocation, OverviewMode, OverviewSize,
+    analyze_overview,
+};
 mod saved;
 mod walker;
 

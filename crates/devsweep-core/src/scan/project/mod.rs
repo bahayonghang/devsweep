@@ -1097,6 +1097,74 @@ pub(crate) fn rescan_target_size_with_probe(
     Ok(())
 }
 
+pub(crate) fn analyze_cargo_target(root: &Path) -> Option<PathBuf> {
+    let probe = &SystemPathReparseProbe;
+    if !is_real_file(&root.join("Cargo.toml"), probe) {
+        return None;
+    }
+    // The Clean scanner also retains local target/ when metadata is unavailable.
+    let path = crate::cargo_metadata::read_only_target_directory(root)
+        .unwrap_or_else(|| root.join("target"));
+    is_real_dir(&path, probe).then_some(path)
+}
+
+fn relative_cache_root<'a>(path: &'a Path, relative: &str) -> Option<&'a Path> {
+    let mut parent = path;
+    for part in Path::new(relative).components().rev() {
+        let leaf = parent.file_name()?;
+        let expected = part.as_os_str();
+        if !(leaf == expected || cfg!(windows) && leaf.eq_ignore_ascii_case(expected)) {
+            return None;
+        }
+        parent = parent.parent()?;
+    }
+    Some(parent)
+}
+
+/// Confirms a marker-gated Clean footprint at this exact directory without sizing it.
+pub(crate) fn project_clean_rule_at(path: &Path) -> Option<&'static str> {
+    let probe = &SystemPathReparseProbe;
+    let has_python_owner = |path: &Path| {
+        path.ancestors()
+            .skip(1)
+            .find(|ancestor| find_python_marker(ancestor, probe).is_some())
+            .is_some_and(|root| crate::rules::validate_python_scope(root, path).is_ok())
+    };
+    for rule in crate::rules::PROJECT_DIR_RULES {
+        let Some(root) = relative_cache_root(path, rule.relative) else {
+            continue;
+        };
+        if !is_real_dir(path, probe) {
+            continue;
+        }
+        let confirmed = match rule.marker {
+            ProjectMarker::Node => find_node_marker(root, probe).is_some(),
+            ProjectMarker::Python => has_python_owner(path),
+        };
+        if confirmed {
+            return Some(rule.id);
+        }
+    }
+    if relative_cache_root(path, "__pycache__").is_some()
+        && is_real_dir(path, probe)
+        && has_python_owner(path)
+    {
+        return Some(PYCACHE_RULE_DOC.id);
+    }
+    for rule in crate::rules::GENERATED_PROJECT_RULES {
+        if let Some(root) = relative_cache_root(path, rule.relative)
+            && is_real_dir(path, probe)
+            && crate::rules::generated_marker(root, rule, None)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            return Some(rule.id);
+        }
+    }
+    None
+}
+
 fn find_node_marker(dir: &Path, reparse_probe: &dyn PathReparseProbe) -> Option<PathBuf> {
     [
         "package.json",

@@ -33,13 +33,23 @@ pub struct AnalyzeBoard {
     nodes: Arc<[AnalyzeNodeV1]>,
     selection: Option<u32>,
     checked: BTreeSet<u32>,
+    clean_ancestors: Arc<BTreeSet<u32>>,
     anchor: Option<u32>,
 }
 
 impl AnalyzeBoard {
     #[must_use]
     pub fn new(nodes: Vec<AnalyzeNodeV1>) -> Self {
+        let mut clean_ancestors = BTreeSet::new();
+        for node in nodes.iter().rev() {
+            if (node.clean_rule_id.is_some() || clean_ancestors.contains(&node.id))
+                && let Some(parent) = node.parent_id
+            {
+                clean_ancestors.insert(parent);
+            }
+        }
         Self {
+            clean_ancestors: Arc::new(clean_ancestors),
             nodes: nodes.into(),
             selection: None,
             checked: BTreeSet::new(),
@@ -112,8 +122,11 @@ impl AnalyzeBoard {
 
     pub fn eligible(&self, id: u32) -> bool {
         id != 0
+            && !self.clean_ancestors.contains(&id)
             && self.node(id).is_some_and(|node| {
-                node.kind != AnalyzeNodeKind::Reparse && node.evidence == AnalyzeEvidence::Complete
+                node.clean_rule_id.is_none()
+                    && node.kind != AnalyzeNodeKind::Reparse
+                    && node.evidence == AnalyzeEvidence::Complete
             })
     }
 
@@ -355,6 +368,7 @@ mod tests {
         warnings: Vec<AnalyzeWarningClass>,
     ) -> AnalyzeNodeV1 {
         AnalyzeNodeV1 {
+            clean_rule_id: None,
             id,
             parent_id: None,
             kind,

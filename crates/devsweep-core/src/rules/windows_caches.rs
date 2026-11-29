@@ -148,6 +148,45 @@ fn current_activity(proof: OwnerProof) -> OwnerState {
     }
 }
 
+/// Observe only families whose real configured footprint intersects this Analyze scope.
+pub(crate) fn analyze_cache_footprints(scope: &Path) -> Vec<(PathBuf, &'static str)> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let roots = Roots::current();
+    let mut footprints = Vec::new();
+    for profile in super::WINDOWS_CACHE_RULES {
+        let Ok(root) = roots.root(profile) else {
+            continue;
+        };
+        if !(path_is_within(&root, scope) || path_is_within(scope, &root)) {
+            continue;
+        }
+        let only =
+            if path_is_within(&root, scope) && matches!(profile.layout, CacheLayout::TempEntries) {
+                scope
+                    .ancestors()
+                    .find(|p| p.parent().is_some_and(|parent| paths_equal(parent, &root)))
+            } else {
+                None
+            };
+        let result = discover(&roots, profile, current_activity(profile.owner), only);
+        for path in result.candidates {
+            // A fresh or busy temporary directory is not a verified stale cache.
+            if matches!(profile.layout, CacheLayout::TempEntries)
+                && result
+                    .unavailable
+                    .iter()
+                    .any(|problem| paths_equal(&problem.path, &path))
+            {
+                continue;
+            }
+            footprints.push((path, profile.id));
+        }
+    }
+    footprints
+}
+
 pub(crate) fn discover_windows_caches(family: &WindowsCacheProfile) -> WindowsCacheDiscovery {
     if !cfg!(windows) {
         return WindowsCacheDiscovery {

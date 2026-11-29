@@ -393,6 +393,7 @@ mod tests {
         kind: AnalyzeNodeKind,
     ) -> AnalyzeNodeV1 {
         AnalyzeNodeV1 {
+            clean_rule_id: None,
             id,
             parent_id,
             kind,
@@ -593,6 +594,49 @@ mod tests {
                 .sum::<u64>(),
             root.bytes
         );
+    }
+
+    #[test]
+    fn clean_handoff_is_visible_in_both_narrow_layouts_and_requests_a_fresh_scan() {
+        for (locale, accelerator, hint) in [
+            (Locale::En, 'a', "Review in Clean"),
+            (Locale::ZhCn, 'f', "前往清理审阅"),
+        ] {
+            let mut app = App::with_shell(ShellComposition::for_locale(locale).unwrap());
+            app.update(UiEvent::Key(KeyEvent::new(
+                KeyCode::Char(accelerator),
+                KeyModifiers::ALT,
+            )));
+            let effects = app.update(UiEvent::Key(KeyEvent::new(
+                KeyCode::Char('s'),
+                KeyModifiers::NONE,
+            )));
+            let [Effect::StartAnalyze { job_id }] = effects.as_slice() else {
+                panic!("Analyze job expected");
+            };
+            let root = node(0, None, "root", 8, AnalyzeNodeKind::Directory);
+            let mut managed = node(1, Some(0), "node_modules", 8, AnalyzeNodeKind::Directory);
+            managed.clean_rule_id = Some("node.node_modules".into());
+            app.update(UiEvent::Worker(WorkerEvent::AnalyzeFinished {
+                job_id: *job_id,
+                outcome: AnalyzeRunOutcome::Completed {
+                    snapshot: snapshot(vec![root, managed]),
+                },
+            }));
+            let rendered = crate::tui::test_support::render_text_with_size(&app, 58, 18);
+            assert!(
+                rendered.contains("node.node_modules")
+                    && rendered.replace(' ', "").contains(&hint.replace(' ', "")),
+                "{rendered}"
+            );
+            let next = app.update(UiEvent::Key(KeyEvent::new(
+                KeyCode::Char('c'),
+                KeyModifiers::NONE,
+            )));
+            assert!(matches!(next.as_slice(), [Effect::StartScan { .. }]));
+            assert_eq!(app.shell.active, ModeId::Clean);
+            assert!(app.selected_ids.is_empty() && app.analyze.snapshot.is_none());
+        }
     }
 
     #[test]
