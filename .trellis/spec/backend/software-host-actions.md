@@ -94,7 +94,7 @@ execution permission.
   requests a strict preview, and the labelled move control confirms exactly
   one directory. Core independently checks the durable operation, identity,
   protections and digest before moving the directory to the Recycle Bin.
-  ARP has a fixed Windows Settings handoff. An administrator-only row can
+  Ordinary ARP entries have a fixed Windows Settings handoff. A current-user Steam game can use the verified client handoff described in [Provider Authority](./provider-authority.md). An administrator-only row can
   copy its CLI plan command. Neither route applies a host change.
 - Winget plan/preview are read-only: top-level version/help/source inspection
   and target-free upgrade listing, followed by exact in-memory row selection.

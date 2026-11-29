@@ -395,3 +395,25 @@ fn conflicting_display_evidence_becomes_unknown_without_eligibility_refusal() {
     assert_eq!(left.entries[0].installed_on, None);
     assert!(left.entries[0].eligibility.is_selectable());
 }
+
+#[test]
+fn malformed_steam_game_does_not_fall_back_to_generic_eligibility() {
+    let game = observation(
+        SoftwareIdentity::Arp {
+            hive: RegistryHive::CurrentUser,
+            view: RegistryView::Registry64,
+            subkey: "Steam App +42".into(),
+        },
+        EligibilityFlags::default(),
+    );
+    let entry = assemble_inventory(1, vec![], vec![game])
+        .unwrap()
+        .entries
+        .pop()
+        .unwrap();
+    assert!(!entry.eligibility.is_selectable());
+    assert_eq!(
+        serde_json::to_value(entry.eligibility.reason).unwrap(),
+        "steam_invalid_app_id"
+    );
+}

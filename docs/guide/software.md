@@ -2,7 +2,7 @@
 
 Software mode inventories installed-software evidence without turning display names, publisher text, registry uninstall strings, or installed paths into cleanup authority. Run it as a standard user. DevSweep does not request elevation for this flow.
 
-Only an exact, healthy current-user MSIX identity can be selected in Software V1. MSI and ARP entries remain visible but manual, including machine and per-user MSI contexts. Each row labels reported estimates, measured installed-location evidence, partial lower bounds, or unknown size. Last-used information is always shown as unknown because V1 has no supported exact source.
+The CLI and desktop can review a healthy current-user MSIX, a positively verified unmanaged current-user MSI, or an eligible Steam game. Other ARP entries open Windows Settings. Each row labels reported estimates, measured installed-location evidence, partial lower bounds, or unknown size. Last-used information is always shown as unknown because V1 has no supported exact source.
 
 Software follows the same authority chain as Clean:
 
@@ -16,7 +16,7 @@ devsweep software plan --inventory inventory.json --select SOFTWARE_ID --output 
 devsweep software preview --plan software-plan.json
 ```
 
-Read `SOFTWARE_ID` values from `data.entries[].id` in the V1 inventory envelope. Only an eligible current-user MSIX identity can be planned.
+Read `SOFTWARE_ID` values from `data.entries[].id` in the V1 inventory envelope. Choose a selectable current-user entry. For Steam, the review identifies the client handoff. Confirm the uninstall in Steam. DevSweep checks the same Windows registration every two seconds for up to ten minutes. Canceling in Steam leaves the result still installed. An unreadable or changed entry yields an unknown result. A Steam result never authorizes moving game directories.
 
 Uninstall is irreversible. DevSweep cannot restore or reinstall removed software. A size value is inventory evidence, not a promise that the same amount of disk space will be freed. Confirm the grammar with `--help`; do not run uninstall as a first-run or documentation check:
 

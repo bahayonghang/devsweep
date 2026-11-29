@@ -18,6 +18,28 @@ impl Fixture {
         Self::with_inventory(inventory, outcome, None)
     }
 
+    pub(super) fn steam() -> (Session, Arc<Self>, String) {
+        let mut inventory: SoftwareInventoryV1 = serde_json::from_str(include_str!(
+            "../../../crates/devsweep-core/tests/fixtures/software/inventory-evidence.json"
+        ))
+        .unwrap();
+        let entry = &mut inventory.entries[0];
+        let hive = RegistryHive::CurrentUser;
+        let view = RegistryView::Registry64;
+        entry.identity = SoftwareIdentity::Arp {
+            hive,
+            view,
+            subkey: "Steam App 424242".into(),
+        };
+        entry.id = software_entry_id(&entry.identity).unwrap();
+        entry.display_name = Some("Orbit Fixture".into());
+        entry.provenance = vec![SoftwareSourceId::Arp { hive, view }];
+        entry.eligibility.reason = SoftwareEligibilityReason::EligibleSteamGame;
+        entry.steam_client_digest = Some(format!("sha256:{}", "a".repeat(64)));
+        crate::software_review::seal_inventory(&mut inventory).unwrap();
+        Self::with_inventory(inventory, SoftwareExecutionOutcome::Removed, None)
+    }
+
     pub(super) fn msi(
         outcome: SoftwareExecutionOutcome,
         exit: u32,
@@ -360,5 +382,36 @@ fn msi_rejects_changed_sid_registration_and_refused_context_before_dispatch() {
         apply_one(&mut session);
         assert_ne!(session.host_review.results[0].code, "removed");
         assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn steam_review_reports_wait_and_never_offers_leftovers() {
+    for locale in [Locale::En, Locale::ZhCn] {
+        let (mut session, fixture, id) = Fixture::steam();
+        session.set_locale(locale);
+        session.activate_mode_row(Mode::Software, id);
+        apply_one(&mut session);
+        assert!(
+            session
+                .host_review_lines()
+                .join(" ")
+                .contains(crate::copy::pick(locale, "Hand off to Steam", "交给 Steam"))
+        );
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+        assert!(session.host_confirm(true));
+        assert!(
+            session
+                .host_review_lines()
+                .join(" ")
+                .contains(crate::copy::pick(
+                    locale,
+                    "Waiting for Steam",
+                    "正在等待 Steam"
+                ))
+        );
+        apply_one(&mut session);
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
+        assert!(!session.can_review_leftovers());
     }
 }

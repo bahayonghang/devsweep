@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::execution::{
     AdapterEvidence, AdapterOutcome, MsiExecutionEvidenceV1, SoftwareExecutionOutcome,
-    SoftwareInstalledState, SoftwareRebootEvidence, classify_terminal, merge_requery_state,
+    SoftwareInstalledState, SoftwareRebootEvidence, classify_non_msi, merge_requery_state,
 };
 use crate::software::{
     SoftwareIdentity, SoftwareLeftoverCertainty, SoftwareStartupLocation, SoftwareSupportErrorCode,
@@ -99,6 +99,8 @@ impl SoftwareAuditTransition {
 #[serde(deny_unknown_fields)]
 pub struct SoftwareAuditRecordV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_game: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msi: Option<MsiExecutionEvidenceV1>,
     pub schema_version: u32,
     pub domain: String,
@@ -131,6 +133,7 @@ impl SoftwareAuditRecordV1 {
         event: SoftwareAuditEvent,
     ) -> Self {
         Self {
+            steam_game: None,
             msi: None,
             schema_version: SOFTWARE_AUDIT_VERSION,
             domain: SOFTWARE_AUDIT_DOMAIN.to_string(),
@@ -394,6 +397,7 @@ fn software_audit_v1_path_from(
 
 #[derive(Debug, Clone)]
 pub(super) struct PendingOperation {
+    pub steam_game: Option<String>,
     pub msi: Option<MsiExecutionEvidenceV1>,
     pub operation_id: String,
     pub identity: SoftwareIdentity,
@@ -406,6 +410,7 @@ pub(super) struct PendingOperation {
 
 #[derive(Debug, Clone)]
 struct OperationState {
+    steam_game: Option<String>,
     msi: Option<MsiExecutionEvidenceV1>,
     identity: SoftwareIdentity,
     inventory_fingerprint: String,
@@ -419,6 +424,7 @@ struct OperationState {
 impl OperationState {
     fn pending(&self, operation_id: &str) -> Option<PendingOperation> {
         (!self.last_transition.is_terminal()).then(|| PendingOperation {
+            steam_game: self.steam_game.clone(),
             msi: self.msi.clone(),
             operation_id: operation_id.to_string(),
             identity: self.identity.clone(),
@@ -651,6 +657,7 @@ fn uninstall_removed(
 ) -> bool {
     states.get(operation_id).is_some_and(|state| {
         &state.identity == identity
+            && state.steam_game.is_none()
             && (!matches!(identity, SoftwareIdentity::Msi { .. })
                 || state.msi.as_ref().is_some_and(|msi| {
                     crate::software::msi_authority::valid_sid(&msi.user_sid)
@@ -759,7 +766,12 @@ fn validate_record(record: &SoftwareAuditRecordV1) -> Result<(), SoftwareAuditEr
             detail: "record shape is not Software V1",
         });
     }
-    if !valid_execution_identity(&record.identity) {
+    let identity_valid = if let Some(game) = &record.steam_game {
+        is_sha256(game) && super::steam::app_id(&record.identity).is_some() && record.msi.is_none()
+    } else {
+        valid_execution_identity(&record.identity)
+    };
+    if !identity_valid {
         return Err(SoftwareAuditError::InvalidTransition {
             operation_id: record.operation_id.clone(),
             detail: "record identity is not an executable software identity",
@@ -894,7 +906,8 @@ fn validate_record(record: &SoftwareAuditRecordV1) -> Result<(), SoftwareAuditEr
                     }
                 && record.msi.as_ref().map_or_else(
                     || {
-                        classify_terminal(
+                        classify_non_msi(
+                            record.steam_game.is_some(),
                             AdapterEvidence {
                                 msi_result: None,
                                 outcome: record
@@ -965,6 +978,7 @@ fn apply_record(
             states.insert(
                 operation_id.clone(),
                 OperationState {
+                    steam_game: record.steam_game.clone(),
                     msi: record.msi.clone(),
                     identity: record.identity.clone(),
                     inventory_fingerprint: record.inventory_fingerprint.clone(),
@@ -978,8 +992,9 @@ fn apply_record(
             Ok(())
         }
         Some(state) => {
-            if state.msi.as_ref().map(|msi| &msi.user_sid)
-                != record.msi.as_ref().map(|msi| &msi.user_sid)
+            if state.steam_game != record.steam_game
+                || state.msi.as_ref().map(|msi| &msi.user_sid)
+                    != record.msi.as_ref().map(|msi| &msi.user_sid)
                 || (state.msi.as_ref().and_then(|msi| msi.process).is_some()
                     && state.msi.as_ref().and_then(|msi| msi.process)
                         != record.msi.as_ref().and_then(|msi| msi.process))

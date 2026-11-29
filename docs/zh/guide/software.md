@@ -2,7 +2,7 @@
 
 软件模式在不把显示名称、发布者文本、注册表卸载字符串或安装路径提升为清理权限的前提下，收集已安装软件证据。请以标准用户运行；此流程不会请求管理员权限。
 
-Software V1 仅允许选择精确标识、状态正常的当前用户 MSIX。所有 MSI 与 ARP 条目仍可查看，但必须手动处理，其中包括计算机级和用户级 MSI 上下文。每一行都会明确标注“报告估计”“实测安装位置”“部分下限”或“未知”大小。由于 V1 没有受支持的精确来源，最近使用时间始终显示为未知。
+CLI 和桌面可审阅状态正常的当前用户 MSIX、已核验的非托管当前用户 MSI，以及符合条件的 Steam 游戏。普通 ARP 条目交给 Windows 设置处理。每一行都会明确标注“报告估计”“实测安装位置”“部分下限”或“未知”大小。由于 V1 没有受支持的精确来源，最近使用时间始终显示为未知。
 
 Software 与 Clean 使用同一条授权链：
 
@@ -16,7 +16,7 @@ devsweep software plan --inventory inventory.json --select SOFTWARE_ID --output 
 devsweep software preview --plan software-plan.json
 ```
 
-从 V1 清单信封中的 `data.entries[].id` 读取 `SOFTWARE_ID`。只有符合条件的当前用户 MSIX 标识可以进入计划。
+从 V1 清单信封中的 `data.entries[].id` 读取 `SOFTWARE_ID`。选择符合条件的当前用户条目。Steam 游戏在审阅中显示“交给 Steam”，请在 Steam 中确认卸载。DevSweep 每 2 秒检查同一 Windows 登记，最长 10 分钟。在 Steam 中取消后，结果为仍已安装；登记无法读取或发生冲突时，结果为未知。Steam 卸载结果不会授予移动游戏目录的权限。
 
 卸载不可逆。DevSweep 无法还原或重新安装已移除的软件。清单中的大小是证据，不代表卸载后必然释放同等容量。用 `--help` 核对契约；不要把 uninstall 当作首次运行或文档检查命令：
 

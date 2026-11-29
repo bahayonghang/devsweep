@@ -3,7 +3,7 @@
 use super::{SourceInventory, model::*, reported_size};
 
 #[cfg(windows)]
-const UNINSTALL_ROOT: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+pub(super) const UNINSTALL_ROOT: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 
 pub(super) fn inventory(observed_at_unix_ms: u64) -> SourceInventory {
     #[cfg(windows)]
@@ -177,6 +177,19 @@ struct ArpRecord {
 }
 
 #[cfg(windows)]
+pub(super) fn system_or_update(release_type: Option<&str>, parent: Option<&str>) -> bool {
+    parent.is_some()
+        || matches!(
+            release_type
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "update" | "hotfix" | "security update" | "service pack"
+        )
+}
+
+#[cfg(windows)]
 fn observation_from_record(
     hive: RegistryHive,
     view: RegistryView,
@@ -187,17 +200,10 @@ fn observation_from_record(
 ) -> SoftwareObservation {
     let protected =
         super::is_protected_product(record.display_name.as_deref(), record.publisher.as_deref());
-    let release_type = record
-        .release_type
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    let system_or_update = record.parent_key_name.is_some()
-        || matches!(
-            release_type.as_str(),
-            "update" | "hotfix" | "security update" | "service pack"
-        );
+    let system_or_update = system_or_update(
+        record.release_type.as_deref(),
+        record.parent_key_name.as_deref(),
+    );
     SoftwareObservation {
         msi_registration: None,
         identity: SoftwareIdentity::Arp {
@@ -309,14 +315,14 @@ fn enumerate_source(hive: RegistryHive, view: RegistryView) -> EnumeratedArp {
             }
         };
         let no_remove = match key.dword("NoRemove") {
-            Ok(value) => value == Some(1),
+            Ok(value) => value.unwrap_or_default() != 0,
             Err(()) => {
                 corrupt = true;
                 false
             }
         };
         let system_component = match key.dword("SystemComponent") {
-            Ok(value) => value == Some(1),
+            Ok(value) => value.unwrap_or_default() != 0,
             Err(()) => {
                 corrupt = true;
                 false

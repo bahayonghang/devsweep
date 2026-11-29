@@ -121,6 +121,14 @@ pub(crate) fn preview(
     )?];
     for item in &preview.selected {
         let identity = identity(&item.identity);
+        if item.action_class == devsweep_core::software::SoftwareActionClass::HandOffToSteam {
+            lines.push(render(
+                locale,
+                eligibility_key(item.eligibility),
+                &[],
+                None,
+            )?);
+        }
         lines.push(render(
             locale,
             "software.v1.preview.item",
@@ -291,6 +299,18 @@ fn eligibility_key(reason: SoftwareEligibilityReason) -> &'static str {
         SoftwareEligibilityReason::UnhealthyPackage => "software.v1.eligibility.unhealthy_package",
         SoftwareEligibilityReason::MsiExecutionNotSupportedV1 => {
             "software.v1.eligibility.msi_execution_not_supported_v1"
+        }
+        SoftwareEligibilityReason::SteamInvalidAppId => {
+            "software.v1.eligibility.steam_invalid_app_id"
+        }
+        SoftwareEligibilityReason::SteamClientUnregistered => {
+            "software.v1.eligibility.steam_client_unregistered"
+        }
+        SoftwareEligibilityReason::SteamClientUnverified => {
+            "software.v1.eligibility.steam_client_unverified"
+        }
+        SoftwareEligibilityReason::EligibleSteamGame => {
+            "software.v1.eligibility.eligible_steam_game"
         }
         SoftwareEligibilityReason::RegistryOnlyManual => {
             "software.v1.eligibility.registry_only_manual"

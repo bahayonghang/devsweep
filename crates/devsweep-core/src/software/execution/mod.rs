@@ -22,6 +22,7 @@ use crate::process::{CancelObserver, FlagCancelObserver};
 pub(super) mod msi;
 mod msix;
 mod provider;
+pub(super) mod steam;
 
 pub use super::audit::{
     SOFTWARE_AUDIT_VERSION, SoftwareAuditError, SoftwareAuditErrorCode, SoftwareAuditRecordV1,
@@ -234,6 +235,7 @@ impl LiveSoftwareInventory for RealLiveSoftwareInventory {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedSoftwareAction {
+    steam: Option<steam::SteamProof>,
     msi_registration: Option<super::MsiRegistrationEvidenceV1>,
     id: String,
     identity: SoftwareIdentity,
@@ -256,6 +258,7 @@ impl ValidatedSoftwareAction {
 #[derive(Clone, Copy)]
 struct AuditActionContext<'a> {
     fixture: bool,
+    steam_game: Option<&'a str>,
     msi: Option<&'a MsiExecutionEvidenceV1>,
     software_id: &'a str,
     identity: &'a SoftwareIdentity,
@@ -268,6 +271,7 @@ impl<'a> From<&'a ValidatedSoftwareAction> for AuditActionContext<'a> {
     fn from(action: &'a ValidatedSoftwareAction) -> Self {
         Self {
             fixture: action.launch.is_some(),
+            steam_game: action.steam.as_ref().map(|p| p.game.as_str()),
             msi: None,
             software_id: &action.id,
             identity: &action.identity,
@@ -387,6 +391,7 @@ enum CrashPoint {
 pub struct SoftwareExecutor {
     #[cfg(test)]
     append_fault: super::audit::SupportAppendFault,
+    steam: Arc<dyn steam::SteamHost>,
     msi: msi::MsiRuntime,
     adapter: Arc<dyn MsixRemovalAdapter>,
     fixture_adapter: Arc<dyn FixtureRemovalAdapter>,
@@ -403,6 +408,7 @@ impl Default for SoftwareExecutor {
         Self {
             #[cfg(test)]
             append_fault: super::audit::SupportAppendFault::default(),
+            steam: Arc::new(steam::SystemSteam),
             msi: msi::MsiRuntime::default(),
             adapter: Arc::new(RealMsixAdapter),
             fixture_adapter: Arc::new(provider::RealFixtureAdapter),
@@ -440,7 +446,36 @@ impl SoftwareExecutor {
         {
             journal.append_fault = self.append_fault;
         }
-        self.recover_pending(&mut journal)?;
+        let interrupted: Vec<_> = journal
+            .pending_operations()
+            .into_iter()
+            .filter(|op| {
+                op.steam_game.is_some()
+                    && op.preview_digest == request.expected_preview_digest
+                    && op.inventory_fingerprint == request.plan.inventory_fingerprint
+            })
+            .map(|op| op.operation_id)
+            .collect();
+        let recovered = self.recover_pending(&mut journal)?;
+        if !interrupted.is_empty() {
+            let outcomes: Vec<_> = recovered
+                .into_iter()
+                .filter(|row| interrupted.contains(&row.operation_id))
+                .collect();
+            if outcomes.len() == request.plan.selected_ids.len()
+                && outcomes
+                    .iter()
+                    .all(|row| request.plan.selected_ids.contains(&row.software_id))
+            {
+                return Ok(SoftwareExecutionReportV1 {
+                    version: SOFTWARE_EXECUTION_VERSION,
+                    irreversible: true,
+                    outcomes,
+                });
+            }
+            // A mixed batch needs a fresh review of its remaining live identities.
+            return Err(SoftwarePlanError::StaleSelection(outcomes[0].software_id.clone()).into());
+        }
         // Live authority is acquired behind both single-flight boundaries and
         // after pending dispatches are reconciled. Public callers cannot
         // substitute a deserialized inventory or race recovery with a stale
@@ -565,7 +600,9 @@ impl SoftwareExecutor {
             ));
         }
 
-        let adapter = if action.msi_registration.is_some() {
+        let adapter = if let Some(proof) = &action.steam {
+            steam::launch(self.steam.as_ref(), action, proof, cancel)
+        } else if action.msi_registration.is_some() {
             self.msi.remove(action, cancel, self.timing.monitor_timeout)
         } else if action.launch.is_some() {
             self.fixture_adapter.start(action, cancel, self.timing)
@@ -602,10 +639,16 @@ impl SoftwareExecutor {
         }
 
         let installed = self
-            .requery_and_record(journal, &operation_id, context)
+            .requery_and_record(
+                journal,
+                &operation_id,
+                context,
+                adapter.outcome == AdapterOutcome::Success,
+                cancel,
+            )
             .map_err(after_dispatch_error)?;
         let outcome = context.msi.map_or_else(
-            || classify_terminal(adapter, installed.state),
+            || classify_non_msi(context.steam_game.is_some(), adapter, installed.state),
             |msi| msi::classify(msi, installed.state),
         );
         let terminal_error = terminal_error_code(outcome, adapter, installed);
@@ -653,6 +696,7 @@ impl SoftwareExecutor {
             })?;
             let context = AuditActionContext {
                 fixture: false,
+                steam_game: pending.steam_game.as_deref(),
                 msi: pending.msi.as_ref(),
                 software_id: &software_id,
                 identity: &pending.identity,
@@ -696,9 +740,10 @@ impl SoftwareExecutor {
                     .is_none()
                     .then_some(SoftwareAuditErrorCode::RecoveredAfterCrash),
             };
-            let installed = self.requery_and_record(journal, &pending.operation_id, context)?;
+            let installed =
+                self.requery_and_record(journal, &pending.operation_id, context, false, None)?;
             let outcome = context.msi.map_or_else(
-                || classify_terminal(adapter, installed.state),
+                || classify_non_msi(context.steam_game.is_some(), adapter, installed.state),
                 |msi| msi::classify(msi, installed.state),
             );
             let terminal_error = terminal_error_code(outcome, adapter, installed).or_else(|| {
@@ -733,7 +778,31 @@ impl SoftwareExecutor {
         journal: &mut SoftwareAuditJournal,
         operation_id: &str,
         context: AuditActionContext<'_>,
+        wait_for_steam: bool,
+        cancel: Option<&Arc<FlagCancelObserver>>,
     ) -> Result<RequeryObservation, SoftwareExecutionError> {
+        if let Some(game) = context.steam_game {
+            let observation = steam::observe(
+                self.steam.as_ref(),
+                context.identity,
+                game,
+                wait_for_steam,
+                cancel,
+            );
+            journal.append(record(
+                operation_id,
+                context,
+                audit_event(
+                    SoftwareAuditTransition::RequeryObserved,
+                    requery_status(observation.state),
+                    observation.error_code,
+                    SoftwareRebootEvidence::None,
+                    Some(observation.state),
+                    None,
+                ),
+            ))?;
+            return Ok(observation);
+        }
         let started = Instant::now();
         let mut final_observation = RequeryObservation::unavailable();
         for offset in self.requery_offsets {
@@ -785,6 +854,7 @@ impl SoftwareExecutor {
         Self {
             #[cfg(test)]
             append_fault: super::audit::SupportAppendFault::default(),
+            steam: Arc::new(steam::SystemSteam),
             msi: msi::MsiRuntime::default(),
             adapter,
             fixture_adapter: Arc::new(provider::RealFixtureAdapter),
@@ -846,6 +916,23 @@ fn construct_validated_actions(
                 return Err(SoftwarePlanError::StaleSelection(item.id.clone()));
             }
             match item.action_class {
+                SoftwareActionClass::HandOffToSteam => {
+                    let game = super::steam::game_digest(live)
+                        .map_err(|_| SoftwarePlanError::InvalidSelectedIdentity(item.id.clone()))?;
+                    let client = live.steam_client_digest.clone().ok_or_else(|| {
+                        SoftwarePlanError::InvalidSelectedIdentity(item.id.clone())
+                    })?;
+                    Ok(ValidatedSoftwareAction {
+                        steam: Some(steam::SteamProof { game, client }),
+                        msi_registration: None,
+                        launch: None,
+                        id: item.id.clone(),
+                        identity: live.identity.clone(),
+                        requery_key: String::new(),
+                        inventory_fingerprint: preview.inventory_fingerprint.clone(),
+                        preview_digest: preview.digest.clone(),
+                    })
+                }
                 SoftwareActionClass::RemoveCurrentUserMsix => {
                     if item.scope != SoftwareScope::CurrentUser
                         || item.eligibility != SoftwareEligibilityReason::EligibleCurrentUserMsix
@@ -859,6 +946,7 @@ fn construct_validated_actions(
                         return Err(SoftwarePlanError::InvalidSelectedIdentity(item.id.clone()));
                     }
                     Ok(ValidatedSoftwareAction {
+                        steam: None,
                         id: item.id.clone(),
                         identity: live.identity.clone(),
                         requery_key: package_full_name.clone(),
@@ -889,6 +977,7 @@ fn construct_validated_actions(
                             SoftwarePlanError::InvalidSelectedIdentity(item.id.clone())
                         })?;
                     Ok(ValidatedSoftwareAction {
+                        steam: None,
                         id: item.id.clone(),
                         identity: live.identity.clone(),
                         requery_key: String::new(),
@@ -913,6 +1002,7 @@ fn construct_validated_actions(
                         return Err(SoftwarePlanError::InvalidSelectedIdentity(item.id.clone()));
                     }
                     Ok(ValidatedSoftwareAction {
+                        steam: None,
                         id: item.id.clone(),
                         identity: live.identity.clone(),
                         requery_key: launch.target_id.clone(),
@@ -925,6 +1015,18 @@ fn construct_validated_actions(
             }
         })
         .collect()
+}
+
+pub(super) fn classify_non_msi(
+    steam: bool,
+    adapter: AdapterEvidence,
+    installed: SoftwareInstalledState,
+) -> SoftwareExecutionOutcome {
+    if steam {
+        self::steam::classify(adapter, installed)
+    } else {
+        classify_terminal(adapter, installed)
+    }
 }
 
 pub(super) fn classify_terminal(
@@ -968,6 +1070,7 @@ fn record(
         context.preview_digest,
         event,
     );
+    record.steam_game = context.steam_game.map(str::to_owned);
     record.msi = context.msi.cloned();
     record
 }
