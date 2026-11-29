@@ -14,13 +14,6 @@ mod commands;
 mod output;
 mod presentation;
 
-/// Frozen CLI roots registered after every mode child passed recursive
-/// acceptance. Removed roots stay unknown commands, not aliases.
-#[cfg(test)]
-const SHIPPED_COMMAND_ROOTS: &[&str] = &[
-    "clean", "software", "optimize", "analyze", "status", "history",
-];
-
 pub(crate) fn run() -> Result<()> {
     init_tracing();
     if let Err(error) = validate_embedded_catalogues() {
@@ -270,7 +263,8 @@ mod tests {
                 "removed root {alias} must not parse"
             );
         }
-        assert_eq!(SHIPPED_COMMAND_ROOTS.len(), 6);
+        let completion = Cli::try_parse_from(["devsweep", "completion", "fish"]).unwrap();
+        assert_eq!(completion.command_name(), Some("completion"));
     }
 
     #[test]

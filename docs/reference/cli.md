@@ -25,6 +25,10 @@ terminals. With redirected input or output, choose an explicit command.
   resolve against the process working directory. Input and output must differ.
 - `--help` prints help and `--version` prints the DevSweep version.
 
+## Shell completion
+
+`devsweep completion <powershell|bash|zsh|fish>` writes the selected shell's script to stdout. Redirect it to a file your shell loads. The [installation guide](../guide/getting-started.md#shell-completion) gives the commands and profile locations for all four shells.
+
 ## Clean
 
 | Command | Options and defaults |
@@ -135,7 +139,7 @@ language references. Do not edit it independently.
 
 <!-- cli-contract-manifest:start -->
 ```text
-devsweep|subcommands=analyze,clean,history,optimize,software,status|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--version[action=version;names=-;required=false;default=-;values=-;range=-]|constraints=bare_stdin_stdout_tty,language_session_only
+devsweep|subcommands=analyze,clean,completion,history,optimize,software,status|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--version[action=version;names=-;required=false;default=-;values=-;range=-]|constraints=bare_stdin_stdout_tty,language_session_only
 devsweep clean|subcommands=ai,execute,plan,preview,protect,rules,scan|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-]|constraints=language_human,create_new
 devsweep clean scan|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--rescan-target[action=set;names=TARGET_ID;required=false;default=-;values=-;range=-];--root[action=append;names=PATH;required=false;default=.;values=-;range=-];--scope[action=set;names=SCOPE;required=false;default=all;values=projects,global,all;range=-]|constraints=language_human,create_new,rescan_single_project_root
 devsweep clean plan|subcommands=-|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--observation[action=set;names=FILE;required=true;default=-;values=-;range=-];--output[action=set;names=FILE;required=true;default=-;values=-;range=-];--select[action=append;names=TARGET_ID;required=true;default=-;values=-;range=-]|constraints=plan_only,no_language,no_format,create_new,input_output_distinct
@@ -219,5 +223,6 @@ devsweep history|subcommands=list,show,totals|options=--help[action=help;names=-
 devsweep history list|subcommands=-|options=--domain[action=set;names=DOMAIN;required=false;default=-;values=clean,software,optimize,status;range=-];--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--limit[action=set;names=LIMIT;required=false;default=100;values=-;range=1..1000];--output[action=set;names=FILE;required=false;default=-;values=-;range=-]|constraints=language_human,create_new
 devsweep history show|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--operation-id[action=set;names=ID;required=true;default=-;values=-;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-]|constraints=language_human,create_new
 devsweep history totals|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-]|constraints=language_human,create_new
+devsweep completion|subcommands=-|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];<shell>[action=set;names=SHELL;required=true;default=-;values=powershell,bash,zsh,fish;range=-]|constraints=script_stdout,no_language
 ```
 <!-- cli-contract-manifest:end -->

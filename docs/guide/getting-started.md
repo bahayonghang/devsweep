@@ -3,6 +3,19 @@
 DevSweep is a Rust CLI for planning and executing developer-workspace cleanup.
 It is designed around reviewable plans rather than implicit deletion.
 
+## Shell completion
+
+Generate a script with the installed CLI. Regenerate it after changing DevSweep versions.
+
+| Shell | Install for your user |
+| --- | --- |
+| PowerShell | Run `devsweep completion powershell > "$HOME/devsweep-completion.ps1"` and add `. "$HOME/devsweep-completion.ps1"` to your PowerShell profile (`$PROFILE`). |
+| Bash | Run `devsweep completion bash > ~/.devsweep-completion.bash` and add `source ~/.devsweep-completion.bash` to `~/.bashrc`. |
+| Zsh | Create `~/.zfunc` and run `devsweep completion zsh > ~/.zfunc/_devsweep`. Put `fpath=(~/.zfunc $fpath)` before `autoload -Uz compinit && compinit` in `~/.zshrc`. |
+| Fish | Run `mkdir -p ~/.config/fish/completions`, then `devsweep completion fish > ~/.config/fish/completions/devsweep.fish`. With a custom configuration directory, use its `completions/` folder. |
+
+Open a new shell and type `devsweep ` followed by Tab.
+
 ## Prerequisites
 
 - Rust 1.88.0 or later to build from this repository.
@@ -18,7 +31,7 @@ just build
 cargo run --locked --bin devsweep -- --help
 ```
 
-The shipped roots are `clean`, `software`, `optimize`, `analyze`, `status`, and
+The shipped roots are `clean`, `software`, `optimize`, `analyze`, `status`, `completion`, and
 `history`. There is no root `tui`, `scan`, `inventory`, `protect`, or `rules`
 command. The [CLI reference](/reference/cli) lists arguments. If you still have
 old invocations, use the labeled [CLI migration](/guide/cli-migration) table; it

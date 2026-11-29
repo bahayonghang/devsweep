@@ -3,6 +3,19 @@
 DevSweep 是一个用于规划和执行开发工作区清理的 Rust 命令行程序。它以可复核的
 计划为中心，而不是隐式删除文件。
 
+## Shell 补全
+
+用已安装的 CLI 生成补全脚本。切换 DevSweep 版本后重新生成一次。
+
+| Shell | 安装到当前用户 |
+| --- | --- |
+| PowerShell | 运行 `devsweep completion powershell > "$HOME/devsweep-completion.ps1"`，将 `. "$HOME/devsweep-completion.ps1"` 加入 PowerShell 配置文件（`$PROFILE`）。 |
+| Bash | 运行 `devsweep completion bash > ~/.devsweep-completion.bash`，将 `source ~/.devsweep-completion.bash` 加入 `~/.bashrc`。 |
+| Zsh | 创建 `~/.zfunc`，运行 `devsweep completion zsh > ~/.zfunc/_devsweep`。在 `~/.zshrc` 的 `autoload -Uz compinit && compinit` 前加入 `fpath=(~/.zfunc $fpath)`。 |
+| Fish | 运行 `mkdir -p ~/.config/fish/completions`，再运行 `devsweep completion fish > ~/.config/fish/completions/devsweep.fish`。使用自定义配置目录时，写入该目录下的 `completions/`。 |
+
+打开新终端，输入 `devsweep ` 并按 Tab 检查补全项。
+
 ## 前置条件
 
 - 从本仓库构建需要 Rust 1.88.0 或更高版本。
@@ -18,7 +31,7 @@ just build
 cargo run --locked --bin devsweep -- --help
 ```
 
-已交付的根命令是 `clean`、`software`、`optimize`、`analyze`、`status` 和
+已交付的根命令是 `clean`、`software`、`optimize`、`analyze`、`status`、`completion` 和
 `history`。没有根级 `tui`、`scan`、`inventory`、`protect` 或 `rules` 命令。
 参数详情见[命令行参考](/zh/reference/cli)。若仍记得旧调用，请看带标注的
 [CLI 迁移表](/guide/cli-migration)；那不是现行教程。
