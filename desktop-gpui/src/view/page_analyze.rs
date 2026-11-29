@@ -46,6 +46,41 @@ pub(super) struct NodeMenu {
 }
 
 impl ShellView {
+    fn choose_analyze_baseline(&mut self, cx: &mut Context<Self>) {
+        let Some(window) = self.session.analyze_window_mut() else {
+            return;
+        };
+        let (current, generation) = window.begin_comparison();
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let input = current.clone();
+            let result =
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::analyze_window::AnalyzeWindow::compare_file(&path, &input)
+                    })
+                    .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(window) = this.session.analyze_window_mut() {
+                    window.finish_comparison(&current, generation, result);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn analyze_menu_target(
         &self,
         target: gpui::Stateful<gpui::Div>,
@@ -300,6 +335,18 @@ impl ShellView {
             actions.insert(
                 0,
                 ui::any(
+                    ui::button(
+                        t,
+                        "analyze-baseline",
+                        copy::pick(locale, "Compare snapshot…", "对比快照…"),
+                        ButtonKind::Secondary,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_analyze_baseline(cx))),
+                ),
+            );
+            actions.insert(
+                0,
+                ui::any(
                     ui::icon_button(
                         t,
                         "analyze-back",
@@ -384,7 +431,11 @@ impl ShellView {
         } else {
             page.child(self.analyze_landing(t, cx))
         };
-        let footer = detail.then(|| self.analyze_footer(t, cx));
+        let comparing = self
+            .session
+            .analyze_window()
+            .is_some_and(|w| w.comparison.is_some());
+        let footer = (detail && !comparing).then(|| self.analyze_footer(t, cx));
         sheet_frame(bar, page.into_any_element(), footer)
     }
 
@@ -530,6 +581,123 @@ impl ShellView {
             return div().into_any_element();
         };
         let snapshot = window.snapshot();
+        if let Some(comparison) = &window.comparison {
+            use devsweep_core::analysis::{
+                AnalyzeCompleteness, AnalyzeDifference, AnalyzeEvidence,
+            };
+            let mut card = ui::card(t).gap(ui::SPACE_2).child(ui::card_header(
+                t,
+                copy::pick(locale, "Snapshot comparison", "快照对比"),
+            ));
+            match comparison {
+                Err(code) => {
+                    let message = match *code {
+                        "analyze_unknown_volume" => copy::pick(
+                            locale,
+                            "A snapshot has unknown volume identity.",
+                            "有一份快照的卷身份未知。",
+                        ),
+                        "analyze_different_volumes" => copy::pick(
+                            locale,
+                            "The snapshots belong to different volumes.",
+                            "两份快照属于不同的卷。",
+                        ),
+                        "analyze_different_roots" => copy::pick(
+                            locale,
+                            "The snapshot roots differ.",
+                            "两份快照的根目录不同。",
+                        ),
+                        "baseline_read_failed" => copy::pick(
+                            locale,
+                            "Could not read the baseline file.",
+                            "无法读取基准文件。",
+                        ),
+                        _ => copy::pick(locale, "Invalid saved snapshot.", "保存的快照无效。"),
+                    };
+                    card = card.child(ui::muted(t, message));
+                }
+                Ok(report) => {
+                    let summary = |s: &devsweep_core::analysis::SnapshotCoverage| match (
+                        s.completeness,
+                        s.root_evidence,
+                    ) {
+                        (AnalyzeCompleteness::Canceled, _) => {
+                            copy::pick(locale, "canceled", "已取消")
+                        }
+                        (AnalyzeCompleteness::PartialBudget, _) => {
+                            copy::pick(locale, "scan limit reached", "扫描达到上限")
+                        }
+                        (_, AnalyzeEvidence::Complete) => copy::pick(locale, "complete", "完整"),
+                        _ => copy::pick(locale, "partial", "不完整"),
+                    };
+                    card = card.child(ui::muted(
+                        t,
+                        format!(
+                            "{} {}  ·  {} {}",
+                            copy::pick(locale, "Baseline", "基准"),
+                            summary(&report.before),
+                            copy::pick(locale, "Current", "当前"),
+                            summary(&report.after)
+                        ),
+                    ));
+                    for row in &report.rows {
+                        let label = match row.change {
+                            AnalyzeDifference::Added => copy::pick(locale, "Added", "新增"),
+                            AnalyzeDifference::Removed => copy::pick(locale, "Removed", "消失"),
+                            AnalyzeDifference::Changed => copy::pick(locale, "Changed", "大小变化"),
+                            AnalyzeDifference::Incomparable => {
+                                copy::pick(locale, "Not comparable", "不可比较")
+                            }
+                        };
+                        let delta = row
+                            .delta_bytes
+                            .map(|n| format!("  {n:+} B"))
+                            .unwrap_or_default();
+                        card = card.child(ui::two_line(
+                            t,
+                            row.path.clone(),
+                            format!("{label}{delta}"),
+                        ));
+                    }
+                    if report.truncated {
+                        card = card.child(ui::muted(
+                            t,
+                            copy::pick(
+                                locale,
+                                "More differences exist beyond the displayed limit.",
+                                "差异超出显示上限。",
+                            ),
+                        ));
+                    }
+                    if report.rows.is_empty() {
+                        card = card.child(ui::muted(
+                            t,
+                            copy::pick(
+                                locale,
+                                "No differences in the retained entries.",
+                                "保留条目中没有差异。",
+                            ),
+                        ));
+                    }
+                }
+            }
+            return card
+                .child(
+                    ui::button(
+                        t,
+                        "analyze-close-comparison",
+                        copy::pick(locale, "Return to folder", "返回文件夹"),
+                        ButtonKind::Secondary,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(w) = this.session.analyze_window_mut() {
+                            w.dismiss_comparison();
+                        }
+                        cx.notify();
+                    })),
+                )
+                .into_any_element();
+        }
         let node = |id: u32| window.board().node(id);
         let parent_id = window.parent_id();
         let parent_bytes = node(parent_id).map(|n| n.bytes).unwrap_or(0);

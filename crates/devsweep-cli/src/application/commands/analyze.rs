@@ -38,6 +38,30 @@ pub(super) fn run(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
             }
             AnalyzeCommand::Roots(command) => run_roots(command, locale, cli),
             AnalyzeCommand::List(command) => run_list(command, locale, cli),
+            AnalyzeCommand::Compare(command) => {
+                let before = load_snapshot(&command.before)?;
+                let after = load_snapshot(&command.after)?;
+                let report =
+                    devsweep_core::analysis::compare_snapshots(&before, &after, command.limit)
+                        .map_err(|error| {
+                            let code = error.code();
+                            let message = catalogue(locale)
+                                .render(&format!("analyze.compare.{code}"), &[], None)
+                                .unwrap_or_else(|_| code.to_owned());
+                            ApplicationError::usage(code, message)
+                        })?;
+                let value = serde_json::to_value(&report).map_err(|error| {
+                    ApplicationError::failed("analyze_serialize_failed", error.to_string())
+                })?;
+                emit_data(
+                    cli,
+                    locale,
+                    "analyze.compare",
+                    "succeeded",
+                    value,
+                    |locale| presentation::analyze::comparison(locale, &report),
+                )
+            }
             AnalyzeCommand::Largest(command) => {
                 let snapshot = load_snapshot(&command.snapshot)?;
                 let result = largest_analyze_files(&snapshot, command.min_bytes, command.limit)
@@ -327,18 +351,7 @@ fn run_trash_execute(
 
 fn load_snapshot(path: &Path) -> Result<AnalyzeSnapshotV1, ApplicationError> {
     let bytes = read_bounded(path, ANALYZE_TRASH_PLAN_MAX_BYTES)?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|_| ApplicationError::usage("invalid_snapshot", "analysis snapshot is invalid"))?;
-    let data = if value.get("schema_version") == Some(&serde_json::json!(1))
-        && value.get("command") == Some(&serde_json::json!("analyze.scan"))
-    {
-        value.get("data").cloned().ok_or_else(|| {
-            ApplicationError::usage("invalid_snapshot", "analysis snapshot is invalid")
-        })?
-    } else {
-        value
-    };
-    serde_json::from_value(data)
+    devsweep_core::analysis::decode_analyze_snapshot(&bytes)
         .map_err(|_| ApplicationError::usage("invalid_snapshot", "analysis snapshot is invalid"))
 }
 
