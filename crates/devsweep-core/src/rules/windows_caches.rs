@@ -185,6 +185,29 @@ pub(crate) fn analyze_cache_footprints(scope: &Path) -> Vec<(PathBuf, &'static s
         {
             continue;
         }
+        // Analyze only needs proof that the registered leaf belongs to Clean.
+        // Reading the profile metadata does not authorize an action on the cache.
+        if profile.has_registered_profile_cache() {
+            if let Ok(paths) = resolve(
+                &roots,
+                profile,
+                &root,
+                &mut Budget::new(),
+                &mut WindowsCacheDiscovery::default(),
+            ) {
+                footprints.extend(
+                    paths
+                        .into_iter()
+                        .filter(|path| {
+                            intersects(path)
+                                && cache_location_entry(path, profile, &SystemPathReparseProbe)
+                                    .is_ok()
+                        })
+                        .map(|path| (path, profile.id)),
+                );
+            }
+            continue;
+        }
         let only =
             if path_is_within(&root, scope) && matches!(profile.layout, CacheLayout::TempEntries) {
                 scope

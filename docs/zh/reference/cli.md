@@ -134,7 +134,9 @@ JSON 的 `last_accessed_ms` 使用 Unix 毫秒。Windows 更新访问时间可�
 | `history show` | 必需 `--operation-id <ID>`；`--format <human|json>`；可选 `--output`。 |
 | `history totals` | 汇总已移入回收站的已知字节与未知容量记录数、已卸载应用数和已完成维护数。部分结果显示下界，退出码为 5。支持人类可读与 JSON 格式及 `--output`。 |
 
-Analyze 在建立、预览和确认回收站计划时复查当前的 Clean 规则。重定向到用户主目录之外的 Downloads 同样可能包含已确认的旧 MSI。选择该文件或它的祖先时，需要转到 Clean 重新审阅。独立文件可以单独选择。Conda 仅认领经 dry-run 实际列出的归档，Mise 还认领经核实的 `env-cache` 和 `task-artifacts` 状态目录。生成目录内即使带有复制来的项目标记，也保留外层工具的规则 ID。
+Analyze 在建立、预览和确认回收站计划时复查当前的 Clean 规则。Windows 浏览器或通讯应用正在运行、活动状态未知时，已登记的缓存仍仅供查看。登记失效后，已保存的快照或计划仍会拒绝此前识别的缓存及选中的祖先目录。相邻的普通目录可以单独选择。
+
+重定向到用户主目录之外的 Downloads 同样可能包含已确认的旧 MSI。选择该文件或它的祖先时，需要转到 Clean 重新审阅。独立文件可以单独选择。Conda 仅认领经 dry-run 实际列出的归档，Mise 还认领经核实的 `env-cache` 和 `task-artifacts` 状态目录。生成目录内即使带有复制来的项目标记，也保留外层工具的规则 ID。
 
 ## 机器输出和退出类别
 
