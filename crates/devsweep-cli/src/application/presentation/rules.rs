@@ -65,6 +65,9 @@ fn rationale(locale: Locale, rule: &RuleProjectionV1) -> Result<String, Catalogu
     if let Some(note) = devsweep_core::rules::project_artifact_note(&rule.id, locale.into()) {
         return Ok(note.into());
     }
+    if let Some(note) = devsweep_core::rules::owner_command_description(&rule.id, locale.into()) {
+        return Ok(note.to_owned());
+    }
     if let Some(note) = devsweep_core::rules::windows_cache_coverage_note(&rule.id, locale.into()) {
         return Ok(note);
     }

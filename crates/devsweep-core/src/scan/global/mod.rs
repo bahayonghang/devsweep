@@ -23,6 +23,7 @@ use crate::rules::{
 };
 
 mod mbx;
+mod owner_cache;
 mod probe;
 
 pub(crate) use probe::resolve_executable;
@@ -364,6 +365,7 @@ fn scan_outcome_with_probe(
             );
         }
     }
+    owner_cache::scan(probe, cancel, &mut health, &mut targets, on_target);
     if !cancel_requested(cancel) {
         add_known_cache_targets_with_progress(probe, &mut targets, cancel, on_target, &mut health);
     }
@@ -493,6 +495,7 @@ fn record_provider_coverage(
 ) {
     let detail = match status {
         ScanCoverageStatus::Complete => "provider evaluated",
+        ScanCoverageStatus::Empty => "verified cache contains no eligible entries",
         ScanCoverageStatus::Absent => "optional tool or cache is absent",
         ScanCoverageStatus::Timeout => "read-only provider query timed out; retry scan",
         ScanCoverageStatus::OutputTruncated => {

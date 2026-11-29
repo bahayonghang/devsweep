@@ -209,6 +209,13 @@ impl SafetyPolicy {
             // ExactNode category even when they also contain protected subtrees.
             self.deny_exact_node_equality(path, target, context)?;
             self.deny_protected_paths(path, target, context)?;
+            if validated.rule_id() == "mise.cache.clear" {
+                for state in crate::rules::owner_cache::reviewed_state_paths(&target.evidence) {
+                    self.deny_exact_node_equality(&state, target, context)?;
+                    self.deny_protected_paths(&state, target, context)?;
+                    self.deny_exact_node_ancestry(&state, target, context)?;
+                }
+            }
             self.deny_exact_node_ancestry(path, target, context)?;
             self.require_authorized_footprint(path, target, validated.rule_id())?;
             let live_identity = self.live_revalidate(path, target, context)?;

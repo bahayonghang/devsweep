@@ -180,10 +180,17 @@ impl Fixture {
         serde_json::from_slice(&result.stdout).expect("one JSON document")
     }
     fn plan(&self, rule: &str) -> PathBuf {
+        self.plan_with_scan_codes(rule, &[0])
+    }
+
+    fn plan_with_scan_codes(&self, rule: &str, codes: &[i32]) -> PathBuf {
         let observation = self.root.join("observation.json");
         let output = self.run(&["clean", "scan", "--scope", "global", "--format", "json"]);
         assert!(
-            output.status.success(),
+            output
+                .status
+                .code()
+                .is_some_and(|code| codes.contains(&code)),
             "scan: {} {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
@@ -608,3 +615,6 @@ fn all_provider_config_sources_bind_nonsecret_content_without_binding_credential
         "unrelated credentials must not be fingerprinted"
     );
 }
+
+#[path = "provider_authority/owner_cache.rs"]
+mod owner_cache;

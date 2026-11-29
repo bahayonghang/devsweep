@@ -44,6 +44,38 @@ pub(super) fn resolve(target: &ValidatedTarget) -> Result<Option<ProviderBinding
     let CleanAction::Command { program, .. } = &target.target().action else {
         return Ok(None);
     };
+    if let Some(rule) = crate::rules::owner_command(target.rule_id()) {
+        let observed = target
+            .target()
+            .path
+            .as_ref()
+            .context("owner cache requires an observed path")?;
+        let resolved =
+            crate::process::resolve_executable(rule.program).context("owner unavailable")?;
+        let (program, prefix_args, support_files) = resolve_dispatch(&resolved, rule.doc.id)?;
+        let proof = crate::rules::owner_cache::inspect(rule, &program, &mut |args| {
+            query(&program, &prefix_args, args)
+        })?;
+        if proof.empty
+            || proof.coverage_only.is_some()
+            || !paths_equal(observed, &proof.path)
+            || proof.state_caches
+                != crate::rules::owner_cache::reviewed_state_paths(&target.target().evidence)
+        {
+            bail!("owner cache proof changed; rescan required")
+        }
+        return Ok(Some(ProviderBinding {
+            rule: rule.doc.id.into(),
+            footprint: normalize_absolute_path(&proof.path)?,
+            executable_sha256: file_digest(&program)?,
+            program,
+            prefix_args,
+            support_files,
+            interpreter: None,
+            configuration_sha256: hex_digest(Sha256::digest(serde_json::to_vec(&proof)?)),
+            capability_version: proof.version,
+        }));
+    }
     let (path_args, version_args, config_keys): (&[&str], &[&str], &[&str]) = match target.rule_id()
     {
         "npm.cache.clean" => (

@@ -154,6 +154,41 @@ impl ProcessRunner {
         };
 
         let mut command = Command::new(&request.program);
+        if let Some(dir) = neutral_dir.as_ref()
+            && std::path::Path::new(&request.program)
+                .file_stem()
+                .is_some_and(|n| n.eq_ignore_ascii_case("dotnet"))
+        {
+            // Version discovery can initialize a new SDK. For locals, the real
+            // CLI home is part of NuGet's global-packages resolution.
+            if request.args == [OsString::from("--version")] {
+                command.env("DOTNET_CLI_HOME", dir);
+            }
+            command
+                .env("DOTNET_NOLOGO", "1")
+                .env("DOTNET_GENERATE_ASPNET_CERTIFICATE", "false")
+                .env("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "false")
+                .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+                .env("DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE", "1");
+        }
+        if neutral_dir.is_some()
+            && std::path::Path::new(&request.program)
+                .file_stem()
+                .is_some_and(|n| n.eq_ignore_ascii_case("mise"))
+        {
+            command
+                .env("MISE_CACHE_PRUNE_AGE", "0s")
+                .env("MISE_NO_CONFIG", "1")
+                .env("MISE_OFFLINE", "1")
+                .env("MISE_NO_HOOKS", "1");
+        }
+        if request
+            .args
+            .first()
+            .is_some_and(|arg| std::path::Path::new(arg).ends_with("corepack/dist/corepack.js"))
+        {
+            command.env("NODE_DISABLE_COMPILE_CACHE", "1");
+        }
         command.args(&request.args);
         command.current_dir(&cwd_path);
         command.stdin(Stdio::null());

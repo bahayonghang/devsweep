@@ -82,6 +82,19 @@ Opera 官方说明可在 `opera://about` 查到各安装实例的实际路径，
 
 所有规则均保留登录信息、扩展、书签、历史、会话和网站数据（Local Storage、IndexedDB 和 Service Worker）。Brave 保留钱包、Rewards 和 AI 设置。Vivaldi 保留笔记、邮件、联系人和面板。Opera 保留快速拨号及侧边栏，GX 另保留 GX 设置。便携安装、自定义数据目录和 Opera 旧式平铺目录都不在覆盖范围内。可以按 Opera 官方指引在 `opera://about` 查看实际路径。[Opera 帮助](https://help.opera.com/en/faq/) · [Vivaldi 独立安装](https://help.vivaldi.com/desktop/install-update/standalone-version-of-vivaldi/)
 
+### 命令提供方的作用范围
+
+下表的目标默认均不勾选。用 `clean plan` 保存选择，运行 `clean preview` 核对当前安装和缓存配置，再使用所得摘要和显式确认执行。版本、布局或实际目录未经核实时，扫描会记录原因。
+
+| 规则与实测版本 | 只读检查 | 固定命令及保留内容 |
+| --- | --- | --- |
+| `conda.tarballs` · conda 26.10.0 | `info --json` 只能给出一个包缓存根 `~/.conda/pkgs`，仅归档的 JSON 预演须列出直接子文件且大小与磁盘一致。 | `conda clean --tarballs --yes` 清理包归档，保留环境和解包目录。[conda clean](https://docs.conda.io/projects/conda/en/stable/commands/clean.html) |
+| `poetry.pypi` · Poetry 2.5.2 | 通过 `config cache-dir`、`config virtualenvs.path` 和 `cache list` 确认独立的 `cache/repositories/PyPI`。 | `poetry cache clear PyPI --all --no-interaction` 保留其他仓库、构建产物、虚拟环境和配置。[Poetry cache](https://python-poetry.org/docs/cli/#cache) |
+| `nuget.http`、`nuget.temp` · .NET SDK 8.0.428 | 分别查询命名缓存的 `dotnet nuget locals … --list`，验证各目录互不重叠。Windows 核对用户本地的 `NuGet/v3-cache` 和 `Temp/NuGetScratch`。 | 两个独立目标分别执行 `dotnet nuget locals http-cache --clear` 和 `dotnet nuget locals temp --clear`，保留全局包及插件缓存。[NuGet locals](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-nuget-locals) |
+| `deno.cache.inspect` · Deno 2.9.8，Windows x64 | `info --json` 核对实际 Deno 根、缓存子目录及源站存储。 | 仅记录覆盖。Deno 整根清理也会移除源站存储和运行时文件。[Deno clean](https://docs.deno.com/runtime/reference/cli/clean/) |
+| `mise.cache.clear` · mise 2026.11.14，Windows x64 | `cache path` 和 `settings get task.cache_dir` 须指向独立缓存及其任务子目录。`~/.local/state/mise` 中已有的 `env-cache` 和 `task-artifacts` 分别写入目标证据，执行保护同时覆盖这两处。 | `mise cache clear` 保留已安装工具、历史、数据和配置。须显式设置缓存、状态、数据和配置根，已完成启动迁移，并核实任务缓存设置。查询和清理均关闭自动修剪、钩子、联网和文件配置加载。证据不足时仅记录覆盖。[mise cache clear](https://github.com/jdx/mise/blob/v2026.11.14/src/cli/cache/clear.rs) |
+| `corepack.cache.clean` · Corepack 0.36.0 | 使用 Windows 启动包装时须核实其原版内容，同时核对固定包入口、实现文件、原生 Node 和实际的 `node/corepack/v1`。已支持的布局只含单文件 Yarn 下载，其 Corepack 标记和文件 SHA-512 必须吻合。 | `corepack cache clean` 保留 `lastKnownGood.json`、配置和工具安装。遇到额外文件、未核实的下载布局或包管理器代理包装时仅记录覆盖。[Corepack cache 命令](https://github.com/nodejs/corepack/blob/v0.36.0/sources/commands/Cache.ts) |
+
 ### Windows 开发工具缓存
 
 全局扫描会检查下表中 `%LOCALAPPDATA%` 下的默认目录。直接子目录名称符合布局时，覆盖记录显示

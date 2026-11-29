@@ -74,6 +74,19 @@ All project artifacts start unchecked. The following medium-risk rules require t
 | `swift.build` · `.build/` | SwiftPM workspace state and the build manifest name this package's `Package.swift`. Linked checkouts or output aliases keep the directory inspect-only. | Build again. |
 | `composer.vendor` · `vendor/` | `composer.json` and Composer's generated `autoload.php` reference a matching loader class in `composer/autoload_real.php`. | Reinstalling dependencies can require network access. |
 
+### Owner commands and their footprints
+
+All entries below start unselected. `clean plan` saves a selection, `clean preview` checks the live installation and cache configuration, and `clean execute` requires that digest and explicit confirmation. An unverified version, layout or effective root produces coverage with a reason.
+
+| Rule and verified release | Read-only discovery | Fixed command and retained data |
+| --- | --- | --- |
+| `conda.tarballs` · conda 26.10.0 | `info --json` must report one package root at `~/.conda/pkgs`. The tarball-only JSON dry-run must enumerate direct archive files and agree with their sizes. | `conda clean --tarballs --yes` removes those archives. Environments and unpacked packages stay in place. [conda clean](https://docs.conda.io/projects/conda/en/stable/commands/clean.html) |
+| `poetry.pypi` · Poetry 2.5.2 | `config cache-dir`, `config virtualenvs.path` and `cache list` identify the distinct `cache/repositories/PyPI` leaf. | `poetry cache clear PyPI --all --no-interaction` keeps other repositories, artifacts, virtual environments and configuration. [Poetry cache](https://python-poetry.org/docs/cli/#cache) |
+| `nuget.http` and `nuget.temp` · .NET SDK 8.0.428 | Each named `dotnet nuget locals … --list` result must identify a distinct location. On Windows the reviewed leaves are the user's local `NuGet/v3-cache` and `Temp/NuGetScratch`. | Separate `dotnet nuget locals http-cache --clear` and `dotnet nuget locals temp --clear` actions. Global packages and plugin caches are retained. [NuGet locals](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-nuget-locals) |
+| `deno.cache.inspect` · Deno 2.9.8, Windows x64 | `info --json` identifies the effective Deno directory, cache subdirectories and origin storage. | Coverage only. Deno's whole-directory command also removes origin storage and runtime payloads. [Deno clean](https://docs.deno.com/runtime/reference/cli/clean/) |
+| `mise.cache.clear` · mise 2026.11.14, Windows x64 | `cache path` and `settings get task.cache_dir` must agree with a dedicated cache. The task cache is nested there. The existing `env-cache` and `task-artifacts` leaves of `~/.local/state/mise` appear separately in the target evidence and share its protection checks. | `mise cache clear` keeps installed tools, history, data and config. Requires explicit cache, state, data and configuration roots, completed startup migrations and a checked task cache setting. Probes and cleanup disable automatic pruning, hooks, network and file configuration. Missing proof produces coverage only. [mise cache clear](https://github.com/jdx/mise/blob/v2026.11.14/src/cli/cache/clear.rs) |
+| `corepack.cache.clean` · Corepack 0.36.0 | Verify the stock Windows launcher when present, the fixed package entry, its bundle, native Node and the effective `node/corepack/v1` footprint. The supported layout contains single-file Yarn downloads with matching Corepack markers and SHA-512 payloads. | `corepack cache clean` preserves `lastKnownGood.json`, configuration and the tool installation. Extra files, unverified downloads and package-manager proxy shims have no action. [Corepack cache command](https://github.com/nodejs/corepack/blob/v0.36.0/sources/commands/Cache.ts) |
+
 ### Windows developer caches
 
 Global scans check the following default directories under `%LOCALAPPDATA%`.

@@ -52,29 +52,32 @@ pub(crate) fn resolve_action(target: &UntrustedTarget) -> Result<ActionSpec> {
 }
 
 pub(crate) fn intent_from_scan_action(rule_id: &str, program: &str) -> Result<CleanupIntent> {
-    let (provider_id, action_id) = if rule_id == RUST_TARGET_RULE_DOC.id {
-        ("cargo".to_string(), "clean_manifest".to_string())
-    } else if rule_id == NPM_CACHE_RULE_DOC.id {
-        ("npm".to_string(), "cache_clean".to_string())
-    } else if rule_id == PIP_CACHE_RULE_DOC.id {
-        (pip_provider_name(program)?, "cache_purge".to_string())
-    } else if rule_id == PNPM_STORE_RULE_DOC.id {
-        ("pnpm".to_string(), "store_prune".to_string())
-    } else if rule_id == YARN_CACHE_CLASSIC_RULE_DOC.id {
-        ("yarn".to_string(), "cache_clean_classic".to_string())
-    } else if rule_id == YARN_CACHE_MODERN_RULE_DOC.id {
-        ("yarn".to_string(), "cache_clean_modern".to_string())
-    } else if rule_id == GO_MODCACHE_RULE_DOC.id {
-        ("go".to_string(), "modcache_clean".to_string())
-    } else if rule_id == super::UV_CACHE_RULE_DOC.id {
-        ("uv".to_string(), "cache_clean".to_string())
-    } else if rule_id == super::BUN_CACHE_RULE_DOC.id {
-        ("bun".to_string(), "cache_clean".to_string())
-    } else if rule_id == super::GO_BUILD_CACHE_RULE_DOC.id {
-        ("go".to_string(), "buildcache_clean".to_string())
-    } else {
-        bail!("scan target uses an unregistered command rule: {rule_id}")
-    };
+    let (provider_id, action_id) =
+        if let Some(rule) = super::owner_command(rule_id).filter(|r| !r.args.is_empty()) {
+            (rule.program.to_string(), rule.doc.id.to_string())
+        } else if rule_id == RUST_TARGET_RULE_DOC.id {
+            ("cargo".to_string(), "clean_manifest".to_string())
+        } else if rule_id == NPM_CACHE_RULE_DOC.id {
+            ("npm".to_string(), "cache_clean".to_string())
+        } else if rule_id == PIP_CACHE_RULE_DOC.id {
+            (pip_provider_name(program)?, "cache_purge".to_string())
+        } else if rule_id == PNPM_STORE_RULE_DOC.id {
+            ("pnpm".to_string(), "store_prune".to_string())
+        } else if rule_id == YARN_CACHE_CLASSIC_RULE_DOC.id {
+            ("yarn".to_string(), "cache_clean_classic".to_string())
+        } else if rule_id == YARN_CACHE_MODERN_RULE_DOC.id {
+            ("yarn".to_string(), "cache_clean_modern".to_string())
+        } else if rule_id == GO_MODCACHE_RULE_DOC.id {
+            ("go".to_string(), "modcache_clean".to_string())
+        } else if rule_id == super::UV_CACHE_RULE_DOC.id {
+            ("uv".to_string(), "cache_clean".to_string())
+        } else if rule_id == super::BUN_CACHE_RULE_DOC.id {
+            ("bun".to_string(), "cache_clean".to_string())
+        } else if rule_id == super::GO_BUILD_CACHE_RULE_DOC.id {
+            ("go".to_string(), "buildcache_clean".to_string())
+        } else {
+            bail!("scan target uses an unregistered command rule: {rule_id}")
+        };
     Ok(CleanupIntent::RunBuiltInAction {
         provider_id,
         action_id,
@@ -285,6 +288,27 @@ impl RuleRegistry {
         require_global_scope(target)?;
         if let Some(path) = &target.path {
             normalize_absolute_path(path)?;
+        }
+
+        if let Some(rule) = super::owner_command(&target.rule_id) {
+            if rule.args.is_empty() || provider_id != rule.program || action_id != rule.doc.id {
+                bail!("unregistered owner command intent")
+            }
+            let path = global_target_path(target)?;
+            require_target_facts(
+                target,
+                &rule.doc.ecosystem,
+                &TargetKind::PackageCache,
+                &rule.doc.risk,
+                false,
+            )?;
+            return Ok(command_spec(
+                rule.program,
+                rule.args.iter().map(|arg| (*arg).to_owned()).collect(),
+                rule.doc.id,
+                &rule.doc.risk,
+                ActionFootprint::Path(path),
+            ));
         }
 
         match (target.rule_id.as_str(), provider_id, action_id) {

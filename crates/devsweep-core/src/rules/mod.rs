@@ -10,8 +10,23 @@ mod definitions;
 mod generated;
 pub(crate) mod project_layouts;
 pub use project_layouts::project_artifact_note;
+pub(crate) mod owner_cache;
+pub use owner_cache::localization::owner_coverage_detail;
 mod registry;
 pub(crate) mod windows_caches;
+pub(crate) use definitions::owner_commands::{OWNER_COMMANDS, owner_command};
+
+/// Reviewed owner-command descriptions shared by catalogue presentations.
+pub fn owner_command_description(
+    id: &str,
+    language: crate::presentation_settings::PresentationLanguageTag,
+) -> Option<&'static str> {
+    let rule = owner_command(id)?;
+    Some(match language {
+        crate::presentation_settings::PresentationLanguageTag::En => rule.doc.summary,
+        crate::presentation_settings::PresentationLanguageTag::ZhCn => rule.zh,
+    })
+}
 
 pub(crate) use configuration::{
     configured_cache_path, validate_provider_version, yarn_configuration,
@@ -258,6 +273,7 @@ pub(crate) fn global_cache_rules() -> impl Iterator<Item = &'static GlobalCacheR
 
 pub(crate) fn is_known_global_command_rule(rule_id: &str) -> bool {
     rule_id == RUST_TARGET_RULE_DOC.id
+        || owner_command(rule_id).is_some_and(|rule| !rule.args.is_empty())
         || definitions::AUTHORIZED_GLOBAL_COMMAND_RULE_DOCS
             .iter()
             .any(|doc| doc.id == rule_id)
@@ -315,6 +331,7 @@ pub fn rule_catalogue() -> Vec<RuleDoc> {
             summary,
         });
     }
+    docs.extend(OWNER_COMMANDS.iter().map(|rule| rule.doc.clone()));
     docs.extend(definitions::PROVIDER_RULE_DOCS.iter().cloned());
 
     for rule in global_cache_rules() {

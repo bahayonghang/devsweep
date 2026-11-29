@@ -269,6 +269,16 @@ fn provider_fixture(first: &str, rest: Vec<String>) -> bool {
         serde_json::from_slice(&fs::read(config).expect("provider fixture")).expect("fixture JSON");
     let mut args = vec![first.to_string()];
     args.extend(rest);
+    let full_args = args.clone();
+    if args
+        .iter()
+        .map(String::as_str)
+        .take(5)
+        .eq(["-I", "-B", "-X", "utf8", "-m"])
+        && args.get(6).is_some_and(|s| s == "--no-plugins")
+    {
+        args.drain(..7);
+    }
     if args
         .first()
         .is_some_and(|arg| arg.ends_with(".js") || arg.ends_with(".cjs"))
@@ -293,6 +303,13 @@ fn provider_fixture(first: &str, rest: Vec<String>) -> bool {
     if record_disposable_provider_launch(&args, exe.parent().expect("fixture directory")) {
         return true;
     }
+    if let Some(answer) = fixture["answers"]
+        .as_array()
+        .and_then(|entries| entries.iter().find(|row| row[0] == serde_json::json!(args)))
+    {
+        println!("{}", answer[1].as_str().expect("fixture answer"));
+        return true;
+    }
     let refs: Vec<_> = args.iter().map(String::as_str).collect();
     match refs.as_slice() {
         ["--version"] | ["version"] | ["-m", "pip", "--version"] => {
@@ -312,7 +329,16 @@ fn provider_fixture(first: &str, rest: Vec<String>) -> bool {
         | ["-m", "pip", "cache", "purge"]
         | ["clean", "-modcache" | "-cache"]
         | ["pm", "cache", "rm"]
+        | ["nuget", "locals", "http-cache" | "temp", "--clear"]
+        | ["clean", "--tarballs", "--yes"]
+        | ["cache", "clear", "PyPI", "--all", "--no-interaction"]
+        | ["cache", "clear"]
         | ["/flushdns"] => {
+            fs::write(
+                exe.parent().unwrap().join("dispatch.json"),
+                serde_json::to_vec(&serde_json::json!({"program":exe,"args":full_args})).unwrap(),
+            )
+            .unwrap();
             fs::write(
                 exe.parent()
                     .expect("fixture directory")
