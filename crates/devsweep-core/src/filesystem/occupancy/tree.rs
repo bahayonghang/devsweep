@@ -12,13 +12,14 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
-// A directory cannot be renamed or replaced while its descendants are being inspected.
+// Directory data access makes Windows enforce the omitted delete share while
+// descendants are inspected. A metadata-only open does not exclude renames.
 fn open_directory(path: &Path) -> io::Result<fs::File> {
     let handle = fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
+        .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
@@ -146,6 +147,32 @@ pub(crate) fn inspect_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_directory_denies_rename_access_until_the_walk_releases_it() {
+        use windows_sys::Win32::{
+            Foundation::ERROR_SHARING_VIOLATION, Storage::FileSystem::DELETE,
+        };
+        let fixture = crate::test_support::tempdir().unwrap();
+        let dir = fixture.path().join("artifact");
+        fs::create_dir(&dir).unwrap();
+        let open_for_rename = || {
+            fs::OpenOptions::new()
+                .access_mode(DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&dir)
+        };
+        drop(open_for_rename().unwrap());
+        let guard = open_directory(&dir).unwrap();
+        assert_eq!(
+            open_for_rename().unwrap_err().raw_os_error(),
+            Some(ERROR_SHARING_VIOLATION as i32)
+        );
+        drop(guard);
+        drop(open_for_rename().unwrap());
+        fs::rename(&dir, fixture.path().join("released")).unwrap();
+    }
+
     #[test]
     fn elapsed_directory_budget_never_proves_an_empty_directory_idle() {
         let root = tempfile::tempdir().unwrap();

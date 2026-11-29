@@ -30,6 +30,8 @@ sampling rows and historical actions do not grant termination authority.
 
 Windows Deno, mise and .NET must establish native entrypoint identity before any provider query. Pin the Deno and mise executable hashes to reviewed upstream artifacts. Verify the Microsoft Authenticode signer and signed host metadata for .NET. Retain the executable and its physical path components while querying and during confirmed dispatch. Unsupported platforms or unknown binaries report coverage without invoking the candidate. The isolated test dispatcher is available only to the provider-authority integration harness.
 
+The Windows file binding shared with Software opens from the fixed drive root toward the file. Each directory handle must deny rename and replacement before the next name is inspected. Check the type and reparse attributes on the retained handle at every step. The final handle supplies the file bytes.
+
 The v2 observation/plan continues to carry typed intent, never caller-supplied
 program, argv or cwd. The trusted registry reconstructs the owner command.
 Discovery runs bounded read-only queries only and reports an explicit coverage
