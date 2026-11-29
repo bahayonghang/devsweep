@@ -344,6 +344,11 @@ impl SupportOverlay {
                 }
             }
             SupportKind::History => {
+                lines.push(Line::from(if locale == Locale::ZhCn {
+                    "[t] 累计统计"
+                } else {
+                    "[t] Cumulative totals"
+                }));
                 lines.push(Line::from(copy(locale, "history.v1.no_replay")));
                 match &self.history {
                     Err(_) => lines.push(Line::from(copy_domain(

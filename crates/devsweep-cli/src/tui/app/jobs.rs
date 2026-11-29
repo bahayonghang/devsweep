@@ -112,10 +112,15 @@ impl App {
         let Some(mode) = self.pending_mode else {
             return Vec::new();
         };
-        if self.has_active_mutation_job() {
+        if self.has_active_mutation_job() || self.review.pending.is_some() {
             return Vec::new();
         }
         self.pending_mode = None;
+        let mut effects = Vec::new();
+        if self.review.owns_review {
+            effects.push(Effect::ReleaseReview);
+        }
+        self.review = Default::default();
         if self.shell.active == ModeId::Analyze && mode != ModeId::Analyze {
             self.analyze.reduce(AnalyzeAction::Release);
         }
@@ -138,7 +143,8 @@ impl App {
         {
             let job_id = self.start_job(JobKind::Optimize, "Load Optimize catalogue");
             self.optimize.reduce(OptimizeAction::ListStarted(job_id));
-            return vec![Effect::StartOptimizeList { job_id }];
+            effects.push(Effect::StartOptimizeList { job_id });
+            return effects;
         }
         if mode == ModeId::Status
             && self.status.snapshot.is_none()
@@ -149,9 +155,10 @@ impl App {
                 .reduce(crate::tui::modes::status::StatusAction::SnapshotStarted(
                     job_id,
                 ));
-            return vec![Effect::StartStatusSnapshot { job_id }];
+            effects.push(Effect::StartStatusSnapshot { job_id });
+            return effects;
         }
-        Vec::new()
+        effects
     }
 
     pub(super) fn log_ignored_worker_event(&mut self, job_id: JobId, event: &str) {
