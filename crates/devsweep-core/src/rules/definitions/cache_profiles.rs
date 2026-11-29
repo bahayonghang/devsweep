@@ -23,6 +23,52 @@ pub(crate) enum CacheLayout {
         leaves: &'static [&'static str],
     },
     TempEntries,
+    /// Recognizable leaf names with no closed set of owning processes.
+    CoverageOnly(DevelopmentLeaf),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum DevelopmentLeaf {
+    NodeHeaders,
+    ElectronDownload,
+    TypeScriptTypings,
+    PyInstallerBinaries,
+}
+
+impl DevelopmentLeaf {
+    pub(crate) fn matches(self, name: &str) -> bool {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        match self {
+            Self::NodeHeaders | Self::TypeScriptTypings => {
+                let count = if matches!(self, Self::NodeHeaders) {
+                    3
+                } else {
+                    2
+                };
+                name.split('.').count() == count && name.split('.').all(digits)
+            }
+            Self::ElectronDownload => {
+                name.len() == 64
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            }
+            Self::PyInstallerBinaries => {
+                let Some((flags, version_arch)) = name
+                    .strip_prefix("bincache")
+                    .and_then(|s| s.split_once("py"))
+                else {
+                    return false;
+                };
+                matches!(flags, "00" | "01" | "10" | "11")
+                    && ["32bit", "64bit"].iter().any(|arch| {
+                        version_arch
+                            .strip_suffix(arch)
+                            .is_some_and(|version| version.len() >= 2 && digits(version))
+                    })
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -33,6 +79,8 @@ pub(crate) enum OwnerProof {
     },
     /// Current-token SID for the root and each entry, minimum age and exclusive access.
     TempEntry { minimum_age: Duration },
+    /// The tool can be invoked by other runtimes. A process-name snapshot cannot prove idle.
+    Unattributed { reason: BilingualText },
     /// The occupancy verifier is introduced with shader profiles. Until then this refuses.
     #[cfg_attr(not(test), allow(dead_code))]
     FileOccupancy,
@@ -80,10 +128,23 @@ const fn retain(siblings: &'static [&'static str]) -> Retention {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct RebuildCost {
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BilingualText {
     pub en: &'static str,
     pub zh_cn: &'static str,
+}
+
+impl BilingualText {
+    pub(crate) fn get(
+        self,
+        language: crate::presentation_settings::PresentationLanguageTag,
+    ) -> &'static str {
+        use crate::presentation_settings::PresentationLanguageTag::{En, ZhCn};
+        match language {
+            En => self.en,
+            ZhCn => self.zh_cn,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -95,7 +156,7 @@ pub(crate) struct WindowsCacheProfile {
     pub owner: OwnerProof,
     pub retained: Retention,
     pub selected_by_default: bool,
-    pub rebuild_cost: RebuildCost,
+    pub rebuild_cost: BilingualText,
     pub rule_summary: &'static str,
 }
 
@@ -150,7 +211,7 @@ const fn chromium(
             ]
         }),
         selected_by_default: false,
-        rebuild_cost: RebuildCost { en, zh_cn },
+        rebuild_cost: BilingualText { en, zh_cn },
         rule_summary: if preview_channel {
             CHANNEL_SUMMARY
         } else {
@@ -165,7 +226,7 @@ const fn editor(
     installation: &'static str,
     product: &'static str,
     owners: &'static [&'static str; 1],
-    cost: RebuildCost,
+    cost: BilingualText,
 ) -> WindowsCacheProfile {
     WindowsCacheProfile {
         id,
@@ -185,6 +246,27 @@ const fn editor(
         selected_by_default: false,
         rebuild_cost: cost,
         rule_summary: SUMMARY,
+    }
+}
+
+const fn development(
+    id: &'static str,
+    relative: &'static str,
+    leaf: DevelopmentLeaf,
+    keep: &'static [&'static str],
+    reason: BilingualText,
+    rebuild_cost: BilingualText,
+) -> WindowsCacheProfile {
+    WindowsCacheProfile {
+        id,
+        base: AppData::Local,
+        relative,
+        layout: CacheLayout::CoverageOnly(leaf),
+        owner: OwnerProof::Unattributed { reason },
+        retained: retain(keep),
+        selected_by_default: false,
+        rebuild_cost,
+        rule_summary: reason.en,
     }
 }
 
@@ -218,7 +300,7 @@ pub(crate) const WINDOWS_CACHE_RULES: &[WindowsCacheProfile] = &[
         },
         retained: retain(&["places.sqlite", "cookies.sqlite", "logins.json", "key4.db"]),
         selected_by_default: false,
-        rebuild_cost: RebuildCost {
+        rebuild_cost: BilingualText {
             en: "Firefox rebuilds this cache while you browse.",
             zh_cn: "Firefox 会在浏览过程中重建该缓存。",
         },
@@ -230,7 +312,7 @@ pub(crate) const WINDOWS_CACHE_RULES: &[WindowsCacheProfile] = &[
         "Microsoft VS Code",
         "code",
         &["Code.exe"],
-        RebuildCost {
+        BilingualText {
             en: "VS Code rebuilds this cache as you edit.",
             zh_cn: "VS Code 会在编辑过程中重建该缓存。",
         },
@@ -241,7 +323,7 @@ pub(crate) const WINDOWS_CACHE_RULES: &[WindowsCacheProfile] = &[
         "cursor",
         "cursor",
         &["Cursor.exe"],
-        RebuildCost {
+        BilingualText {
             en: "Cursor rebuilds this cache as you edit.",
             zh_cn: "Cursor 会在编辑过程中重建该缓存。",
         },
@@ -256,7 +338,7 @@ pub(crate) const WINDOWS_CACHE_RULES: &[WindowsCacheProfile] = &[
         },
         retained: retain(&[]),
         selected_by_default: false,
-        rebuild_cost: RebuildCost {
+        rebuild_cost: BilingualText {
             en: "Applications recreate temp files as they run.",
             zh_cn: "应用程序会在运行时重新创建临时文件。",
         },
@@ -293,6 +375,62 @@ pub(crate) const WINDOWS_CACHE_RULES: &[WindowsCacheProfile] = &[
         true,
         "Edge Dev rebuilds this cache while you browse.",
         "Edge Dev 会在浏览过程中重建该缓存。",
+    ),
+    development(
+        "windows.node_gyp.headers",
+        "node-gyp/Cache",
+        DevelopmentLeaf::NodeHeaders,
+        &[".npmrc", "binding.gyp"],
+        BilingualText {
+            en: "Coverage only. node-gyp runs under Node and downstream compilers can still use the headers.",
+            zh_cn: "仅记录覆盖。node-gyp 由 Node 运行，后续编译器也可能仍在读取头文件。",
+        },
+        BilingualText {
+            en: "Native addon builds would need to download the headers again.",
+            zh_cn: "再次构建原生扩展时需要重新下载头文件。",
+        },
+    ),
+    development(
+        "windows.electron.downloads",
+        "electron/Cache",
+        DevelopmentLeaf::ElectronDownload,
+        &["settings.json", "User Data"],
+        BilingualText {
+            en: "Coverage only. Any Node-compatible installer can call @electron/get.",
+            zh_cn: "仅记录覆盖。任何兼容 Node 的安装程序都可以调用 @electron/get。",
+        },
+        BilingualText {
+            en: "Electron installation would download its archives again.",
+            zh_cn: "下次安装 Electron 时需要重新下载安装包。",
+        },
+    ),
+    development(
+        "windows.tsserver.typings",
+        "Microsoft/TypeScript",
+        DevelopmentLeaf::TypeScriptTypings,
+        &["tsconfig.json", "src"],
+        BilingualText {
+            en: "Coverage only. Node and editor runtimes can host the tsserver typings installer.",
+            zh_cn: "仅记录覆盖。Node 和编辑器自带的运行时都可以运行 tsserver 类型安装程序。",
+        },
+        BilingualText {
+            en: "The editor would fetch type declarations again.",
+            zh_cn: "编辑器需要重新获取类型声明。",
+        },
+    ),
+    development(
+        "windows.pyinstaller.bincache",
+        "pyinstaller",
+        DevelopmentLeaf::PyInstallerBinaries,
+        &["app.spec", "hooks"],
+        BilingualText {
+            en: "Coverage only. PyInstaller can run inside any Python application.",
+            zh_cn: "仅记录覆盖。任何 Python 应用程序都可以在进程内运行 PyInstaller。",
+        },
+        BilingualText {
+            en: "PyInstaller would have to process the binaries again on its next build.",
+            zh_cn: "PyInstaller 在下次构建时需要重新处理二进制文件。",
+        },
     ),
 ];
 
@@ -333,8 +471,24 @@ mod tests {
                     );
                     &[][..]
                 }
+                CacheLayout::CoverageOnly(leaf) => {
+                    assert!(matches!(profile.owner, OwnerProof::Unattributed { .. }));
+                    assert!(!profile.selected_by_default);
+                    assert!(!profile.retained.siblings.is_empty());
+                    assert!(
+                        profile
+                            .retained
+                            .siblings
+                            .iter()
+                            .all(|name| !leaf.matches(name))
+                    );
+                    &[][..]
+                }
             };
-            if !matches!(profile.layout, CacheLayout::TempEntries) {
+            if !matches!(
+                profile.layout,
+                CacheLayout::TempEntries | CacheLayout::CoverageOnly(_)
+            ) {
                 assert!(!leaves.is_empty());
                 assert!(!profile.retained.siblings.is_empty());
                 assert!(leaves.iter().all(|leaf| {
@@ -363,6 +517,10 @@ mod tests {
                     assert!(matches!(profile.layout, CacheLayout::TempEntries))
                 }
                 OwnerProof::FileOccupancy => {}
+                OwnerProof::Unattributed { reason } => {
+                    assert!(matches!(profile.layout, CacheLayout::CoverageOnly(_)));
+                    assert!(!reason.en.is_empty() && !reason.zh_cn.is_empty());
+                }
             }
             assert!(!profile.retained.names.is_empty());
             assert!(

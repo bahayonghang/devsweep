@@ -151,6 +151,52 @@ fn analyze_largest_ranks_retained_files_and_reports_snapshot_coverage() {
 }
 
 #[test]
+fn developer_cache_rules_explain_coverage_and_rebuild_cost_in_both_languages() {
+    let machine = devsweep(&["clean", "rules", "list", "--format", "json"]);
+    assert_eq!(machine.status.code(), Some(0), "{}", stderr(&machine));
+    let json: serde_json::Value = serde_json::from_slice(&machine.stdout).unwrap();
+    let rules = json["data"]["rules"].as_array().unwrap();
+    let en = devsweep(&["--language", "en", "clean", "rules", "list"]);
+    let zh = devsweep(&["--language", "zh-CN", "clean", "rules", "list"]);
+    assert_eq!(en.status.code(), Some(0));
+    assert_eq!(zh.status.code(), Some(0));
+    for (id, en_cost, zh_cost) in [
+        (
+            "windows.node_gyp.headers",
+            "download the headers",
+            "重新下载头文件",
+        ),
+        (
+            "windows.electron.downloads",
+            "download its archives",
+            "重新下载安装包",
+        ),
+        (
+            "windows.tsserver.typings",
+            "fetch type declarations",
+            "重新获取类型声明",
+        ),
+        (
+            "windows.pyinstaller.bincache",
+            "process the binaries",
+            "重新处理二进制文件",
+        ),
+    ] {
+        let rule = rules.iter().find(|r| r["id"] == id).expect(id);
+        assert_eq!(rule["safety_class"], "inspect_only", "{id}");
+        assert_eq!(rule["platform_applicability"], "windows");
+        for (output, reason, cost) in [
+            (&en, "Coverage only", en_cost),
+            (&zh, "仅记录覆盖", zh_cost),
+        ] {
+            let text = stdout(output);
+            let line = text.lines().find(|line| line.contains(id)).expect(id);
+            assert!(line.contains(reason) && line.contains(cost), "{line}");
+        }
+    }
+}
+
+#[test]
 fn chromium_preview_channel_rules_are_listed_and_explained_in_both_languages() {
     let channels = [
         ("windows.chrome_beta.cache", "Chrome Beta"),

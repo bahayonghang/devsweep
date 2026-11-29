@@ -44,12 +44,23 @@ pub fn windows_cache_rebuild_cost(
     id: &str,
     language: crate::presentation_settings::PresentationLanguageTag,
 ) -> Option<&'static str> {
-    use crate::presentation_settings::PresentationLanguageTag;
-    let cost = &windows_cache_family(id)?.rebuild_cost;
-    Some(match language {
-        PresentationLanguageTag::En => cost.en,
-        PresentationLanguageTag::ZhCn => cost.zh_cn,
-    })
+    Some(windows_cache_family(id)?.rebuild_cost.get(language))
+}
+
+/// Localized owner limitation and rebuild cost for Windows coverage-only rules.
+pub fn windows_cache_coverage_note(
+    id: &str,
+    language: crate::presentation_settings::PresentationLanguageTag,
+) -> Option<String> {
+    let profile = windows_cache_family(id)?;
+    let definitions::cache_profiles::OwnerProof::Unattributed { reason } = profile.owner else {
+        return None;
+    };
+    Some(format!(
+        "{} {}",
+        reason.get(language),
+        profile.rebuild_cost.get(language)
+    ))
 }
 
 use serde::{Deserialize, Serialize};
@@ -242,7 +253,14 @@ pub fn rule_catalogue() -> Vec<RuleDoc> {
             ecosystem: Ecosystem::Generic,
             scope: RuleScope::Global,
             risk: RiskLevel::Medium,
-            action: "trash",
+            action: if matches!(
+                profile.layout,
+                definitions::cache_profiles::CacheLayout::CoverageOnly(_)
+            ) {
+                "inspect only"
+            } else {
+                "trash"
+            },
             summary: profile.rule_summary,
         });
     }

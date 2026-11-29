@@ -83,6 +83,13 @@ embedded untrusted cleanup plan remains version 2.
   present channel with busy or unknown ownership, emit coverage with zero
   targets, ask the user to close the browser and rescan, and skip profile reads.
   Recheck registration, contents and the live owner at preview and dispatch.
+- node-gyp headers, Electron downloads, tsserver typings and PyInstaller
+  binary caches have shared or embeddable runtime owners. Inspect only direct
+  child names in their fixed Local AppData layouts. A matching directory yields
+  `ownership_unknown` coverage and zero plan targets in every process state.
+  Reject reparse roots and children before enumeration or descent. See the
+  [rules reference](../../../docs/reference/rules.md#windows-developer-caches)
+  for verified tool versions, entry points and leaf names.
 - Bounded project-marker enumeration must distinguish exhausted/unreadable
   discovery from verified absence. A .NET marker beyond the cap yields an
   incomplete budget outcome; it must not silently disappear into empty coverage.
