@@ -2666,3 +2666,74 @@ mod status_v1_contract {
         assert!(decode_stream(&lines.join("\n")).is_err());
     }
 }
+#[test]
+fn compare_saved_snapshots_reports_exact_changes_and_refuses_unknown_identity() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let a = tmp.path().join("before.json");
+    let b = tmp.path().join("after.json");
+    let scan = |output: &Path| {
+        let r = devsweep(&[
+            "analyze",
+            "scan",
+            "--root",
+            root.to_str().unwrap(),
+            "--format",
+            "json",
+            "--output",
+            output.to_str().unwrap(),
+        ]);
+        assert!(r.status.success(), "{}", stderr(&r));
+    };
+    fs::write(root.join("shared.bin"), b"x").unwrap();
+    scan(&a);
+    fs::write(root.join("shared.bin"), b"xxxxx").unwrap();
+    scan(&b);
+    let run = |options: &[&str]| {
+        let mut args = vec![
+            "analyze",
+            "compare",
+            "--before",
+            a.to_str().unwrap(),
+            "--after",
+            b.to_str().unwrap(),
+        ];
+        args.extend_from_slice(options);
+        devsweep(&args)
+    };
+    let result = run(&["--format", "json"]);
+    assert!(result.status.success(), "{}", stderr(&result));
+    let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(data["data"]["rows"][0]["path"], "shared.bin");
+    assert_eq!(data["data"]["rows"][0]["delta_bytes"], "4");
+    for (locale, word) in [("en", "Changed"), ("zh-CN", "大小变化")] {
+        let r = run(&["--language", locale]);
+        assert!(
+            r.status.success() && stdout(&r).contains(word) && stdout(&r).contains("+4 B"),
+            "{} {}",
+            stdout(&r),
+            stderr(&r)
+        );
+    }
+    let original: serde_json::Value = serde_json::from_slice(&fs::read(&b).unwrap()).unwrap();
+    for (field, value, reason) in [
+        ("volume", "unknown", "analyze_unknown_volume"),
+        ("volume", "another-volume", "analyze_different_volumes"),
+        (
+            "normalized",
+            tmp.path().to_str().unwrap(),
+            "analyze_different_roots",
+        ),
+    ] {
+        let mut doc = original.clone();
+        doc["data"]["root"][field] = serde_json::json!(value);
+        fs::write(&b, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let r = run(&["--format", "json"]);
+        assert_eq!(r.status.code(), Some(2));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&r.stdout).unwrap()["error"]["code"],
+            reason
+        );
+    }
+}

@@ -786,6 +786,8 @@ pub(super) enum AnalyzeCommand {
     Roots(AnalyzeRootsCommand),
     /// List bounded children of one snapshot node.
     List(AnalyzeListCommand),
+    /// Compare two saved snapshots of the same volume and root.
+    Compare(AnalyzeCompareCommand),
     /// Rank the largest retained files in a saved snapshot.
     Largest(AnalyzeLargestCommand),
     /// Explain one snapshot node. This command does not create a cleanup plan.
@@ -833,6 +835,21 @@ pub(super) struct AnalyzeListCommand {
         value_parser = clap::value_parser!(u32).range(1..=1000),
         default_value_t = 100
     )]
+    pub(super) limit: u32,
+    #[command(flatten)]
+    pub(super) output: SnapshotOutputArgs,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct AnalyzeCompareCommand {
+    /// Saved baseline snapshot.
+    #[arg(long, value_name = "FILE", value_parser = parse_regular_path)]
+    pub(super) before: PathBuf,
+    /// Saved later snapshot.
+    #[arg(long, value_name = "FILE", value_parser = parse_regular_path)]
+    pub(super) after: PathBuf,
+    /// Maximum reported differences.
+    #[arg(id = "compare_limit", long = "limit", value_name = "LIMIT", value_parser = clap::value_parser!(u32).range(1..=1000), default_value_t = 100)]
     pub(super) limit: u32,
     #[command(flatten)]
     pub(super) output: SnapshotOutputArgs,
@@ -1275,6 +1292,7 @@ impl Cli {
                 AnalyzeCommand::Scan(_)
                 | AnalyzeCommand::Roots(_)
                 | AnalyzeCommand::List(_)
+                | AnalyzeCommand::Compare(_)
                 | AnalyzeCommand::Largest(_)
                 | AnalyzeCommand::Explain(_)
                 | AnalyzeCommand::Reveal(_) => {}
@@ -1399,6 +1417,7 @@ impl Cli {
                 AnalyzeCommand::Scan(_) => "analyze.scan",
                 AnalyzeCommand::Roots(_) => "analyze.roots",
                 AnalyzeCommand::List(_) => "analyze.list",
+                AnalyzeCommand::Compare(_) => "analyze.compare",
                 AnalyzeCommand::Largest(_) => "analyze.largest",
                 AnalyzeCommand::Explain(_) => "analyze.explain",
                 AnalyzeCommand::Reveal(_) => "analyze.reveal",
@@ -1515,6 +1534,7 @@ impl Cli {
                 AnalyzeCommand::Scan(command) => command.output.format.into(),
                 AnalyzeCommand::Roots(command) => command.output.format.into(),
                 AnalyzeCommand::List(command) => command.output.format.into(),
+                AnalyzeCommand::Compare(command) => command.output.format.into(),
                 AnalyzeCommand::Largest(command) => command.output.format.into(),
                 AnalyzeCommand::Explain(command) => command.output.format.into(),
                 AnalyzeCommand::Reveal(command) => command.output.format.into(),
@@ -1645,6 +1665,7 @@ impl Cli {
                 AnalyzeCommand::Scan(command) => command.output.output.as_deref(),
                 AnalyzeCommand::Roots(command) => command.output.output.as_deref(),
                 AnalyzeCommand::List(command) => command.output.output.as_deref(),
+                AnalyzeCommand::Compare(command) => command.output.output.as_deref(),
                 AnalyzeCommand::Largest(command) => command.output.output.as_deref(),
                 AnalyzeCommand::Explain(command) => command.output.output.as_deref(),
                 AnalyzeCommand::Reveal(command) => command.output.output.as_deref(),
@@ -1794,6 +1815,7 @@ impl Cli {
                 AnalyzeCommand::Scan(command) => command.output.format == SnapshotFormat::Human,
                 AnalyzeCommand::Roots(command) => command.output.format == SnapshotFormat::Human,
                 AnalyzeCommand::List(command) => command.output.format == SnapshotFormat::Human,
+                AnalyzeCommand::Compare(command) => command.output.format == SnapshotFormat::Human,
                 AnalyzeCommand::Largest(command) => command.output.format == SnapshotFormat::Human,
                 AnalyzeCommand::Explain(command) => command.output.format == SnapshotFormat::Human,
                 AnalyzeCommand::Reveal(command) => command.output.format == SnapshotFormat::Human,
@@ -2073,6 +2095,7 @@ fn chinese_command_description(path: &[String]) -> &'static str {
         "analyze" => "分析磁盘占用，并在明确确认后把选定节点移入回收站。",
         "analyze scan" => "分析一个磁盘根目录。",
         "analyze roots" => "列出现有快照来源能看到的卷。缺失的根只记为该根的错误。",
+        "analyze compare" => "比较同一根目录的两份已保存快照。",
         "analyze largest" => "按大小列出快照中保留的文件。",
         "analyze list" => "列出一个快照节点的有界子项。",
         "analyze explain" => "解释一个快照节点。此命令不创建清理计划。",
@@ -2128,6 +2151,9 @@ fn chinese_argument_description(id: &str) -> &'static str {
         "node" => "快照节点 ID",
         "child_offset" => "跳过的子节点行数",
         "min_bytes" => "最小文件字节数，默认 100 MiB",
+        "before" => "已保存的基准快照",
+        "after" => "已保存的较新快照",
+        "compare_limit" => "最多显示的差异数",
         "largest_limit" => "最多返回的文件数",
         "child_limit" => "最大子节点行数",
         "operation" => "稳定优化操作 ID",
@@ -2168,7 +2194,7 @@ fn chinese_numeric_range(id: &str) -> Option<&'static str> {
         "process_limit" => Some("1..100"),
         "interval" => Some("1..60"),
         "duration_ms" => Some("1..43200000"),
-        "limit" | "child_limit" | "largest_limit" => Some("1..1000"),
+        "limit" | "child_limit" | "largest_limit" | "compare_limit" => Some("1..1000"),
         _ => None,
     }
 }

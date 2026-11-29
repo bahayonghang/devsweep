@@ -2676,6 +2676,10 @@ impl Session {
         self.analyze_window.as_ref()
     }
 
+    pub fn analyze_window_mut(&mut self) -> Option<&mut AnalyzeWindow> {
+        self.analyze_window.as_mut()
+    }
+
     pub fn analyze_roots(&self) -> &[AnalyzeRootChoice] {
         &self.analyze_roots
     }
@@ -6436,6 +6440,39 @@ mod tests {
         assert_eq!(dispatched[0].as_str(), sibling);
         drop(held);
         cleanup(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens the comparison on a private Windows desktop"]
+    fn native_analyze_comparison_receipt() {
+        let root = PathBuf::from(std::env::var_os("DEVSWEEP_COMPARE_FIXTURE").unwrap());
+        assert!(root.starts_with(std::env::temp_dir()));
+        let baseline = root.with_file_name("baseline.json");
+        let scene = std::env::var("DEVSWEEP_COMPARE_SCENE").unwrap();
+        let (lang, theme) = scene.split_once(':').unwrap();
+        let mut session = Session::unbacked();
+        session.set_locale(if lang == "en" {
+            Locale::En
+        } else {
+            Locale::ZhCn
+        });
+        session.set_theme(if theme == "light" {
+            DesktopTheme::Light
+        } else {
+            DesktopTheme::Dark
+        });
+        session.show_mode(Mode::Analyze);
+        assert!(session.analyze_open_isolated_root(root));
+        let window = session.analyze_window_mut().unwrap();
+        let (snapshot, first) = window.begin_comparison();
+        let (_, second) = window.begin_comparison();
+        window.finish_comparison(&snapshot, first, Err("stale"));
+        assert!(window.comparison.is_none());
+        let result = AnalyzeWindow::compare_file(&baseline, &snapshot).unwrap();
+        assert!(result.rows.len() >= 3);
+        window.finish_comparison(&snapshot, second, Ok(result));
+        crate::view::run(session);
     }
 
     #[cfg(windows)]

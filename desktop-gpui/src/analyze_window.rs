@@ -6,7 +6,11 @@
 //! the user saw to the same core executor `analyze trash-execute --confirm`
 //! calls. It never deletes; the executor only moves to the Recycle Bin.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use devsweep_core::analysis::{
     AnalyzeSavedError, AnalyzeSnapshotV1, AnalyzeTrashPlanV1, analyze_node_path, analyze_path,
@@ -24,7 +28,9 @@ pub const ANALYZE_ROOT_ENV: &str = "DEVSWEEP_ANALYZE_ROOT";
 /// Snapshot and the recycle preview bound to the checked node ids.
 #[derive(Clone, Debug)]
 pub struct AnalyzeWindow {
-    snapshot: AnalyzeSnapshotV1,
+    snapshot: Arc<AnalyzeSnapshotV1>,
+    comparison_generation: u64,
+    pub comparison: Option<Result<devsweep_core::analysis::AnalyzeComparisonV1, &'static str>>,
     board: AnalyzeBoard,
     parent_id: u32,
     recycle_line: Option<String>,
@@ -94,7 +100,9 @@ impl AnalyzeWindow {
             largest,
             largest_active: false,
             explanation: None,
-            snapshot,
+            snapshot: Arc::new(snapshot),
+            comparison_generation: 0,
+            comparison: None,
             board,
             parent_id,
             recycle_line: None,
@@ -107,6 +115,45 @@ impl AnalyzeWindow {
     #[must_use]
     pub fn snapshot(&self) -> &AnalyzeSnapshotV1 {
         &self.snapshot
+    }
+
+    pub fn begin_comparison(&mut self) -> (Arc<AnalyzeSnapshotV1>, u64) {
+        self.comparison_generation = self.comparison_generation.wrapping_add(1);
+        (Arc::clone(&self.snapshot), self.comparison_generation)
+    }
+
+    pub fn finish_comparison(
+        &mut self,
+        snapshot: &Arc<AnalyzeSnapshotV1>,
+        generation: u64,
+        result: Result<devsweep_core::analysis::AnalyzeComparisonV1, &'static str>,
+    ) {
+        if Arc::ptr_eq(&self.snapshot, snapshot) && generation == self.comparison_generation {
+            self.comparison = Some(result);
+        }
+    }
+
+    pub fn dismiss_comparison(&mut self) {
+        self.comparison_generation = self.comparison_generation.wrapping_add(1);
+        self.comparison = None;
+    }
+
+    pub fn compare_file(
+        path: &Path,
+        current: &AnalyzeSnapshotV1,
+    ) -> Result<devsweep_core::analysis::AnalyzeComparisonV1, &'static str> {
+        use devsweep_core::analysis::{
+            ANALYZE_LIST_DEFAULT_LIMIT, ANALYZE_TRASH_PLAN_MAX_BYTES, compare_snapshots,
+            decode_analyze_snapshot,
+        };
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .map_err(|_| "baseline_read_failed")?
+            .take(ANALYZE_TRASH_PLAN_MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "baseline_read_failed")?;
+        let baseline = decode_analyze_snapshot(&bytes).map_err(|e| e.code())?;
+        compare_snapshots(&baseline, current, ANALYZE_LIST_DEFAULT_LIMIT).map_err(|e| e.code())
     }
 
     #[must_use]

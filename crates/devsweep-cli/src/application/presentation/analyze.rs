@@ -11,6 +11,57 @@ use crate::i18n::{CatalogueError, Locale, format_binary_bytes};
 #[cfg(test)]
 pub(super) struct Route;
 
+pub(crate) fn comparison(
+    locale: Locale,
+    report: &devsweep_core::analysis::AnalyzeComparisonV1,
+) -> Result<String, CatalogueError> {
+    use devsweep_core::analysis::AnalyzeDifference;
+    let label = |key: &str| render(locale, &format!("analyze.compare.{key}"), &[], None);
+    let mut lines = vec![report.root.clone()];
+    for (key, coverage) in [("before", report.before), ("after", report.after)] {
+        let state = label(match coverage.completeness {
+            AnalyzeCompleteness::Complete => "complete",
+            AnalyzeCompleteness::PartialBudget => "partial_budget",
+            AnalyzeCompleteness::Canceled => "canceled",
+        })?;
+        let evidence = label(match coverage.root_evidence {
+            AnalyzeEvidence::Complete => "complete",
+            AnalyzeEvidence::Incomplete => "incomplete",
+            AnalyzeEvidence::Unknown => "unknown",
+        })?;
+        lines.push(render(
+            locale,
+            &format!("analyze.compare.{key}"),
+            &[
+                ("state", &state),
+                ("evidence", &evidence),
+                ("warnings", &coverage.warnings.to_string()),
+            ],
+            None,
+        )?);
+    }
+    for row in &report.rows {
+        let change = label(match row.change {
+            AnalyzeDifference::Added => "added",
+            AnalyzeDifference::Removed => "removed",
+            AnalyzeDifference::Changed => "changed",
+            AnalyzeDifference::Incomparable => "incomparable",
+        })?;
+        let delta = row
+            .delta_bytes
+            .map(|n| format!("  {n:+} B"))
+            .unwrap_or_default();
+        lines.push(format!("{change}  {}{delta}", row.path));
+    }
+    if report.truncated {
+        lines.push(label("limited")?);
+    }
+    if report.rows.is_empty() {
+        lines.push(label("empty")?);
+    }
+    Ok(lines.join("\n"))
+}
+
 pub(crate) fn scan_snapshot(
     locale: Locale,
     snapshot: &AnalyzeSnapshotV1,

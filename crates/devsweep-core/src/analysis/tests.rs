@@ -1169,3 +1169,105 @@ mod native_gate {
         drop(denied_guard);
     }
 }
+#[test]
+fn compare_snapshots_requires_verified_roots_and_complete_sizes() {
+    use super::{AnalyzeDifference, compare_snapshots};
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    std::fs::write(root.join("old"), b"old").unwrap();
+    std::fs::write(root.join("shared"), b"x").unwrap();
+    let before = super::analyze_path(root, None, None)
+        .unwrap()
+        .snapshot()
+        .clone();
+    std::fs::remove_file(root.join("old")).unwrap();
+    std::fs::write(root.join("new"), b"new").unwrap();
+    std::fs::write(root.join("shared"), b"xxxx").unwrap();
+    let mut after = super::analyze_path(root, None, None)
+        .unwrap()
+        .snapshot()
+        .clone();
+    after.root.input = root.join(".").to_string_lossy().into_owned();
+    let result = compare_snapshots(&before, &after, 20).unwrap();
+    let row = |name: &str| result.rows.iter().find(|r| r.path == name).unwrap();
+    assert_eq!(row("new").change, AnalyzeDifference::Added);
+    assert_eq!(row("old").change, AnalyzeDifference::Removed);
+    assert_eq!(row("shared").delta_bytes, Some(3));
+    assert_eq!(
+        result
+            .rows
+            .iter()
+            .map(|r| r.path.as_str())
+            .collect::<Vec<_>>(),
+        ["new", "old", "shared"]
+    );
+    assert!(!result.truncated);
+    assert!(compare_snapshots(&before, &after, 1).unwrap().truncated);
+    // Snapshot-local IDs can change when an independent scan enumerates siblings.
+    for node in after.nodes.iter_mut().filter(|node| node.id != 0) {
+        node.id += 42;
+    }
+    assert_eq!(
+        compare_snapshots(&before, &after, 1).unwrap().rows[0].path,
+        result.rows[0].path
+    );
+    after.nodes[0].evidence = super::AnalyzeEvidence::Incomplete;
+    after
+        .nodes
+        .iter_mut()
+        .find(|n| n.name == "shared")
+        .unwrap()
+        .evidence = super::AnalyzeEvidence::Incomplete;
+    let result = compare_snapshots(&before, &after, 20).unwrap();
+    for name in ["old", "shared"] {
+        let row = result.rows.iter().find(|r| r.path == name).unwrap();
+        assert_eq!(row.change, AnalyzeDifference::Incomparable);
+        assert_eq!(row.delta_bytes, None);
+    }
+    after.root.volume = "unknown".into();
+    assert!(compare_snapshots(&before, &after, 20).is_err());
+}
+
+#[test]
+fn compare_missing_paths_needs_the_opposite_parent_even_in_a_partial_scan() {
+    use super::{AnalyzeDifference, AnalyzeEvidence, compare_snapshots};
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    for dir in ["complete", "partial"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+    }
+    let mut before = super::analyze_path(root, None, None)
+        .unwrap()
+        .snapshot()
+        .clone();
+    for name in ["complete/new", "partial/new"] {
+        std::fs::write(root.join(name), b"sample").unwrap();
+    }
+    let after = super::analyze_path(root, None, None)
+        .unwrap()
+        .snapshot()
+        .clone();
+    before.completeness = super::AnalyzeCompleteness::PartialBudget;
+    before.nodes[0].evidence = AnalyzeEvidence::Incomplete;
+    before
+        .nodes
+        .iter_mut()
+        .find(|n| n.name == "partial")
+        .unwrap()
+        .evidence = AnalyzeEvidence::Incomplete;
+    let report = compare_snapshots(&before, &after, 100).unwrap();
+    let change = |s: &str| report.rows.iter().find(|r| r.path == s).unwrap().change;
+    assert_eq!(change("complete/new"), AnalyzeDifference::Added);
+    assert_eq!(change("partial/new"), AnalyzeDifference::Incomparable);
+    assert_eq!(change("partial"), AnalyzeDifference::Incomparable);
+    assert!(
+        report
+            .rows
+            .iter()
+            .find(|r| r.path == "partial")
+            .unwrap()
+            .delta_bytes
+            .is_none()
+    );
+    assert!(compare_snapshots(&before, &after, 1001).is_err());
+}

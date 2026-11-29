@@ -4,6 +4,7 @@
 
 mod access_time;
 mod actions;
+mod compare;
 mod largest;
 mod model;
 mod observe;
@@ -11,6 +12,28 @@ mod saved;
 mod walker;
 
 pub use access_time::unused_days;
+
+/// Reads a raw saved snapshot or the V1 envelope produced by `analyze scan`.
+pub fn decode_analyze_snapshot(bytes: &[u8]) -> Result<AnalyzeSnapshotV1, AnalyzeCompareError> {
+    if bytes.len() as u64 > ANALYZE_TRASH_PLAN_MAX_BYTES {
+        return Err(AnalyzeCompareError::InvalidSnapshot);
+    }
+    let mut value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| AnalyzeCompareError::InvalidSnapshot)?;
+    if value.get("schema_version") == Some(&serde_json::json!(1))
+        && value.get("command") == Some(&serde_json::json!("analyze.scan"))
+    {
+        value = value
+            .get_mut("data")
+            .ok_or(AnalyzeCompareError::InvalidSnapshot)?
+            .take();
+    }
+    serde_json::from_value(value).map_err(|_| AnalyzeCompareError::InvalidSnapshot)
+}
+pub use compare::{
+    AnalyzeCompareError, AnalyzeComparisonV1, AnalyzeDifference, AnalyzeDifferenceRow,
+    SnapshotCoverage, compare_snapshots,
+};
 
 pub use actions::{
     ANALYZE_TRASH_RULE_ID, ANALYZE_TRASH_VERSION, AnalyzeActionError, AnalyzeTrashExecutionRequest,
