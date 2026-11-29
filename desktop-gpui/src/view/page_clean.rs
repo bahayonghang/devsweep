@@ -1271,7 +1271,11 @@ impl ShellView {
             group.title(locale),
             group.capacity.label(locale),
             group.ids.len(),
-            copy::pick(locale, "targets in full scope", "个目标（完整范围）")
+            match (locale, group.ids.len()) {
+                (copy::Locale::En, 1) => "target in full scope",
+                (copy::Locale::En, _) => "targets in full scope",
+                (copy::Locale::ZhCn, _) => "个目标（完整范围）",
+            }
         );
         let selection_label = match group.selection {
             GroupSelection::None => copy::pick(locale, "None selected", "未选"),

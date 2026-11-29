@@ -122,7 +122,7 @@ pub(super) struct CleanScanCommand {
     /// Scan the roots saved in desktop preferences.
     #[arg(long, conflicts_with = "roots")]
     pub(super) saved_roots: bool,
-    /// Select the project/global discovery scope.
+    /// Select projects, global caches, both (all), or the separate Downloads installer review.
     #[arg(long, value_enum, default_value_t = CleanScope::All)]
     pub(super) scope: CleanScope,
     /// Re-estimate one target using the bounded review budget.

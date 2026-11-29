@@ -253,6 +253,8 @@ mod windows_cache_pipeline {
         drop(uninspectable);
         date(&target, old, SystemTime::now());
         assert!(preview().is_err());
+        assert!(executor.run_plan(&plan, confirmed()).is_err());
+        assert!(trash.destinations().is_empty() && target.is_file());
         date(&target, old, old);
         let backup = tmp.path().join("original");
         fs::rename(&target, &backup).unwrap();
