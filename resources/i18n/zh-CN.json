@@ -1,6 +1,7 @@
 {
   "locale": "zh-CN",
   "messages": {
+    "doctor.path_exists": {"forms": {"other": "路径存在。"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "doctor.title": {"forms": {"other": "环境诊断"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "doctor.build.version": {"forms": {"other": "DevSweep 版本"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "doctor.build.commit": {"forms": {"other": "构建提交"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},

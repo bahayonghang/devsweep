@@ -1,6 +1,7 @@
 {
   "locale": "en",
   "messages": {
+    "doctor.path_exists": {"forms": {"other": "Path exists."}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "doctor.title": {"forms": {"other": "Environment diagnostics"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "doctor.build.version": {"forms": {"other": "DevSweep version"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},
     "doctor.build.commit": {"forms": {"other": "Build commit"}, "placeholders": [], "count": "none", "accelerator": null, "group": null, "truncation": "never"},

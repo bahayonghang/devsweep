@@ -46,7 +46,12 @@ impl DoctorCheck {
         )
     }
     pub fn detail(&self, language: Language) -> String {
-        let mut line = label(language, self.reason).to_owned();
+        let mut line = String::new();
+        if self.id.starts_with("audit.") && self.exists == Some(true) {
+            line.push_str(label(language, "path_exists"));
+            line.push(' ');
+        }
+        line.push_str(label(language, self.reason));
         if let Some(value) = &self.value {
             line.push_str(" · ");
             line.push_str(value)
@@ -55,6 +60,9 @@ impl DoctorCheck {
             line.push(' ');
             line.push_str(label(language, self.next_step))
         }
+        line.push_str(" [");
+        line.push_str(self.reason);
+        line.push(']');
         line
     }
 }
@@ -67,11 +75,10 @@ impl DoctorReport {
         for check in &self.checks {
             writeln!(
                 text,
-                "{} — {} · {} [{}]",
+                "{} — {} · {}",
                 check.title(language),
                 check.status_label(language),
-                check.detail(language),
-                check.reason
+                check.detail(language)
             )
             .expect("String write");
         }

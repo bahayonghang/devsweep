@@ -161,6 +161,13 @@ fn existing_stores_and_provider_sentinels_survive_both_languages_and_json() {
         row(&doc, "build.version")["value"],
         env!("CARGO_PKG_VERSION")
     );
+    #[cfg(windows)]
+    assert_eq!(row(&doc, "restart_manager")["reason"], "api_present");
+    #[cfg(not(windows))]
+    assert_eq!(
+        row(&doc, "restart_manager")["reason"],
+        "platform_unsupported"
+    );
     for (language, title, note) in [
         (
             "en",
