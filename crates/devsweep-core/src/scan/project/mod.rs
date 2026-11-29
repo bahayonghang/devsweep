@@ -392,6 +392,15 @@ impl ProjectScanner {
                 }
             };
             let path = entry.path();
+            if path.to_str().is_none() {
+                state.diagnostics.push(scan_diagnostic(
+                    ScanDiagnosticStage::Discovery,
+                    dir.to_path_buf(),
+                    ScanDiagnosticOutcome::Skipped,
+                    format!("unrepresentable project entry: {:?}", entry.file_name()),
+                ));
+                continue;
+            }
             let metadata = match fs::symlink_metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(error) => {
@@ -693,12 +702,12 @@ impl ProjectScanner {
                     continue;
                 }
             };
-            if path.to_str().is_none() || !matches!(safety, PathSafety::Safe) {
+            if !matches!(safety, PathSafety::Safe) {
                 state.diagnostics.push(scan_diagnostic(
                     ScanDiagnosticStage::Discovery,
                     dir.to_path_buf(),
                     ScanDiagnosticOutcome::Skipped,
-                    format!("{}: unsafe or unrepresentable artifact path", rule.id),
+                    format!("{}: unsafe artifact path", rule.id),
                 ));
                 claimed_paths.push(path);
                 continue;
@@ -755,6 +764,28 @@ fn normalize_scan_roots(
             std::env::current_dir()?.join(root)
         };
         let root = &absolute;
+        if root.to_str().is_none() {
+            let detail = format!("unrepresentable selected project root: {root:?}");
+            let parent = root
+                .ancestors()
+                .find(|path| path.to_str().is_some())
+                .unwrap_or(Path::new(""));
+            diagnostics.push(scan_diagnostic(
+                ScanDiagnosticStage::Discovery,
+                parent.to_path_buf(),
+                ScanDiagnosticOutcome::Skipped,
+                detail.clone(),
+            ));
+            coverage.push(ScanCoverage {
+                id: format!("{root:?}"),
+                scope: ScanCoverageScope::Project,
+                path: None,
+                status: ScanCoverageStatus::Skipped,
+                target_count: 0,
+                detail,
+            });
+            continue;
+        }
         // Validate components from the volume down. A saved parent may since
         // have been replaced with a junction pointing outside the reviewed tree.
         let invalid = root
