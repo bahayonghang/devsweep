@@ -349,8 +349,20 @@ fn empty_inventory_report() -> InventoryReport {
 
 #[test]
 fn confirmed_digest_must_match_the_revalidated_snapshot() {
-    let mut plan = representative_plan();
-    plan.targets.truncate(1);
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("package.json"), "{}").unwrap();
+    std::fs::create_dir_all(root.path().join(".next/cache")).unwrap();
+    let options = ScanOptions {
+        include_projects: true,
+        include_global: false,
+        roots: vec![root.path().to_owned()],
+    };
+    let mut plan = SweepScanService
+        .full_scan_with_cancel(&options, &mut |_| {}, None)
+        .unwrap()
+        .plan;
+    assert_eq!(plan.targets.len(), 1);
+    plan.targets[0].selected_by_default = true;
     let digest = validate_scanned_plan(&plan)
         .expect("representative project target validates")
         .digest()
