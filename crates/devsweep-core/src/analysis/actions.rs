@@ -89,6 +89,10 @@ pub enum AnalyzeTrashRefusalCode {
     ChangedSinceSnapshot,
     /// The node id is unknown or the path is missing now.
     NotFound,
+    /// Clean owns this node or a descendant.
+    CleanManaged,
+    /// Incomplete live coverage for a selected directory.
+    CoverageUnknown,
 }
 
 /// One refused node.
@@ -97,6 +101,8 @@ pub enum AnalyzeTrashRefusalCode {
 pub struct AnalyzeTrashRefusalV1 {
     pub node_id: u32,
     pub reason_code: AnalyzeTrashRefusalCode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
 }
 
 /// One accepted node in the Recycle Bin plan.
@@ -365,7 +371,7 @@ fn snapshot_base(snapshot: &AnalyzeSnapshotV1) -> Result<PathBuf, AnalyzeActionE
 }
 
 /// Accepts one path component: no separators and no dot segments.
-fn plain_name(name: &str) -> bool {
+pub(super) fn plain_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
 }
 
@@ -509,6 +515,10 @@ pub(super) fn select<'a>(
     let mut seen = HashSet::new();
     let mut accepted = Vec::new();
     let mut refused = Vec::new();
+    let mut coverage = super::coverage::CleanCoverage::for_scope(&index.base);
+    if environment.profile.is_some() {
+        coverage.add_providers(&index.base);
+    }
     for &node_id in node_ids {
         if !seen.insert(node_id) {
             continue;
@@ -516,6 +526,7 @@ pub(super) fn select<'a>(
         let refuse = |reason_code| AnalyzeTrashRefusalV1 {
             node_id,
             reason_code,
+            rule_id: None,
         };
         let (node, path) = match (index.node(node_id), index.path(node_id)) {
             (Some(node), Ok(path)) => (node, path),
@@ -530,7 +541,15 @@ pub(super) fn select<'a>(
             .or_else(|| live_refusal(&path, node))
         {
             Some(code) => refused.push(refuse(code)),
-            None => accepted.push(Accepted { node, path }),
+            None => match coverage.overlapping(&path, node.kind == AnalyzeNodeKind::Directory) {
+                Ok(Some(rule)) => refused.push(AnalyzeTrashRefusalV1 {
+                    node_id,
+                    reason_code: AnalyzeTrashRefusalCode::CleanManaged,
+                    rule_id: Some(rule.into()),
+                }),
+                Ok(None) => accepted.push(Accepted { node, path }),
+                Err(()) => refused.push(refuse(AnalyzeTrashRefusalCode::CoverageUnknown)),
+            },
         }
     }
     let accepted_ids = accepted
@@ -903,6 +922,7 @@ mod tests {
         let files = fixture();
         let users = files.root.join("users");
         let node = AnalyzeNodeV1 {
+            clean_rule_id: None,
             id: 1,
             parent_id: Some(0),
             kind: AnalyzeNodeKind::Directory,

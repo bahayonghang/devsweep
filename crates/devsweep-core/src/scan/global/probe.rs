@@ -37,6 +37,7 @@ pub(super) trait ProviderProbe {
 
 pub(super) struct SystemProviderProbe {
     runner: ProcessRunner,
+    pub(super) footprints_only: bool,
     phase_deadline: Instant,
     cancel: Option<Arc<FlagCancelObserver>>,
     failure: RefCell<Option<ScanCoverageStatus>>,
@@ -47,6 +48,7 @@ impl SystemProviderProbe {
     pub(super) fn with_cancel(cancel: Option<Arc<FlagCancelObserver>>) -> Self {
         Self {
             runner: ProcessRunner::default(),
+            footprints_only: false,
             phase_deadline: Instant::now() + DEFAULT_PROVIDER_PHASE_DEADLINE,
             cancel,
             failure: RefCell::new(None),
@@ -202,6 +204,14 @@ impl ProviderProbe for SystemProviderProbe {
     }
 
     fn estimate_path_size(&self, path: &Path) -> SizeEstimate {
+        if self.footprints_only {
+            return SizeEstimate {
+                logical_bytes: None,
+                complete: false,
+                last_modified: None,
+                warnings: Vec::new(),
+            };
+        }
         estimate_tree_with_budget_and_cancel(
             path,
             crate::filesystem::DEFAULT_SIZE_ENTRY_BUDGET,

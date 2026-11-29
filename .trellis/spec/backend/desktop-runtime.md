@@ -138,3 +138,7 @@ The native batch catalogue initially checks no operation. The collapsed guidance
 ## Settings diagnostics
 
 Settings opens Doctor as a background read. CLI human output and desktop clipboard text use the same core report and bilingual catalogue. Missing storage, an ACL denial and unavailable permission evidence have distinct reason codes. A permitted access check does not prove an append. Both frontends inspect local files and version metadata without starting providers, creating audit files or taking settings locks.
+
+## Analyze storage ownership
+
+Analyze opens with the core storage overview. Home excludes the AppData roots. Nested categories report their containing row and additivity, and unknown sizes have no byte value. Opening a Clean-owned row starts a fresh Clean review and carries no selection, plan or digest. Analyze list, tree and explanation show the verified Clean rule. The shared Analyze plan checks the live selected paths and their overlap with Clean footprints again at preview and confirmation, including a selected directory whose descendant acquired a project marker after the scan.

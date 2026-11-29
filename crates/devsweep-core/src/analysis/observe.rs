@@ -126,6 +126,8 @@ pub struct AnalyzeListChildV1 {
     pub kind: AnalyzeNodeKind,
     pub bytes: u64,
     pub evidence: AnalyzeEvidence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_rule_id: Option<String>,
     pub immediate_count: u32,
     pub warnings: Vec<AnalyzeWarningClass>,
 }
@@ -170,6 +172,8 @@ pub struct AnalyzeExplainV1 {
     pub evidence: AnalyzeClassEvidence,
     /// Always false. A class does not make the node disposable.
     pub disposable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_rule_id: Option<String>,
     pub lock: AnalyzeLockReportV1,
 }
 
@@ -414,23 +418,35 @@ pub fn list_analyze_children(
     let limit = limit.clamp(1, ANALYZE_LIST_MAX_LIMIT);
     let start = usize::try_from(offset).unwrap_or(usize::MAX);
     let page = children.into_iter().skip(start).take(limit as usize);
+    let parent_path =
+        analyze_node_path(snapshot, parent_id).map_err(|_| AnalyzeObserveError::InvalidSnapshot)?;
+    let mut coverage = super::coverage::CleanCoverage::for_observation(&parent_path);
     Ok(AnalyzeListV1 {
         version: ANALYZE_OBSERVE_VERSION,
         parent_id,
         total_children,
         offset,
         limit,
-        children: page.map(child_record).collect(),
+        children: page
+            .map(|node| {
+                if !super::actions::plain_name(&node.name) {
+                    return Err(AnalyzeObserveError::InvalidSnapshot);
+                }
+                let path = parent_path.join(&node.name);
+                Ok(child_record(node, coverage.owner(&path)))
+            })
+            .collect::<Result<_, _>>()?,
     })
 }
 
-fn child_record(node: &AnalyzeNodeV1) -> AnalyzeListChildV1 {
+fn child_record(node: &AnalyzeNodeV1, rule: Option<&str>) -> AnalyzeListChildV1 {
     AnalyzeListChildV1 {
         id: node.id,
         name: node.name.clone(),
         kind: node.kind,
         bytes: node.bytes,
         evidence: node.evidence,
+        clean_rule_id: rule.map(str::to_owned),
         immediate_count: node.immediate_count,
         warnings: node.warnings.clone(),
     }
@@ -456,6 +472,9 @@ pub fn explain_analyze_node(
         class,
         evidence,
         disposable: false,
+        clean_rule_id: super::coverage::CleanCoverage::for_observation(&path)
+            .owner(&path)
+            .map(str::to_owned),
         lock: lock_report(&path),
     })
 }
@@ -1104,6 +1123,7 @@ mod tests {
 
     fn directory(id: u32, parent_id: Option<u32>, name: &str) -> AnalyzeNodeV1 {
         AnalyzeNodeV1 {
+            clean_rule_id: None,
             id,
             parent_id,
             kind: AnalyzeNodeKind::Directory,
@@ -1119,6 +1139,7 @@ mod tests {
 
     fn file(id: u32, parent_id: u32, name: &str, bytes: u64) -> AnalyzeNodeV1 {
         AnalyzeNodeV1 {
+            clean_rule_id: None,
             id,
             parent_id: Some(parent_id),
             kind: AnalyzeNodeKind::File,

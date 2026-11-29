@@ -14,8 +14,9 @@ mod ranking;
 
 pub use global::GlobalProviderScanner;
 pub use project::ProjectScanner;
+pub(crate) use project::{analyze_cargo_target, project_clean_rule_at};
 
-pub(crate) use global::resolve_executable;
+pub(crate) use global::{provider_footprints, resolve_executable};
 #[cfg(test)]
 use ranking::FRESHNESS_GUARD_RULE_ID;
 

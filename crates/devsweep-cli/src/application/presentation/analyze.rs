@@ -39,6 +39,67 @@ pub(crate) fn scan_snapshot(
     .join("\n"))
 }
 
+pub(crate) fn overview(
+    locale: Locale,
+    report: &devsweep_core::analysis::AnalyzeOverviewV1,
+) -> String {
+    use devsweep_core::{analysis::OverviewSize, presentation_settings::PresentationLanguageTag};
+    let language = match locale {
+        Locale::En => PresentationLanguageTag::En,
+        Locale::ZhCn => PresentationLanguageTag::ZhCn,
+    };
+    let mut lines = vec![
+        match locale {
+            Locale::En => "Storage overview",
+            Locale::ZhCn => "空间占用概览",
+        }
+        .into(),
+    ];
+    for row in &report.rows {
+        let amount = match row.size {
+            OverviewSize::Measured { bytes } => format_binary_bytes(bytes),
+            OverviewSize::LowerBound { bytes } => match locale {
+                Locale::En => format!("at least {}", format_binary_bytes(bytes)),
+                Locale::ZhCn => format!("至少 {}", format_binary_bytes(bytes)),
+            },
+            OverviewSize::Unknown => match locale {
+                Locale::En => "unknown",
+                Locale::ZhCn => "未知",
+            }
+            .into(),
+        };
+        let relation = if let Some(category) = row.included_in {
+            match locale {
+                Locale::En => format!("included in {}", category.label(language)),
+                Locale::ZhCn => format!("已计入{}", category.label(language)),
+            }
+        } else if row.additive {
+            match locale {
+                Locale::En => "additive",
+                Locale::ZhCn => "可相加",
+            }
+            .into()
+        } else {
+            match locale {
+                Locale::En => "separate observation",
+                Locale::ZhCn => "单独观察",
+            }
+            .into()
+        };
+        let owner = row.rule_id.as_deref().unwrap_or(row.mode.as_str());
+        let path = row
+            .path
+            .as_deref()
+            .map(|p| format!(" · {}", p.display()))
+            .unwrap_or_default();
+        lines.push(format!(
+            "{} · {amount} · {relation} · {owner}{path}",
+            row.location.label(language)
+        ));
+    }
+    lines.join("\n")
+}
+
 pub(crate) fn roots(locale: Locale, report: &AnalyzeRootsV1) -> Result<String, CatalogueError> {
     let count = report.roots.len().to_string();
     let failed = report
@@ -129,6 +190,13 @@ pub(crate) fn largest(locale: Locale, report: &AnalyzeLargestV1) -> Result<Strin
     Ok(lines.join("\n"))
 }
 
+pub(crate) fn clean_handoff(locale: Locale, rule: &str) -> String {
+    match locale {
+        Locale::En => format!("Review in Clean · {rule}"),
+        Locale::ZhCn => format!("前往清理审阅 · {rule}"),
+    }
+}
+
 pub(crate) fn list_children(
     locale: Locale,
     page: &AnalyzeListV1,
@@ -154,7 +222,13 @@ pub(crate) fn list_children(
             "analyze.cli.list.item",
             &[
                 ("bytes", bytes.as_str()),
-                ("name", child.name.as_str()),
+                (
+                    "name",
+                    &child.clean_rule_id.as_ref().map_or_else(
+                        || child.name.clone(),
+                        |rule| format!("{} · {}", child.name, clean_handoff(locale, rule)),
+                    ),
+                ),
                 ("node", node.as_str()),
             ],
             None,
@@ -178,7 +252,7 @@ pub(crate) fn explain(
         "false"
     };
     let owners = explanation.lock.owners.len().to_string();
-    Ok([
+    let mut lines = vec![
         render(
             locale,
             "analyze.cli.explain.line",
@@ -191,8 +265,11 @@ pub(crate) fn explain(
             &[("count", owners.as_str()), ("supported", supported)],
             None,
         )?,
-    ]
-    .join("\n"))
+    ];
+    if let Some(rule) = &explanation.clean_rule_id {
+        lines.push(clean_handoff(locale, rule));
+    }
+    Ok(lines.join("\n"))
 }
 
 pub(crate) fn reveal(locale: Locale, node_id: u32) -> Result<String, CatalogueError> {
@@ -230,6 +307,15 @@ pub(crate) fn trash_preview(
             &[("node", node.as_str()), ("bytes", bytes.as_str())],
             None,
         )?);
+    }
+    for row in &preview.refused {
+        if let Some(rule) = &row.rule_id {
+            lines.push(format!(
+                "#{} · {}",
+                row.node_id,
+                clean_handoff(locale, rule)
+            ));
+        }
     }
     if !preview.collapsed_node_ids.is_empty() {
         let ids = preview

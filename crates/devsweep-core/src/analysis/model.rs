@@ -144,6 +144,9 @@ impl AnalyzeSnapshotV1 {
         ));
         for node in &self.nodes {
             total = total.saturating_add(string_owned_bytes(node.name.capacity()));
+            if let Some(rule) = &node.clean_rule_id {
+                total = total.saturating_add(string_owned_bytes(rule.capacity()));
+            }
             total = total.saturating_add(vec_owned_bytes(
                 size_of::<AnalyzeWarningClass>(),
                 node.warnings.capacity(),
@@ -187,6 +190,9 @@ pub struct AnalyzeNodeV1 {
     pub kind: AnalyzeNodeKind,
     /// Final path component. Full paths stay on the root identity.
     pub name: String,
+    /// Clean rule observed at scan time. Actions always recheck live evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_rule_id: Option<String>,
     /// Lower-bound owned bytes for this node and represented descendants.
     pub bytes: u64,
     /// Represented immediate children.

@@ -144,6 +144,22 @@ impl AnalyzeWindow {
     /// the CLI does. A successful move marks the snapshot stale so a second
     /// confirm cannot reuse it.
     pub fn execute_confirmed(&mut self, locale: Locale) -> Result<String, String> {
+        self.execute_confirmed_with(locale, |plan, digest| {
+            devsweep_core::analysis::execute_analyze_trash_plan(plan, digest, true, None)
+        })
+    }
+
+    pub(crate) fn execute_confirmed_with(
+        &mut self,
+        locale: Locale,
+        execute: impl FnOnce(
+            &AnalyzeTrashPlanV1,
+            &str,
+        ) -> Result<
+            devsweep_core::analysis::AnalyzeTrashStrictReportV1,
+            AnalyzeSavedError,
+        >,
+    ) -> Result<String, String> {
         let (Some(plan), Some(digest)) = (self.recycle_plan.clone(), self.recycle_digest.clone())
         else {
             let error = AnalyzeSavedError::EmptySelection;
@@ -157,7 +173,7 @@ impl AnalyzeWindow {
             self.recycle_line = Some(line.clone());
             return Err(line);
         }
-        match devsweep_core::analysis::execute_analyze_trash_plan(&plan, &digest, true, None) {
+        match execute(&plan, &digest) {
             Ok(report) => {
                 let failed = report.report.as_ref().map_or(0, |item| item.failed);
                 self.stale = true;
@@ -401,27 +417,48 @@ impl AnalyzeWindow {
         };
         match preview_analyze_trash_plan(&plan) {
             Ok(preview) => {
-                if let Some(refused) = preview.refused.first() {
+                let refused = preview
+                    .refused
+                    .iter()
+                    .map(|row| {
+                        let rule = row
+                            .rule_id
+                            .as_ref()
+                            .map(|id| format!(" · {id}"))
+                            .unwrap_or_default();
+                        format!(
+                            "{} #{}{rule}",
+                            refusal_label(locale, row.reason_code),
+                            row.node_id
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if preview.items.is_empty() {
                     let line = format!(
-                        "{} · {} #{}",
-                        copy::pick(locale, "Selection refused", "所选项无法移入回收站"),
-                        refusal_label(locale, refused.reason_code),
-                        refused.node_id
+                        "{} · {refused}",
+                        copy::pick(locale, "Selection refused", "所选项无法移入回收站")
                     );
                     self.recycle_line = Some(line.clone());
                     return Err(line);
                 }
+                let accepted = preview
+                    .items
+                    .iter()
+                    .map(|item| item.node_id.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
                 self.recycle_plan = Some(plan);
                 self.recycle_digest = Some(preview.digest.clone());
-                self.recycle_line = Some(format!(
-                    "{} {} | {}",
+                let mut line = format!(
+                    "{} {accepted} | {}",
                     copy::pick(locale, "recycle", "回收节点"),
-                    ids.iter()
-                        .map(|id| id.to_string())
-                        .collect::<Vec<_>>()
-                        .join(","),
                     preview.digest
-                ));
+                );
+                if !refused.is_empty() {
+                    line.push_str(&format!(" | {refused}"));
+                }
+                self.recycle_line = Some(line);
                 Ok(())
             }
             Err(error) => {
@@ -541,6 +578,8 @@ pub fn refusal_label(
         AnalysisRoot => ("Scan root", "扫描根目录"),
         ReparsePoint => ("Reparse point", "重解析点"),
         ChangedSinceSnapshot => ("Changed since the scan", "扫描后已发生变化"),
+        CleanManaged => ("Review in Clean", "前往清理审阅"),
+        CoverageUnknown => ("Contents could not be verified", "无法核实目录内容"),
         NotFound => ("Item is missing", "项目已不存在"),
     };
     copy::pick(locale, en, zh)

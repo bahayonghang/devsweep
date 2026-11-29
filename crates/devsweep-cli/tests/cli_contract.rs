@@ -75,6 +75,232 @@ fn optimize_repeat_flags_save_order_and_require_explicit_run_authority() {
 }
 
 #[test]
+fn analyze_overview_reports_disjoint_totals_old_downloads_and_review_destinations() {
+    use std::time::{Duration, SystemTime};
+    let fixture = TempDir::new().unwrap();
+    let home = fixture.path().join("Home");
+    let local = home.join("AppData/Local");
+    let roaming = home.join("AppData/Roaming");
+    let temp = local.join("Temp");
+    for path in [
+        &temp,
+        &roaming,
+        &home.join("Downloads"),
+        &home.join(".m2/repository"),
+        &home.join(".codex"),
+    ] {
+        fs::create_dir_all(path).unwrap();
+    }
+    for (path, bytes) in [
+        ("ordinary", 3),
+        ("Downloads/old.msi", 11),
+        ("Downloads/current.msi", 5),
+        (".codex/config", 7),
+        (".m2/repository/item", 13),
+        ("AppData/Local/Temp/data", 17),
+        ("AppData/Local/wsl/distro/ext4.vhdx", 19),
+        ("Documents/Hyper-V/Virtual Hard Disks/image.vhdx", 23),
+        ("Documents/Hyper-V/Virtual Hard Disks/notes.txt", 29),
+    ] {
+        let path = home.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![0u8; bytes]).unwrap();
+    }
+    let old = home.join("Downloads/old.msi");
+    fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(91 * 86_400))
+        .unwrap();
+    let run = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_devsweep"));
+        for (key, _) in std::env::vars_os() {
+            if !["SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT"]
+                .iter()
+                .any(|keep| key.eq_ignore_ascii_case(keep))
+            {
+                command.env_remove(key);
+            }
+        }
+        command
+            .args(args)
+            .env("USERPROFILE", &home)
+            .env("HOME", &home)
+            .env("APPDATA", &roaming)
+            .env("LOCALAPPDATA", &local)
+            .env("CARGO_HOME", home.join("absent-cargo"))
+            .env("TEMP", &temp)
+            .env("TMP", &temp)
+            .env("TMPDIR", &temp)
+            .env("PATH", fixture.path().join("no-tools"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let json = run(&["analyze", "overview", "--format", "json"]);
+    assert!(json.status.success(), "{}", stderr(&json));
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(value["command"], "analyze.overview");
+    let rows = value["data"]["rows"].as_array().unwrap();
+    let zh = run(&[
+        "--language",
+        "zh-CN",
+        "analyze",
+        "overview",
+        "--format",
+        "json",
+    ]);
+    assert!(zh.status.success(), "{}", stderr(&zh));
+    let zh: serde_json::Value = serde_json::from_slice(&zh.stdout).unwrap();
+    let stable = |data: &serde_json::Value| {
+        let mut snapshot = data.clone();
+        for row in snapshot["data"]["rows"].as_array_mut().unwrap() {
+            if row["location"] == "recycle_bin" {
+                // Windows reports live shell usage across volumes between subprocesses.
+                row["size"] = serde_json::Value::Null;
+            }
+        }
+        snapshot
+    };
+    assert_eq!(stable(&value), stable(&zh));
+    let row = |kind: &str| rows.iter().find(|r| r["location"] == kind).unwrap();
+    assert_eq!(row("home")["size"]["bytes"], 91);
+    assert_eq!(row("app_data")["size"]["bytes"], 36);
+    assert_eq!(
+        row("old_downloads")["size"],
+        serde_json::json!({"status":"lower_bound","bytes":11})
+    );
+    assert_eq!(row("old_downloads")["included_in"], "home");
+    assert_eq!(row("old_downloads")["additive"], false);
+    assert_eq!(row("user_temp")["included_in"], "app_data");
+    assert_eq!(row("wsl_disk")["size"]["bytes"], 19);
+    assert_eq!(row("hyper_v_disk")["size"]["bytes"], 23);
+    assert_eq!(row("ai_home")["size"]["bytes"], 7);
+    assert_eq!(row("package_cache")["mode"], "clean");
+    assert!(rows.iter().all(|r| {
+        !r["path"]
+            .as_str()
+            .is_some_and(|p| p.contains("absent-cargo"))
+    }));
+    assert!(
+        rows.iter()
+            .all(|r| r.get("action").is_none() && r.get("digest").is_none())
+    );
+    #[cfg(windows)]
+    assert_eq!(row("recycle_bin")["mode"], "status");
+    for (language, title, age) in [
+        ("en", "Storage overview", "at least"),
+        ("zh-CN", "空间占用概览", "至少"),
+    ] {
+        let output = run(&["--language", language, "analyze", "overview"]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let rendered = stdout(&output);
+        assert!(
+            rendered.contains(title) && rendered.contains(age),
+            "{rendered}"
+        );
+    }
+    assert!(old.is_file());
+
+    let work = home.join("Projects");
+    fs::create_dir_all(work.join("valid/node_modules/pkg")).unwrap();
+    fs::write(work.join("valid/package.json"), "{}").unwrap();
+    fs::create_dir_all(work.join("ordinary/node_modules")).unwrap();
+    let scan = run(&[
+        "analyze",
+        "scan",
+        "--root",
+        work.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert!(scan.status.success(), "{}", stderr(&scan));
+    let saved = fixture.path().join("analysis.json");
+    fs::write(&saved, &scan.stdout).unwrap();
+    let source = saved.to_str().unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    let nodes = value["data"]["nodes"].as_array().unwrap();
+    let find = |parent: u64, name: &str| {
+        nodes
+            .iter()
+            .find(|n| n["parent_id"] == parent && n["name"] == name)
+            .unwrap()
+    };
+    let valid = find(0, "valid")["id"].as_u64().unwrap();
+    let ordinary = find(0, "ordinary")["id"].as_u64().unwrap();
+    let covered = find(valid, "node_modules");
+    let plain = find(ordinary, "node_modules");
+    assert_eq!(covered["clean_rule_id"], "node.node_modules");
+    assert!(plain.get("clean_rule_id").is_none());
+    let (valid, covered) = (valid.to_string(), covered["id"].to_string());
+    for (verb, node) in [("list", valid.as_str()), ("explain", covered.as_str())] {
+        for (lang, hint) in [("en", "Review in Clean"), ("zh-CN", "前往清理审阅")] {
+            let out = run(&[
+                "--language",
+                lang,
+                "analyze",
+                verb,
+                "--snapshot",
+                source,
+                "--node",
+                node,
+            ]);
+            assert!(
+                out.status.success()
+                    && stdout(&out).contains(hint)
+                    && stdout(&out).contains("node.node_modules"),
+                "{}",
+                stdout(&out)
+            );
+        }
+    }
+    #[cfg(windows)]
+    {
+        let plain = plain["id"].to_string();
+        let output = fixture.path().join("trash.json");
+        let output = output.to_str().unwrap();
+        let created = run(&[
+            "analyze",
+            "trash-plan",
+            "--snapshot",
+            source,
+            "--select",
+            &covered,
+            "--select",
+            &valid,
+            "--select",
+            &plain,
+            "--output",
+            output,
+        ]);
+        assert!(created.status.success(), "{}", stderr(&created));
+        let plan: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+        assert_eq!(plan["refused"].as_array().unwrap().len(), 2);
+        let preview = run(&[
+            "analyze",
+            "trash-preview",
+            "--plan",
+            output,
+            "--format",
+            "json",
+        ]);
+        assert!(preview.status.success(), "{}", stderr(&preview));
+        let result: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+        assert_eq!(result["data"]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(result["data"]["items"][0]["node_id"].to_string(), plain);
+        assert!(
+            result["data"]["refused"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["reason_code"] == "clean_managed"
+                    && row["rule_id"] == "node.node_modules")
+        );
+    }
+}
+
+#[test]
 fn analyze_largest_ranks_retained_files_and_reports_snapshot_coverage() {
     let fixture = TempDir::new().unwrap();
     let root = fixture.path().join("rank");

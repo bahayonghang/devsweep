@@ -70,6 +70,30 @@ impl Default for GlobalProviderScanner {
     }
 }
 
+/// Query existing Clean provider resolvers without sizing any cache tree.
+pub(crate) fn provider_footprints() -> Vec<(PathBuf, &'static str)> {
+    let mut probe = SystemProviderProbe::with_cancel(None);
+    probe.footprints_only = true;
+    let report = scan_outcome_with_probe(&probe, None, &mut |_| {});
+    let catalogue = crate::rules::rule_catalogue();
+    report
+        .plan
+        .targets
+        .into_iter()
+        .filter_map(|target| {
+            let path = target.path?;
+            let rule = target.evidence.iter().find_map(|e| match e {
+                Evidence::RuleMatched { rule_id } => catalogue
+                    .iter()
+                    .find(|doc| doc.id == rule_id)
+                    .map(|doc| doc.id),
+                _ => None,
+            })?;
+            Some((path, rule))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 fn scan_with_probe(probe: &impl ProviderProbe) -> CleanupPlan {
     scan_with_probe_and_progress(probe, None, &mut |_| {})

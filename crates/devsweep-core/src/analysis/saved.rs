@@ -71,6 +71,9 @@ pub struct AnalyzeTrashPlanV1 {
     pub selected_node_ids: Vec<u32>,
     pub root_identity_sha256: String,
     pub selected_bindings: Vec<AnalyzeSelectedBindingV1>,
+    /// Initial refusals for review; preview and execution independently observe the selection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<AnalyzeTrashRefusalV1>,
 }
 
 /// Strict preview. `digest` binds the saved plan and the live Clean digest.
@@ -215,7 +218,11 @@ pub fn plan_analyze_trash(
     if !cfg!(windows) {
         return Err(AnalyzeSavedError::Unsupported);
     }
-    plan_saved_with(snapshot, node_ids)
+    plan_saved_for(
+        snapshot,
+        node_ids,
+        &TrashEnvironment::production().map_err(map_action)?,
+    )
 }
 
 /// Re-observes a saved plan and returns the strict digest.
@@ -263,9 +270,18 @@ pub fn reveal_saved_analyze_node(
     super::reveal_analyze_node(snapshot, node_id).map_err(map_action)
 }
 
+#[cfg(test)]
 fn plan_saved_with(
     snapshot: &AnalyzeSnapshotV1,
     node_ids: &[u32],
+) -> Result<AnalyzeTrashPlanV1, AnalyzeSavedError> {
+    plan_saved_for(snapshot, node_ids, &TrashEnvironment::default())
+}
+
+fn plan_saved_for(
+    snapshot: &AnalyzeSnapshotV1,
+    node_ids: &[u32],
+    environment: &TrashEnvironment,
 ) -> Result<AnalyzeTrashPlanV1, AnalyzeSavedError> {
     validate_selection(node_ids)?;
     validate_saved_snapshot(snapshot)?;
@@ -312,6 +328,9 @@ fn plan_saved_with(
         operation_id: next_operation_id(),
         snapshot: snapshot.clone(),
         selected_node_ids: node_ids.to_vec(),
+        refused: select(environment, snapshot, node_ids)
+            .map_err(map_action)?
+            .1,
         root_identity_sha256,
         selected_bindings,
     })
@@ -540,7 +559,10 @@ fn strict_digest(plan: &AnalyzeTrashPlanV1, view: &PlanView) -> Result<String, A
     let refused = view
         .refused
         .iter()
-        .map(|refusal| (refusal.node_id, refusal.reason_code))
+        .map(|refusal| match &refusal.rule_id {
+            Some(rule) => serde_json::json!([refusal.node_id, refusal.reason_code, rule]),
+            None => serde_json::json!([refusal.node_id, refusal.reason_code]),
+        })
         .collect::<Vec<_>>();
     let accepted = view
         .items
@@ -925,6 +947,114 @@ mod tests {
                     .is_ok_and(|path| paths_equal(&path, &wanted))
             })
             .unwrap_or_else(|| panic!("missing {relative}"))
+    }
+
+    #[test]
+    fn clean_owned_node_and_selected_parent_stay_out_of_analyze_trash() {
+        let (_temp, root, environment) = fixture();
+        let project = root.join("project");
+        fs::create_dir_all(project.join("node_modules/pkg")).unwrap();
+        fs::write(project.join("package.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("plain/node_modules")).unwrap();
+        let snapshot = snapshot(&root);
+        let selected: Vec<_> = ["project/node_modules", "project", "plain/node_modules"]
+            .iter()
+            .map(|p| id_of(&snapshot, p))
+            .collect();
+        let plan = plan_saved_with(&snapshot, &selected).unwrap();
+        let (preview, _) = preview_saved_with(&environment, &plan).unwrap();
+        assert_eq!(
+            preview
+                .items
+                .iter()
+                .map(|item| item.node_id)
+                .collect::<Vec<_>>(),
+            vec![selected[2]]
+        );
+        assert_eq!(plan.refused.len(), 2);
+        assert_eq!(
+            snapshot.nodes[selected[0] as usize]
+                .clean_rule_id
+                .as_deref(),
+            Some("node.node_modules")
+        );
+        assert_eq!(snapshot.nodes[selected[2] as usize].clean_rule_id, None);
+        let page = crate::analysis::list_analyze_children(&snapshot, selected[1], 0, 100).unwrap();
+        assert_eq!(
+            page.children
+                .iter()
+                .find(|c| c.id == selected[0])
+                .unwrap()
+                .clean_rule_id
+                .as_deref(),
+            Some("node.node_modules")
+        );
+        assert_eq!(
+            crate::analysis::explain_analyze_node(&snapshot, selected[2])
+                .unwrap()
+                .clean_rule_id,
+            None
+        );
+        let trash = RecordingTrash::default();
+        let executor = Executor::new(crate::execution::ProcessCommandRunner::new(), trash.clone());
+        let report = execute_saved_with(
+            &environment,
+            &executor,
+            Some(root.join("audit.jsonl")),
+            &plan,
+            &preview.digest,
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(report.moved_node_ids, vec![selected[2]]);
+        assert!(root.join("project/node_modules/pkg").is_dir());
+        let refused = serde_json::to_value(preview.refused).unwrap();
+        for id in &selected[..2] {
+            let row = refused
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["node_id"] == *id)
+                .unwrap();
+            assert_eq!(row["reason_code"], "clean_managed");
+            assert_eq!(row["rule_id"], "node.node_modules");
+        }
+    }
+
+    #[test]
+    fn clean_marker_added_below_selected_parent_invalidates_the_preview() {
+        let (_temp, root, environment) = fixture();
+        let nested = root.join("selection/nested");
+        fs::create_dir_all(nested.join("node_modules")).unwrap();
+        let snap = snapshot(&root);
+        let selection = id_of(&snap, "selection");
+        let plan = plan_saved_with(&snap, &[selection]).unwrap();
+        let (preview, _) = preview_saved_with(&environment, &plan).unwrap();
+        assert_eq!(preview.items.len(), 1);
+        fs::write(nested.join("package.json"), "{}").unwrap();
+        let (latest, _) = preview_saved_with(&environment, &plan).unwrap();
+        assert!(latest.items.is_empty());
+        assert_eq!(
+            latest.refused[0].rule_id.as_deref(),
+            Some("node.node_modules")
+        );
+        let trash = RecordingTrash::default();
+        let executor = Executor::new(crate::execution::ProcessCommandRunner::new(), trash.clone());
+        assert!(matches!(
+            execute_saved_with(
+                &environment,
+                &executor,
+                Some(root.join("audit.jsonl")),
+                &plan,
+                &preview.digest,
+                true,
+                None
+            ),
+            Err(AnalyzeSavedError::StaleConfirmation)
+        ));
+        assert!(trash.moved.lock().unwrap().is_empty());
+        assert!(nested.join("package.json").is_file());
     }
 
     #[derive(Default, Clone)]
