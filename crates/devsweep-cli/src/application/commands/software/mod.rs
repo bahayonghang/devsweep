@@ -12,6 +12,8 @@ use crate::i18n::{Locale, catalogue};
 mod execution;
 mod inventory;
 mod leftovers;
+#[cfg(windows)]
+mod msi_console;
 mod startup;
 mod updates;
 

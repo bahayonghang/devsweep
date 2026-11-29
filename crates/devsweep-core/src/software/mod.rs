@@ -35,9 +35,9 @@ pub use audit::{
 pub use evidence::validated_installed_on;
 pub use execution::{
     AdapterOutcome, MSIX_CANCEL_GRACE, MSIX_MONITOR_TIMEOUT, MSIX_REQUERY_OFFSETS,
-    MsiExecutionEvidenceV1, MsiInterruption, MsiProcessEvidenceV1, SOFTWARE_AUDIT_VERSION,
-    SOFTWARE_EXECUTION_VERSION, SoftwareActionOutcomeV1, SoftwareAuditError,
-    SoftwareAuditErrorCode, SoftwareAuditRecordV1, SoftwareAuditRequeryResult,
+    MsiExecutionEvidenceV1, MsiInterruption, MsiProcessEvidenceV1, MsiWaitProgress,
+    SOFTWARE_AUDIT_VERSION, SOFTWARE_EXECUTION_VERSION, SoftwareActionOutcomeV1,
+    SoftwareAuditError, SoftwareAuditErrorCode, SoftwareAuditRecordV1, SoftwareAuditRequeryResult,
     SoftwareAuditStatusCode, SoftwareAuditTransition, SoftwareExecutionError,
     SoftwareExecutionOutcome, SoftwareExecutionReportV1, SoftwareExecutionRequest,
     SoftwareExecutor, SoftwareInstalledState, SoftwareRebootEvidence, ValidatedSoftwareAction,

@@ -107,11 +107,18 @@ impl ProcessAdapter for NativeProcess {
     }
 }
 
+pub(super) struct PreparedMsi {
+    registration: MsiRegistrationBinding,
+    tool: BoundFile,
+    product_code: String,
+}
+
 #[derive(Clone)]
 pub(super) struct MsiRuntime {
     pub registrations: Arc<dyn RegistrationProvider>,
     pub tool: Arc<dyn ToolResolver>,
     pub process: Arc<dyn ProcessAdapter>,
+    pub wait: Arc<dyn super::msi_wait::InstallerWait>,
 }
 impl Default for MsiRuntime {
     fn default() -> Self {
@@ -119,41 +126,43 @@ impl Default for MsiRuntime {
             registrations: Arc::new(NativeRegistration),
             tool: Arc::new(NativeTool),
             process: Arc::new(NativeProcess),
+            wait: Arc::new(super::msi_wait::NativeInstaller),
         }
     }
 }
 impl MsiRuntime {
+    pub(super) fn prepare(&self, action: &ValidatedSoftwareAction) -> Result<PreparedMsi, ()> {
+        let expected = action.msi_registration.as_ref().ok_or(())?;
+        let mut registration = self.registrations.bind(&action.identity)?;
+        let tool = self.tool.bind()?;
+        registration.evidence.tool_digest = tool.digest.clone();
+        let SoftwareIdentity::Msi { product_code, .. } = &action.identity else {
+            return Err(());
+        };
+        if !valid_evidence(expected) || &registration.evidence != expected {
+            return Err(());
+        }
+        Ok(PreparedMsi {
+            registration,
+            tool,
+            product_code: product_code.clone(),
+        })
+    }
+
     pub(super) fn remove(
         &self,
-        action: &ValidatedSoftwareAction,
+        prepared: PreparedMsi,
         cancel: Option<&Arc<FlagCancelObserver>>,
         timeout: Duration,
     ) -> AdapterEvidence {
-        let refused = || AdapterEvidence {
-            msi_result: Some(MsiProcessEvidenceV1 {
-                exit_code: None,
-                interruption: Some(MsiInterruption::StatusUnavailable),
-            }),
-            ..AdapterEvidence::unfinished(SoftwareAuditErrorCode::AdapterDispatchFailed)
-        };
-        let Some(expected) = &action.msi_registration else {
-            return refused();
-        };
-        let (Ok(mut registration), Ok(tool)) =
-            (self.registrations.bind(&action.identity), self.tool.bind())
-        else {
-            return refused();
-        };
-        registration.evidence.tool_digest = tool.digest.clone();
-        if !valid_evidence(expected) || &registration.evidence != expected {
-            return refused();
-        }
-        let SoftwareIdentity::Msi { product_code, .. } = &action.identity else {
-            return refused();
-        };
+        let PreparedMsi {
+            registration,
+            tool,
+            product_code,
+        } = prepared;
         let args = [
             "/x".to_string(),
-            product_code.clone(),
+            product_code,
             "/qn".to_string(),
             "/norestart".to_string(),
         ];

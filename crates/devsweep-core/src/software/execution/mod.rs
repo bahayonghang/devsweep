@@ -20,6 +20,8 @@ use super::{
 use crate::process::{CancelObserver, FlagCancelObserver};
 
 pub(super) mod msi;
+mod msi_wait;
+pub use msi_wait::MsiWaitProgress;
 mod msix;
 mod provider;
 
@@ -326,6 +328,8 @@ pub enum SoftwareExecutionError {
     AuditAfterDispatch(SoftwareAuditError),
     ConfirmationRequired,
     LiveRevalidationUnavailable,
+    MsiWaitTimedOut,
+    MsiWaitUnavailable,
     PermitPoisoned,
     CrashInjected(&'static str),
 }
@@ -340,6 +344,12 @@ impl fmt::Display for SoftwareExecutionError {
             Self::Audit(error) => error.fmt(formatter),
             Self::ConfirmationRequired => {
                 formatter.write_str("Software execution requires explicit confirmation")
+            }
+            Self::MsiWaitTimedOut => {
+                formatter.write_str("Windows Installer remained busy for ten minutes")
+            }
+            Self::MsiWaitUnavailable => {
+                formatter.write_str("Windows Installer activity could not be verified")
             }
             Self::LiveRevalidationUnavailable => {
                 formatter.write_str("Software live revalidation is unavailable")
@@ -356,6 +366,8 @@ impl std::error::Error for SoftwareExecutionError {
             Self::Plan(error) => Some(error),
             Self::Audit(error) | Self::AuditAfterDispatch(error) => Some(error),
             Self::ConfirmationRequired
+            | Self::MsiWaitTimedOut
+            | Self::MsiWaitUnavailable
             | Self::LiveRevalidationUnavailable
             | Self::PermitPoisoned
             | Self::CrashInjected(_) => None,
@@ -424,6 +436,14 @@ impl SoftwareExecutor {
         &self,
         request: SoftwareExecutionRequest<'_>,
     ) -> Result<SoftwareExecutionReportV1, SoftwareExecutionError> {
+        self.execute_with_msi_progress(request, |_| {})
+    }
+
+    pub fn execute_with_msi_progress(
+        &self,
+        request: SoftwareExecutionRequest<'_>,
+        mut progress: impl FnMut(MsiWaitProgress),
+    ) -> Result<SoftwareExecutionReportV1, SoftwareExecutionError> {
         if !request.confirmed {
             return Err(SoftwareExecutionError::ConfirmationRequired);
         }
@@ -455,7 +475,40 @@ impl SoftwareExecutor {
 
         let mut outcomes = Vec::with_capacity(actions.len());
         for action in &actions {
-            outcomes.push(self.execute_one(&mut journal, action, request.cancel.as_ref())?);
+            if action.msi_registration.is_some()
+                && msi_wait::wait(
+                    self.msi.wait.as_ref(),
+                    request.cancel.as_deref(),
+                    &mut progress,
+                )?
+            {
+                // MSI selections are single-item. Rebuild the same preview,
+                // including eligibility, expiry and the original digest.
+                let live = self.live_inventory.inventory()?;
+                let preview =
+                    preview_selection_plan_live(request.plan, &live, unix_ms(SystemTime::now()))?;
+                validate_preview_digest(&preview, request.expected_preview_digest)?;
+            }
+            let prepared = if action.msi_registration.is_some()
+                && !request
+                    .cancel
+                    .as_ref()
+                    .is_some_and(|flag| flag.is_cancel_requested())
+            {
+                Some(
+                    self.msi
+                        .prepare(action)
+                        .map_err(|()| SoftwarePlanError::StaleSelection(action.id.clone()))?,
+                )
+            } else {
+                None
+            };
+            outcomes.push(self.execute_one(
+                &mut journal,
+                action,
+                request.cancel.as_ref(),
+                prepared,
+            )?);
         }
         Ok(SoftwareExecutionReportV1 {
             version: SOFTWARE_EXECUTION_VERSION,
@@ -489,6 +542,7 @@ impl SoftwareExecutor {
         journal: &mut SoftwareAuditJournal,
         action: &ValidatedSoftwareAction,
         cancel: Option<&Arc<FlagCancelObserver>>,
+        prepared_msi: Option<msi::PreparedMsi>,
     ) -> Result<SoftwareActionOutcomeV1, SoftwareExecutionError> {
         let operation_id = next_operation_id();
         let mut msi_evidence =
@@ -565,8 +619,9 @@ impl SoftwareExecutor {
             ));
         }
 
-        let adapter = if action.msi_registration.is_some() {
-            self.msi.remove(action, cancel, self.timing.monitor_timeout)
+        let adapter = if let Some(prepared) = prepared_msi {
+            self.msi
+                .remove(prepared, cancel, self.timing.monitor_timeout)
         } else if action.launch.is_some() {
             self.fixture_adapter.start(action, cancel, self.timing)
         } else {

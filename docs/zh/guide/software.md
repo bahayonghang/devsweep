@@ -2,7 +2,7 @@
 
 软件模式在不把显示名称、发布者文本、注册表卸载字符串或安装路径提升为清理权限的前提下，收集已安装软件证据。请以标准用户运行；此流程不会请求管理员权限。
 
-Software V1 仅允许选择精确标识、状态正常的当前用户 MSIX。所有 MSI 与 ARP 条目仍可查看，但必须手动处理，其中包括计算机级和用户级 MSI 上下文。每一行都会明确标注“报告估计”“实测安装位置”“部分下限”或“未知”大小。由于 V1 没有受支持的精确来源，最近使用时间始终显示为未知。
+可卸载状态正常的当前用户 MSIX，以及已核实登记、缓存安装包和系统工具的当前用户非托管 MSI。其他 MSI 上下文和普通 ARP 条目需要手动管理。每一行都会明确标注“报告估计”“实测安装位置”“部分下限”或“未知”大小。由于 V1 没有受支持的精确来源，最近使用时间始终显示为未知。
 
 Software 与 Clean 使用同一条授权链：
 
@@ -16,7 +16,7 @@ devsweep software plan --inventory inventory.json --select SOFTWARE_ID --output 
 devsweep software preview --plan software-plan.json
 ```
 
-从 V1 清单信封中的 `data.entries[].id` 读取 `SOFTWARE_ID`。只有符合条件的当前用户 MSIX 标识可以进入计划。
+从 V1 清单信封中的 `data.entries[].id` 读取 `SOFTWARE_ID`。每份 MSI 计划可选择一个符合条件的产品。
 
 卸载不可逆。DevSweep 无法还原或重新安装已移除的软件。清单中的大小是证据，不代表卸载后必然释放同等容量。用 `--help` 核对契约；不要把 uninstall 当作首次运行或文档检查命令：
 
@@ -26,6 +26,8 @@ devsweep software uninstall --plan software-plan.json --preview-digest sha256:DI
 ```
 
 每个精确标识只会得到一个封闭终态：已移除、需要重启、仍存在、失败或分派后未知；分派前取消单独记录。应用重启后会根据软件审计日志重新查询中断的分派，不会再次执行移除。日志只写入 `%LOCALAPPDATA%\DevSweep\audit\v1\software.jsonl`。不会使用或导入遗留的 `%APPDATA%\devsweep\audit.jsonl`。
+
+Windows Installer 正忙时，MSI 卸载最多等待十分钟。命令行人类模式在标准错误流显示已等待时间，可按 Ctrl+C 或在桌面审阅中取消。JSON 标准输出只有一份结果文档。等待结束后会重新校验实时预览、登记和系统工具。超时、取消、无法判断状态或授权变化都会阻止派发。若实际派发后收到退出码 1618，记录为卸载失败，不重试。
 
 在原生构建中验证卸载前，必须使用由用户确认的可丢弃 MSIX 目标。清单与预览是只读操作；不得随意选择已安装软件作为卸载测试目标。
 

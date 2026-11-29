@@ -8,8 +8,8 @@ roadmap. Rejected actions stay rejected.
 | Clean scan | CLI / TUI / Desktop | Observation only | Plan candidates + health | Dry-run by default. JSON is not executable. |
 | Clean plan / preview | CLI / TUI / Desktop | Saved v2 plan + live digest | Digest, no side effects | Inspect-only rows cannot be selected. |
 | Clean execute | CLI / TUI / Desktop | Plan + digest + `--confirm` | Trash or trusted command | Permanent delete is disabled. Recycle Bin emptying is outside DevSweep. |
-| Software inventory | CLI / TUI / Desktop | Read-only tagged inventory | Partial/available sources | ARP/MSI remain manual. Last-used is unknown. |
-| Software uninstall | CLI / TUI / Desktop | Exact current-user MSIX + digest + confirm | Closed five terminals | No MSI execute, no vendor strings, no elevation. |
+| Software inventory | CLI / TUI / Desktop | Read-only tagged inventory | Partial/available sources | Ordinary ARP, managed and machine MSI are manual. Last-used is unknown. |
+| Software uninstall | CLI / TUI / Desktop | Exact current-user MSIX or verified current-user unmanaged MSI + live digest + confirm | Pre-dispatch refusal or one audited terminal result | MSI waits up to ten minutes for Installer idle, then rechecks authority. A dispatched 1618 is failure. Ordinary ARP uses Installed apps; no vendor strings or elevation. |
 | Software update check | Desktop | Read-only `winget upgrade --disable-interactivity` through `ProcessRunner` | Rows or `unavailable` + stable reason | No agreement flag, no upgrade run. Unknown output is never an empty success. |
 | Software startup toggle | Desktop | Current-user entry + explicit switch | Re-read state + Software audit record | Writes only the current-user `Explorer\StartupApproved` value. HKLM rows are view-only. No entry is deleted. |
 | Software leftover move | CLI and Desktop | Succeeded uninstall audit + leftover plan digest + confirm | Moved to the Recycle Bin + audit record | Name matches start unselected. Review shows protected paths, saved games, virtual disks, Steam libraries and incomplete checks as read-only. Recheck exclusions before each move. |

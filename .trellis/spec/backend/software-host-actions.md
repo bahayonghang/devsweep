@@ -78,6 +78,7 @@ execution permission.
 - Reacquire registration/restriction/package/tool evidence for preview and
   immediately before dispatch. Changes invalidate the live digest. Current
   GUID/SID/context queries cannot be replaced by the MSIX string-only query.
+- Before MSI dispatch, observe the existence of `Global\_MSIExecute` without acquiring it. Only an absent mutex proves idle. Wait with a monotonic ten-minute deadline and the existing cancel flag. After a busy wait, rebuild the live preview and compare its digest. Rebind registration and system tool before writing `dispatch_started`. Timeout, cancellation, unavailable state or stale authority starts no process. A dispatched 1618 stays a failure with its numeric exit code and is never retried.
 - MSI has its own terminal classifier and journal validation. Preserve legacy
   MSIX interpretation; do not reuse its absent-registration shortcut for new MSI
   evidence. Recovery can query identity but never repeat removal.

@@ -208,6 +208,8 @@ fn execution_error(error: SoftwareExecutionError) -> String {
     match error {
         SoftwareExecutionError::Plan(error) => return plan_error(error),
         SoftwareExecutionError::ConfirmationRequired => "confirmation_required",
+        SoftwareExecutionError::MsiWaitTimedOut => "msi_wait_timed_out",
+        SoftwareExecutionError::MsiWaitUnavailable => "msi_wait_unavailable",
         SoftwareExecutionError::LiveRevalidationUnavailable => "software_revalidation_unavailable",
         SoftwareExecutionError::Audit(_) => "audit_unavailable",
         SoftwareExecutionError::AuditAfterDispatch(_)

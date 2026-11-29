@@ -7,7 +7,7 @@ use std::{
 };
 
 use devsweep_core::software::{
-    SoftwareAuditError, SoftwareExecutionError, SoftwareExecutionOutcome,
+    MsiWaitProgress, SoftwareAuditError, SoftwareExecutionError, SoftwareExecutionOutcome,
     SoftwareExecutionReportV1, SoftwareExecutionRequest, SoftwareExecutor, SoftwareInventorySource,
     SoftwarePreviewV1, SoftwareSelectionPlanV1, inventory_software, preview_selection_plan_live,
 };
@@ -55,8 +55,19 @@ pub(super) fn run_uninstall(
     locale: Locale,
     cli: &Cli,
 ) -> Result<(), ApplicationError> {
-    run_uninstall_with(command, locale, cli, |request| {
-        SoftwareExecutor::default().execute(request)
+    run_uninstall_with(command, locale, cli, |request, progress| {
+        #[cfg(windows)]
+        let mut console = super::msi_console::WaitCancellation::default();
+        #[cfg(windows)]
+        let request = SoftwareExecutionRequest {
+            cancel: Some(console.flag.clone()),
+            ..request
+        };
+        SoftwareExecutor::default().execute_with_msi_progress(request, |event| {
+            #[cfg(windows)]
+            console.observe(event);
+            progress(event);
+        })
     })
 }
 
@@ -66,6 +77,7 @@ fn run_uninstall_with(
     cli: &Cli,
     execute: impl FnOnce(
         SoftwareExecutionRequest<'_>,
+        &mut dyn FnMut(MsiWaitProgress),
     ) -> Result<SoftwareExecutionReportV1, SoftwareExecutionError>,
 ) -> Result<(), ApplicationError> {
     if !command.confirm {
@@ -75,13 +87,38 @@ fn run_uninstall_with(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    let report = execute(SoftwareExecutionRequest {
-        plan: &plan,
-        expected_preview_digest: &command.preview_digest,
-        confirmed: command.confirm,
-        cancel: None,
-    })
-    .map_err(map_execution_error)?;
+    let report = execute(
+        SoftwareExecutionRequest {
+            plan: &plan,
+            expected_preview_digest: &command.preview_digest,
+            confirmed: command.confirm,
+            cancel: None,
+        },
+        &mut |event| {
+            if let MsiWaitProgress::Waiting(elapsed) = event
+                && cli.result_format() == ResultFormat::Human
+            {
+                let message = crate::i18n::catalogue(locale)
+                    .render(
+                        "software.v1.msi.waiting",
+                        &[("seconds", &elapsed.as_secs().to_string())],
+                        None,
+                    )
+                    .expect("validated MSI wait catalogue");
+                eprintln!("{message}");
+            }
+        },
+    )
+    .map_err(|error| {
+        map_execution_error(
+            error,
+            if cli.result_format() == ResultFormat::Human {
+                locale
+            } else {
+                Locale::En
+            },
+        )
+    })?;
     emit_execution(cli, locale, &report)?;
 
     if report
@@ -207,13 +244,27 @@ fn write_envelope(
     )
 }
 
-fn map_execution_error(error: SoftwareExecutionError) -> ApplicationError {
+fn map_execution_error(error: SoftwareExecutionError, locale: Locale) -> ApplicationError {
     match error {
         SoftwareExecutionError::Plan(error) => super::inventory::map_plan_error(error),
         SoftwareExecutionError::ConfirmationRequired => ApplicationError::usage(
             "confirmation_required",
             "Software uninstall requires --confirm",
         ),
+        SoftwareExecutionError::MsiWaitTimedOut | SoftwareExecutionError::MsiWaitUnavailable => {
+            let (code, key) = if matches!(error, SoftwareExecutionError::MsiWaitTimedOut) {
+                ("msi_wait_timed_out", "software.v1.msi.wait_timeout")
+            } else {
+                ("msi_wait_unavailable", "software.v1.msi.wait_unavailable")
+            };
+            ApplicationError::new(
+                ExitClass::Unavailable,
+                code,
+                crate::i18n::catalogue(locale)
+                    .render(key, &[], None)
+                    .expect("validated MSI wait catalogue"),
+            )
+        }
         SoftwareExecutionError::LiveRevalidationUnavailable => ApplicationError::new(
             ExitClass::Unavailable,
             "software_revalidation_unavailable",
@@ -460,7 +511,7 @@ mod msi_contract_tests {
         let SoftwareCommand::Uninstall(command) = &group.command else {
             panic!()
         };
-        run_uninstall_with(command, Locale::En, &cli, |request| {
+        run_uninstall_with(command, Locale::En, &cli, |request, _| {
             assert!(request.confirmed);
             assert_eq!(request.expected_preview_digest, digest);
             assert_eq!(request.plan, &plan());
@@ -495,7 +546,7 @@ mod msi_contract_tests {
         let SoftwareCommand::Uninstall(command) = &group.command else {
             panic!()
         };
-        let error = run_uninstall_with(command, Locale::En, &rejected, |_| {
+        let error = run_uninstall_with(command, Locale::En, &rejected, |_, _| {
             panic!("unconfirmed handler called executor")
         })
         .unwrap_err();

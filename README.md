@@ -119,7 +119,7 @@ and Rules. Bare `devsweep` from an interactive TTY opens the TUI.
 Machine JSON, NDJSON, plan identities, digests, and audit records stay
 locale-neutral. Human CLI/TUI/desktop copy is English or Simplified Chinese.
 Mutating commands require a saved domain plan, a live `sha256:` preview digest,
-and `--confirm`. Software uninstall is current-user MSIX only. Optimize
+and `--confirm`. Software uninstall supports eligible current-user MSIX packages and unmanaged current-user MSI products. Optimize
 executes DNS cache flush and can launch frozen Settings URIs; a Settings launch
 is not maintenance completion. Analyze and Status never create cleanup
 authority.
