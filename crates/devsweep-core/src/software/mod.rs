@@ -13,6 +13,10 @@ use crate::digest_encoding::hex_digest;
 use crate::process::FlagCancelObserver;
 
 mod arp;
+#[cfg(windows)]
+pub(crate) use arp::registered_cache_install;
+#[cfg(windows)]
+pub(crate) use msix::registered_teams_package;
 #[path = "execution/audit.rs"]
 mod audit;
 mod evidence;

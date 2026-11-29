@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::definitions::cache_profiles::{
-    AppData, CacheLayout, OwnerProof, Retention, WindowsCacheProfile,
+    AppData, CacheLayout, CommunicationProduct, OwnerProof, Retention, WindowsCacheProfile,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +72,7 @@ impl Budget {
 }
 
 struct Roots {
+    communication_registration: fn(&Roots, CommunicationProduct) -> Check<String>,
     local: Option<PathBuf>,
     local_low: Option<PathBuf>,
     roaming: Option<PathBuf>,
@@ -82,6 +83,7 @@ struct Roots {
 impl Roots {
     fn current() -> Self {
         Self {
+            communication_registration,
             local: env::var_os("LOCALAPPDATA").map(PathBuf::from),
             local_low: env::var_os("USERPROFILE")
                 .map(|p| PathBuf::from(p).join("AppData/LocalLow")),
@@ -187,6 +189,118 @@ pub(crate) fn analyze_cache_footprints(scope: &Path) -> Vec<(PathBuf, &'static s
     footprints
 }
 
+fn communication_registration(roots: &Roots, product: CommunicationProduct) -> Check<String> {
+    // The isolated unit-test process supplies a package catalogue independently of its cache tree.
+    #[cfg(all(test, windows))]
+    if env::var("DEVSWEEP_COMMUNICATION_PIPELINE_FIXTURE").as_deref() == Ok("catalogue") {
+        let entry = roots
+            .app_data(AppData::Local)?
+            .join("test-catalogue")
+            .join(product.name());
+        return (read_metadata(&entry)? == b"registered")
+            .then(|| "fixture-registration".into())
+            .ok_or(Failure(
+                ScanCoverageStatus::OwnershipUnknown,
+                "unverified test installation",
+            ));
+    }
+    let unavailable = Failure(
+        ScanCoverageStatus::OwnershipUnknown,
+        "no matching installation registration for this default communication profile",
+    );
+    #[cfg(not(windows))]
+    {
+        let _ = (roots, product);
+        Err(unavailable)
+    }
+    #[cfg(windows)]
+    {
+        use CommunicationProduct::{Discord, Slack, Teams, Vesktop, Zoom};
+        if product == Teams {
+            use windows::Win32::UI::Shell::{CSIDL_LOCAL_APPDATA, SHGetFolderPathW};
+            let mut buffer = [0u16; 260];
+            // SAFETY: caller-owned MAX_PATH buffer, current user, read-only folder lookup.
+            unsafe { SHGetFolderPathW(None, CSIDL_LOCAL_APPDATA as i32, None, 0, &mut buffer) }
+                .map_err(|_| unavailable)?;
+            let length = buffer.iter().position(|c| *c == 0).ok_or(unavailable)?;
+            let local =
+                PathBuf::from(String::from_utf16(&buffer[..length]).map_err(|_| unavailable)?);
+            if !paths_equal(&local, roots.app_data(AppData::Local)?) {
+                return Err(unavailable);
+            }
+            return crate::software::registered_teams_package().ok_or(unavailable);
+        }
+        let (names, publishers): (&[&str], &[&str]) = match product {
+            Discord => (
+                &["Discord"],
+                &["Discord Inc.", "Discord Inc. (Squirrel)", "Discord Inc"],
+            ),
+            Slack => (
+                &["Slack"],
+                &[
+                    "Slack Technologies Inc.",
+                    "Slack Technologies, Inc.",
+                    "Slack Technologies, LLC",
+                ],
+            ),
+            Zoom => (
+                &["Zoom", "Zoom Workplace"],
+                &[
+                    "Zoom Video Communications, Inc.",
+                    "Zoom Communications, Inc.",
+                ],
+            ),
+            Vesktop => (&["Vesktop"], &["Vendicated", "Vencord"]),
+            Teams => unreachable!(),
+        };
+        let (install, version) =
+            crate::software::registered_cache_install(names, publishers).ok_or(unavailable)?;
+        let exe = match product {
+            Discord | Slack => {
+                let base = roots.app_data(AppData::Local)?.join(product.name());
+                let current = base.join(format!("app-{version}"));
+                if !paths_equal(&install, &base) && !paths_equal(&install, &current) {
+                    return Err(unavailable);
+                }
+                current.join(if product == Discord {
+                    "Discord.exe"
+                } else {
+                    "slack.exe"
+                })
+            }
+            Vesktop => {
+                let base = roots.app_data(AppData::Local)?.join("Programs/vesktop");
+                if !paths_equal(&install, &base) || env::var_os("VENCORD_USER_DATA_DIR").is_some() {
+                    return Err(unavailable);
+                }
+                let uninstaller = base.join("Uninstall Vesktop.exe");
+                safe_ancestors(&uninstaller)?;
+                if !safe_entry(&uninstaller)?.is_file {
+                    return Err(unavailable);
+                }
+                base.join("Vesktop.exe")
+            }
+            Zoom => {
+                let user = roots.app_data(AppData::Roaming)?.join("Zoom");
+                let base = std::iter::once(user)
+                    .chain(roots.program_files.iter().map(|p| p.join("Zoom")))
+                    .find(|base| {
+                        paths_equal(&install, base) || paths_equal(&install, &base.join("bin"))
+                    })
+                    .ok_or(unavailable)?;
+                base.join("bin/Zoom.exe")
+            }
+            Teams => unreachable!(),
+        };
+        safe_ancestors(&exe)?;
+        if !safe_entry(&exe)?.is_file {
+            return Err(unavailable);
+        }
+        let identity = crate::filesystem::capture_path_identity(&exe).map_err(|_| unavailable)?;
+        serde_json::to_string(&(install, version, identity)).map_err(|_| unavailable)
+    }
+}
+
 pub(crate) fn discover_windows_caches(family: &WindowsCacheProfile) -> WindowsCacheDiscovery {
     if !cfg!(windows) {
         return WindowsCacheDiscovery {
@@ -243,6 +357,12 @@ pub(crate) fn stable_browser_registration(
     family: &WindowsCacheProfile,
     path: &Path,
 ) -> anyhow::Result<Option<String>> {
+    if let CacheLayout::Communication { product, .. } = family.layout {
+        let roots = Roots::current();
+        return (roots.communication_registration)(&roots, product)
+            .map(Some)
+            .map_err(|e| anyhow::anyhow!(e.1));
+    }
     if !matches!(
         family.layout,
         CacheLayout::Chromium {
@@ -639,6 +759,16 @@ fn resolve(
     directory(root)?;
     let mut paths = Vec::new();
     match family.layout {
+        CacheLayout::Communication { product, leaves } => {
+            (roots.communication_registration)(roots, product)?;
+            if !json_metadata(&root.join("Preferences"))?.is_object() {
+                return Err(Failure(
+                    ScanCoverageStatus::OwnershipUnknown,
+                    "invalid communication profile preferences",
+                ));
+            }
+            cache_children(root, leaves, &family.retained, &mut paths)?;
+        }
         CacheLayout::ShaderLeaf => paths.push(root.to_owned()),
         CacheLayout::Launcher { profiles, leaves } => {
             for name in profiles {
@@ -1362,9 +1492,117 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_registered_communication_profiles_offer_web_cache_leaves() {
+        let (_temp, mut roots) = fixture();
+        // The package/installer catalogue is independent of the cache directory.
+        roots.communication_registration = |roots, product| {
+            let marker = roots
+                .app_data(AppData::Local)?
+                .join("test-catalogue")
+                .join(product.name());
+            let bytes = read_metadata(&marker)?;
+            (bytes == b"registered")
+                .then(|| "reviewed-installation".into())
+                .ok_or(Failure(
+                    ScanCoverageStatus::OwnershipUnknown,
+                    "unverified fixture registration",
+                ))
+        };
+        for (id, subdir) in [
+            ("windows.discord.webcache", "discord"),
+            ("windows.slack.webcache", "Slack"),
+            (
+                "windows.teams.webcache",
+                "Packages/MSTeams_8wekyb3d8bbwe/LocalCache/Microsoft/MSTeams/EBWebView/WV2Profile_tfw",
+            ),
+            (
+                "windows.zoom.webcache",
+                "Zoom/data/WebviewCacheX64/EBWebView/Default",
+            ),
+            ("windows.vesktop.webcache", "vesktop/sessionData"),
+        ] {
+            let f = profile(id);
+            let base = if id == "windows.teams.webcache" {
+                roots.local.as_ref().unwrap()
+            } else {
+                roots.roaming.as_ref().unwrap()
+            };
+            let dir = base.join(subdir);
+            file(&dir.join("Preferences"), "{}");
+            for leaf in [
+                "Cache",
+                "Code Cache",
+                "GPUCache",
+                "IndexedDB",
+                "Local Storage",
+                "Login Data",
+                "Chat",
+                "Settings",
+            ] {
+                file(&dir.join(leaf).join("sentinel"), "preserve");
+            }
+            let no_registration = discover(&roots, f, OwnerState::Idle, None);
+            assert!(no_registration.candidates.is_empty());
+            assert!(!f.selected_by_default);
+            let product = match f.layout {
+                CacheLayout::Communication { product, .. } => product,
+                _ => panic!("wrong layout"),
+            };
+            let registration = roots
+                .local
+                .as_ref()
+                .unwrap()
+                .join("test-catalogue")
+                .join(product.name());
+            file(&registration, "registered");
+            let expected = ["Cache", "Code Cache", "GPUCache"].map(|leaf| dir.join(leaf));
+            let idle = discover(&roots, f, OwnerState::Idle, None);
+            assert!(idle.unavailable.is_empty(), "{id}: {:?}", idle.unavailable);
+            assert_eq!(idle.candidates.len(), 3);
+            for path in &expected {
+                assert!(idle.candidates.contains(path));
+            }
+            for (state, reason) in [
+                (OwnerState::Busy, ScanCoverageStatus::Busy),
+                (OwnerState::Unknown, ScanCoverageStatus::OwnershipUnknown),
+            ] {
+                let report = discover(&roots, f, state, None);
+                assert!(report.candidates.is_empty());
+                assert!(report.unavailable.iter().any(|u| u.status == reason));
+            }
+            file(&registration, "damaged");
+            assert!(
+                discover(&roots, f, OwnerState::Idle, None)
+                    .candidates
+                    .is_empty()
+            );
+            file(&registration, "registered");
+            file(&dir.join("Preferences"), "[]");
+            assert!(
+                discover(&roots, f, OwnerState::Idle, None)
+                    .candidates
+                    .is_empty()
+            );
+        }
+        let spotify = roots.roaming.as_ref().unwrap().join("Spotify/Storage");
+        file(&spotify.join("offline-track"), "keep");
+        file(&spotify.join("Cache/payload"), "keep");
+        for family in super::super::definitions::cache_profiles::WINDOWS_CACHE_RULES {
+            assert!(
+                discover(&roots, family, OwnerState::Idle, None)
+                    .candidates
+                    .iter()
+                    .all(|p| !path_is_within(&spotify, p) && !path_is_within(p, &spotify))
+            );
+        }
+        assert_eq!(fs::read(spotify.join("offline-track")).unwrap(), b"keep");
+    }
+
     fn fixture() -> (TempDir, Roots) {
         let directory = tempdir().unwrap();
         let roots = Roots {
+            communication_registration,
             local: Some(directory.path().join("Local")),
             local_low: Some(directory.path().join("LocalLow")),
             roaming: Some(directory.path().join("Roaming")),

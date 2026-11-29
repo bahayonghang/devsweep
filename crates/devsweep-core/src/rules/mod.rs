@@ -64,6 +64,16 @@ pub fn windows_stable_browser_product(id: &str) -> Option<&'static str> {
     }
 }
 
+/// Name of the registered communication app whose web cache this rule reviews.
+pub fn windows_communication_product(id: &str) -> Option<&'static str> {
+    match windows_cache_family(id)?.layout {
+        definitions::cache_profiles::CacheLayout::Communication { product, .. } => {
+            Some(product.name())
+        }
+        _ => None,
+    }
+}
+
 /// Rebuild cost declared by a shipped Windows cache profile, for review surfaces.
 pub fn windows_cache_rebuild_cost(
     id: &str,

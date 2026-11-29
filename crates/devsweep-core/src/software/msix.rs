@@ -215,6 +215,45 @@ fn inventory_from_msix(result: MtaResult, sizes: Vec<SoftwareSizeEvidence>) -> S
 #[cfg(windows)]
 static ACTIVE_MTA_WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// The package store binds the current SID to the exact Teams family.
+#[cfg(windows)]
+pub(crate) fn registered_teams_package() -> Option<String> {
+    use windows::{
+        ApplicationModel::PackageSignatureKind, Management::Deployment::PackageManager,
+        core::HSTRING,
+    };
+    const FAMILY: &str = "MSTeams_8wekyb3d8bbwe";
+    run_joined_mta(|| {
+        let sid = current_process_sid().ok()?;
+        let manager = PackageManager::new().ok()?;
+        let list = manager
+            .FindPackagesByUserSecurityIdPackageFamilyName(
+                &HSTRING::from(sid),
+                &HSTRING::from(FAMILY),
+            )
+            .ok()?;
+        let (packages, partial) = collect_iterable(&list, None);
+        if partial || packages.len() != 1 {
+            return None;
+        }
+        let p = &packages[0];
+        let id = p.Id().ok()?;
+        if id.FamilyName().ok()? != FAMILY
+            || id.Name().ok()? != "MSTeams"
+            || !p.Status().ok()?.VerifyIsOK().ok()?
+            || !matches!(
+                p.SignatureKind().ok()?,
+                PackageSignatureKind::Store | PackageSignatureKind::System
+            )
+        {
+            return None;
+        }
+        Some(id.FullName().ok()?.to_string())
+    })
+    .ok()
+    .flatten()
+}
+
 /// Runs one Software WinRT job on the same joined, counted MTA worker used by
 /// inventory. The closure is invoked only after successful MTA initialization.
 #[cfg(windows)]

@@ -1461,6 +1461,139 @@ mod windows_cache_pipeline {
         });
     }
 
+    #[test]
+    fn communication_plan_moves_only_registered_idle_web_caches() {
+        const KEY: &str = "DEVSWEEP_COMMUNICATION_PIPELINE_FIXTURE";
+        if std::env::var_os(KEY).is_none() {
+            spawn_isolated(
+                concat!(
+                    module_path!(),
+                    "::communication_plan_moves_only_registered_idle_web_caches"
+                )
+                .trim_start_matches("devsweep_core::"),
+                KEY,
+                "catalogue",
+            );
+            return;
+        }
+        let root = PathBuf::from(std::env::var_os("DEVSWEEP_WINDOWS_CACHE_FIXTURE_ROOT").unwrap());
+        let products = [
+            ("Discord", "windows.discord.webcache", "Roaming/discord"),
+            ("Slack", "windows.slack.webcache", "Roaming/Slack"),
+            (
+                "Microsoft Teams",
+                "windows.teams.webcache",
+                "Local/Packages/MSTeams_8wekyb3d8bbwe/LocalCache/Microsoft/MSTeams/EBWebView/WV2Profile_tfw",
+            ),
+            (
+                "Zoom Workplace",
+                "windows.zoom.webcache",
+                "Roaming/Zoom/data/WebviewCacheX64/EBWebView/Default",
+            ),
+            (
+                "Vesktop",
+                "windows.vesktop.webcache",
+                "Roaming/vesktop/sessionData",
+            ),
+        ];
+        let mut keep = vec![];
+        for (name, _, subdir) in products {
+            let profile = root.join(subdir);
+            write(&root.join("Local/test-catalogue").join(name), "registered");
+            for leaf in ["Cache", "Code Cache", "GPUCache"] {
+                write(&profile.join(leaf).join("payload"), "transient");
+            }
+            for (s, bytes) in [
+                ("Preferences", "{}"),
+                ("Chat/messages.db", "chat"),
+                ("Network/Cookies", "login"),
+                ("settings.json", "settings"),
+                ("IndexedDB/value", "personal"),
+                ("Local Storage/session", "session"),
+            ] {
+                let path = profile.join(s);
+                write(&path, bytes);
+                keep.push(path);
+            }
+        }
+        for item in [
+            "Roaming/Spotify/Storage/offline-track",
+            "Roaming/Spotify/Cache/payload",
+            "Local/Packages/MSTeams_fake/LocalCache/Microsoft/MSTeams/EBWebView/WV2Profile_tfw/Cache/payload",
+        ] {
+            let path = root.join(item);
+            write(&path, "retained");
+            keep.push(path);
+        }
+        let hashes = file_hashes(&keep);
+        with_owner_state_for_test(OwnerState::Idle, || {
+            let report = global_scan();
+            assert_eq!(report.plan.targets.len(), 15);
+            assert!(report.plan.targets.iter().all(|t| !t.selected_by_default));
+            let saved = root.join("communication-plan.json");
+            fs::write(&saved, serde_json::to_vec(&report.plan).unwrap()).unwrap();
+            let stored = serde_json::from_slice(&fs::read(saved).unwrap()).unwrap();
+            let plan = validate_plan(&stored).unwrap();
+            let trash = IsolatedRenameTrashRunner::default();
+            let commands = RecordingCommandRunner::default();
+            let executor = test_executor(commands.clone(), trash.clone());
+            for (name, id, subdir) in products {
+                let selected: Vec<_> = stored
+                    .targets
+                    .iter()
+                    .filter(|t| t.rule_id == id)
+                    .map(|t| t.id.clone())
+                    .collect();
+                assert_eq!(selected.len(), 3);
+                let preview =
+                    || executor.run_plan(&plan, request(selected.clone(), false, None, &root));
+                let digest = preview().unwrap().confirmation_digest;
+                let execute = || {
+                    executor.run_plan(
+                        &plan,
+                        request(selected.clone(), true, Some(digest.clone()), &root),
+                    )
+                };
+                let count = trash.destinations().len();
+                for state in [OwnerState::Busy, OwnerState::Unknown] {
+                    with_owner_state_for_test(state, || {
+                        assert!(preview().is_err());
+                        assert!(execute().is_err());
+                    });
+                }
+                let marker = root.join("Local/test-catalogue").join(name);
+                write(&marker, "damaged");
+                assert!(execute().is_err());
+                assert_eq!(trash.destinations().len(), count);
+                write(&marker, "registered");
+                assert_eq!(execute().unwrap().succeeded, 3);
+                for leaf in ["Cache", "Code Cache", "GPUCache"] {
+                    assert!(!root.join(subdir).join(leaf).exists());
+                }
+            }
+            assert_eq!(hashes, file_hashes(&keep));
+            assert!(commands.requests().is_empty());
+            assert_eq!(trash.destinations().len(), 15);
+            for (_, _, subdir) in products {
+                let original = root.join(subdir);
+                let relocated = root.join("relocated").join(subdir);
+                fs::create_dir_all(relocated.parent().unwrap()).unwrap();
+                fs::rename(&original, &relocated).unwrap();
+                write(&relocated.join("Cache/payload"), "private");
+                point_junction(&original, &relocated);
+            }
+            let reparse = global_scan();
+            for (_, id, subdir) in products {
+                assert!(reparse.plan.targets.iter().all(|t| t.rule_id != id), "{id}");
+                assert!(reparse.health.coverage.iter().any(|c| c.id == id && c.target_count == 0));
+                assert_eq!(
+                    fs::read(root.join("relocated").join(subdir).join("Cache/payload")).unwrap(),
+                    b"private"
+                );
+            }
+        });
+    }
+
     mod stable_browsers {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
