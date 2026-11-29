@@ -12,9 +12,18 @@ impl Render for HostReceipt {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(16.));
         if self.optimize_page {
-            return self
+            let page = self
                 .shell
                 .update(cx, |shell, cx| shell.optimize_page(&self.theme, cx));
+            return div()
+                .size_full()
+                .p(ui::SPACE_4)
+                .bg(self.theme.sheet_solid.color())
+                .text_color(rgb(self.theme.ink))
+                .font_family(ui::FONT_FAMILY)
+                .text_size(ui::TYPE_BODY)
+                .child(page)
+                .into_any_element();
         }
         let bar = self
             .shell
