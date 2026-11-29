@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 
 pub use execute::{execute_ai, recovery_list, restore_plan};
 pub use plan::{plan_ai, preview_ai};
-pub use scan::{default_home_path, default_home_path_with_local, scan_ai};
+pub use scan::{default_home_from_env, default_home_path, default_home_path_with_local, scan_ai};
 
 /// Session directory entries examined before the observation is incomplete.
 pub(crate) const SESSION_ENUM_LIMIT: usize = 4096;
@@ -75,7 +75,8 @@ impl AiProvider {
         }
     }
 
-    pub(crate) const ALL: [Self; 5] = [
+    /// Providers available for explicit review, in display order.
+    pub const ALL: [Self; 5] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::Cursor,
@@ -83,7 +84,8 @@ impl AiProvider {
         Self::CursorAgent,
     ];
 
-    pub(crate) fn versions_only(self) -> bool {
+    /// Whether this provider exposes only superseded tool versions.
+    pub fn versions_only(self) -> bool {
         matches!(self, Self::GithubCopilotCli | Self::CursorAgent)
     }
 }

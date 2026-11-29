@@ -67,7 +67,7 @@ fn observe_provider(
 ) -> Result<AiProviderObservation, AiError> {
     let Some(home) = explicit
         .map(std::path::Path::to_path_buf)
-        .or_else(|| production_default(provider))
+        .or_else(|| default_home_from_env(provider))
     else {
         return Ok(absent(provider));
     };
@@ -111,7 +111,8 @@ fn absent(provider: AiProvider) -> AiProviderObservation {
     }
 }
 
-fn production_default(provider: AiProvider) -> Option<std::path::PathBuf> {
+/// Resolve the current process's provider location, including Copilot cache overrides.
+pub fn default_home_from_env(provider: AiProvider) -> Option<std::path::PathBuf> {
     let userprofile = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
     let appdata = std::env::var_os("APPDATA").map(std::path::PathBuf::from);
     let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
