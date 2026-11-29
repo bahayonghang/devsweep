@@ -67,6 +67,19 @@ pub(crate) fn inventory(
             None,
         )?,
     ];
+    let hidden: u32 = inventory
+        .sources
+        .iter()
+        .map(|source| source.sparse_msix_external_content)
+        .sum();
+    if hidden > 0 {
+        lines.push(render(
+            locale,
+            "software.v1.inventory.sparse_hidden",
+            &[("count", &hidden.to_string())],
+            None,
+        )?);
+    }
     for entry in &inventory.entries {
         let name = entry.display_name.as_deref().unwrap_or("<unnamed>");
         let identity = identity(&entry.identity);
@@ -297,6 +310,9 @@ fn eligibility_key(reason: SoftwareEligibilityReason) -> &'static str {
         }
         SoftwareEligibilityReason::StubPackage => "software.v1.eligibility.stub_package",
         SoftwareEligibilityReason::UnhealthyPackage => "software.v1.eligibility.unhealthy_package",
+        SoftwareEligibilityReason::MsixManifestUnavailable => {
+            "software.v1.eligibility.msix_manifest_unavailable"
+        }
         SoftwareEligibilityReason::MsiExecutionNotSupportedV1 => {
             "software.v1.eligibility.msi_execution_not_supported_v1"
         }

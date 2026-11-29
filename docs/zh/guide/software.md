@@ -1,5 +1,11 @@
 # 软件清单与卸载
 
+`devsweep software inventory --search "studio microsoft"` 会在名称、发布者、版本、
+条目 ID 和来源中逐词查找，所有词都命中才显示，顺序不限。桌面搜索使用同一组字段，
+`*`、`?`、`[` 等字符按字面匹配。已确认声明外部内容的 Windows 包从卸载列表隐藏，
+来源诊断用 `sparse_msix_external_content` 记录数量。清单无法核实时，条目仅可审阅。
+[Microsoft 软件包清单属性](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-uap10-allowexternalcontent)
+
 软件模式在不把显示名称、发布者文本、注册表卸载字符串或安装路径提升为清理权限的前提下，收集已安装软件证据。请以标准用户运行；此流程不会请求管理员权限。
 
 CLI 和桌面可审阅状态正常的当前用户 MSIX、已核验的非托管当前用户 MSI，以及符合条件的 Steam 游戏。普通 ARP 条目交给 Windows 设置处理。计算机范围或受管理的 MSI 需要手动管理。每一行都会明确标注“报告估计”“实测安装位置”“部分下限”或“未知”大小。由于 V1 没有受支持的精确来源，最近使用时间始终显示为未知。

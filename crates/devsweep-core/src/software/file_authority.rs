@@ -29,6 +29,14 @@ impl BoundFile {
     }
 
     fn open_with_probe(path: &Path, probe: &dyn PathReparseProbe) -> Result<Self, ()> {
+        let (path, held) = Self::hold_local_path(path, probe)?;
+        Self::fingerprint(path, held)
+    }
+
+    fn hold_local_path(
+        path: &Path,
+        probe: &dyn PathReparseProbe,
+    ) -> Result<(PathBuf, Vec<File>), ()> {
         if !path.is_absolute() {
             return Err(());
         }
@@ -71,6 +79,23 @@ impl BoundFile {
             }
         }
         let path = path.canonicalize().map_err(|_| ())?;
+        Ok((path, held))
+    }
+
+    #[cfg(windows)]
+    pub(super) fn read_bounded(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+        let (_path, held) = Self::hold_local_path(path, &SystemPathReparseProbe).ok()?;
+        let file = held.first()?;
+        let metadata = file.metadata().ok()?;
+        if !metadata.is_file() || metadata.len() > max_bytes {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(max_bytes + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 == metadata.len()).then_some(bytes)
+    }
+
+    fn fingerprint(path: PathBuf, mut held: Vec<File>) -> Result<Self, ()> {
         #[cfg(windows)]
         let mut file = held.first().ok_or(())?.try_clone().map_err(|_| ())?;
         #[cfg(not(windows))]

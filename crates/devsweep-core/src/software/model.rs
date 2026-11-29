@@ -75,6 +75,9 @@ pub enum SoftwareSourceState {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SoftwareSourceEvidence {
+    /// Packages positively identified as external-content shell integrations.
+    #[serde(default, skip_serializing_if = "zero_diagnostic_count")]
+    pub sparse_msix_external_content: u32,
     pub source: SoftwareSourceId,
     pub state: SoftwareSourceState,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -84,6 +87,7 @@ pub struct SoftwareSourceEvidence {
 impl SoftwareSourceEvidence {
     pub(crate) fn available(source: SoftwareSourceId) -> Self {
         Self {
+            sparse_msix_external_content: 0,
             source,
             state: SoftwareSourceState::Available,
             reason_code: None,
@@ -96,11 +100,16 @@ impl SoftwareSourceEvidence {
         reason_code: impl Into<String>,
     ) -> Self {
         Self {
+            sparse_msix_external_content: 0,
             source,
             state,
             reason_code: Some(reason_code.into()),
         }
     }
+}
+
+fn zero_diagnostic_count(count: &u32) -> bool {
+    *count == 0
 }
 
 /// Exact authoritative software identity. Display metadata never participates.
@@ -142,6 +151,7 @@ pub enum SoftwareEligibilityReason {
     DependencyPackage,
     StubPackage,
     UnhealthyPackage,
+    MsixManifestUnavailable,
     MsiExecutionNotSupportedV1,
     RegistryOnlyManual,
     SteamInvalidAppId,
@@ -397,6 +407,7 @@ pub(crate) struct SoftwareObservation {
 /// Internal facts consumed only by the canonical ordered refusal function.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct EligibilityFlags {
+    pub manifest_unavailable: bool,
     pub protected: bool,
     pub source_incomplete: bool,
     pub conflicting_identity: bool,

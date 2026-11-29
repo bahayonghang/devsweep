@@ -84,6 +84,7 @@ pub enum SoftwareFilter {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SoftwareItem {
+    inventory_index: Option<usize>,
     pub id: String,
     pub name: String,
     pub identity: String,
@@ -1220,6 +1221,11 @@ impl SoftwareReview {
                     .filter(|entry| entry.eligibility.is_selectable())
                     .count();
                 let manual = inventory.entries.len().saturating_sub(selectable);
+                let hidden: u32 = inventory
+                    .sources
+                    .iter()
+                    .map(|s| s.sparse_msix_external_content)
+                    .sum();
                 let (available, partial, permission, unsupported) =
                     source_counts(&inventory.sources);
                 let mut lines = vec![
@@ -1237,6 +1243,12 @@ impl SoftwareReview {
                         unsupported,
                     ),
                 ];
+                if hidden > 0 {
+                    lines.push(match locale {
+                        Locale::En => format!("Hidden external-content packages: {hidden}"),
+                        Locale::ZhCn => format!("已隐藏的外部内容软件包：{hidden}"),
+                    });
+                }
                 if inventory.entries.is_empty() {
                     lines.push(copy::software_empty_title(locale).to_string());
                 }
@@ -1297,16 +1309,24 @@ impl SoftwareReview {
         if self.query.is_empty() {
             return true;
         }
-        let query = self.query.to_lowercase();
-        [
-            item.id.as_str(),
-            item.name.as_str(),
-            item.source.as_str(),
-            item.version.as_str(),
-            item.publisher.as_deref().unwrap_or_default(),
-        ]
-        .iter()
-        .any(|field| field.to_lowercase().contains(&query))
+        if let (Some(index), ReviewSource::Inventory { inventory, .. }) =
+            (item.inventory_index, &self.source)
+        {
+            return inventory
+                .entries
+                .get(index)
+                .is_some_and(|entry| entry.matches_search(&self.query));
+        }
+        devsweep_core::software::matches_software_terms(
+            &self.query,
+            &[
+                item.id.as_str(),
+                item.name.as_str(),
+                item.source.as_str(),
+                item.version.as_str(),
+                item.publisher.as_deref().unwrap_or_default(),
+            ],
+        )
     }
 }
 
@@ -1318,7 +1338,8 @@ fn inventory_items(
     inventory
         .entries
         .iter()
-        .map(|entry| {
+        .enumerate()
+        .map(|(index, entry)| {
             let permission = permission_token(entry, &inventory.sources);
             let skip = if entry.eligibility.is_selectable() {
                 source_skip(entry, &inventory.sources)
@@ -1326,6 +1347,7 @@ fn inventory_items(
                 eligibility_token(entry.eligibility.reason).to_string()
             };
             SoftwareItem {
+                inventory_index: Some(index),
                 id: entry.id.clone(),
                 name: entry
                     .display_name
@@ -1363,6 +1385,7 @@ fn inventory_items(
 fn update_items(rows: &[SoftwareUpdateRowV1], last: &str) -> Vec<SoftwareItem> {
     rows.iter()
         .map(|row| SoftwareItem {
+            inventory_index: None,
             id: row.id.clone(),
             name: row.name.clone(),
             identity: row.id.clone(),
@@ -1414,6 +1437,7 @@ fn hive_items(path: &Path, locale: Locale, last: &str) -> Vec<SoftwareItem> {
                 ),
             };
             SoftwareItem {
+                inventory_index: None,
                 id,
                 name: entry.name.clone(),
                 identity: format!("{}:{}", location_token(entry.location), entry.name),
@@ -1447,6 +1471,7 @@ fn startup_items(list: &SoftwareStartupListV1, last: &str) -> Vec<SoftwareItem> 
                 }
             };
             SoftwareItem {
+                inventory_index: None,
                 id: entry.id.clone(),
                 name: entry.name.clone(),
                 identity: format!("{}:{}", location_token(entry.location), entry.name),
@@ -1555,19 +1580,12 @@ fn identity_token(identity: &SoftwareIdentity) -> String {
 }
 
 fn source_token(source: &devsweep_core::software::SoftwareSourceId) -> String {
-    match source {
-        devsweep_core::software::SoftwareSourceId::MsixCurrentUser => {
-            "msix_current_user".to_string()
-        }
-        devsweep_core::software::SoftwareSourceId::Msi { context } => format!("msi:{context:?}"),
-        devsweep_core::software::SoftwareSourceId::Arp { hive, view } => {
-            format!("arp:{hive:?}:{view:?}")
-        }
-    }
+    devsweep_core::software::software_source_token(source)
 }
 
 fn eligibility_token(reason: SoftwareEligibilityReason) -> &'static str {
     match reason {
+        SoftwareEligibilityReason::MsixManifestUnavailable => "msix_manifest_unavailable",
         SoftwareEligibilityReason::ProtectedProduct => "protected",
         SoftwareEligibilityReason::SourceIncomplete => "source_incomplete",
         SoftwareEligibilityReason::ConflictingIdentity => "conflicting_identity",
@@ -1827,9 +1845,48 @@ mod tests {
 
     fn source(state: SoftwareSourceState, reason: &str) -> SoftwareSourceEvidence {
         SoftwareSourceEvidence {
+            sparse_msix_external_content: 0,
             source: SoftwareSourceId::MsixCurrentUser,
             state,
             reason_code: Some(reason.to_string()),
+        }
+    }
+
+    #[test]
+    fn inventory_search_matches_independent_terms_and_literal_punctuation() {
+        let mut one = msix("Copper", "2");
+        one.display_name = Some("Copper [Studio]?*.".into());
+        one.publisher = Some("Signal Press".into());
+        let mut other = msix("Signal", "2");
+        other.display_name = Some("Studio Recorder".into());
+        let mut review = SoftwareReview::new();
+        for locale in [Locale::En, Locale::ZhCn] {
+            review.open_inventory(inventory(vec![one.clone(), other.clone()], vec![]), locale);
+            for query in [
+                "signal copper",
+                "Copper SIGNAL",
+                "[studio]?*.",
+                "*",
+                "?",
+                "[",
+                ".",
+            ] {
+                review.set_query(query);
+                let expected: Vec<_> = review
+                    .inventory()
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .filter(|e| e.matches_search(query))
+                    .map(|e| e.id.clone())
+                    .collect();
+                assert_eq!(expected, [one.id.clone()]);
+                assert_eq!(review.filtered_ids(), expected);
+            }
+            review.set_query("cop*");
+            assert!(review.filtered_ids().is_empty());
+            review.set_query("signal not-present");
+            assert!(review.filtered_ids().is_empty());
         }
     }
 

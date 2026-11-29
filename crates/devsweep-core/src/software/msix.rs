@@ -5,6 +5,115 @@ use std::sync::Arc;
 use super::{SourceInventory, model::*};
 use crate::process::FlagCancelObserver;
 
+#[cfg(windows)]
+fn package_external_content(root: Option<&str>) -> Option<bool> {
+    let path = std::path::Path::new(root?).join("AppxManifest.xml");
+    let bytes = super::file_authority::BoundFile::read_bounded(&path, 2 * 1024 * 1024)?;
+    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        let little_endian = bytes[0] == 0xff;
+        let pairs = bytes[2..].chunks_exact(2);
+        if !pairs.remainder().is_empty() {
+            return None;
+        }
+        let units: Vec<u16> = pairs
+            .map(|pair| {
+                let word = [pair[0], pair[1]];
+                if little_endian {
+                    u16::from_le_bytes(word)
+                } else {
+                    u16::from_be_bytes(word)
+                }
+            })
+            .collect();
+        return external_content_property(&String::from_utf16(&units).ok()?);
+    }
+    let utf8 = std::str::from_utf8(&bytes).ok()?;
+    external_content_property(utf8.trim_start_matches('\u{feff}'))
+}
+
+#[cfg(windows)]
+fn external_content_property(text: &str) -> Option<bool> {
+    let options = roxmltree::ParsingOptions {
+        nodes_limit: 40_000,
+        ..Default::default()
+    };
+    let xml = roxmltree::Document::parse_with_options(text, options).ok()?;
+    let root = xml.root_element();
+    let schema = root.tag_name().namespace()?;
+    if root.tag_name().name() != "Package"
+        || !matches!(
+            schema,
+            "http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+                | "http://schemas.microsoft.com/appx/2010/manifest"
+                | "http://schemas.microsoft.com/appx/2013/manifest"
+        )
+    {
+        return None;
+    }
+    let mut properties = root
+        .children()
+        .filter(|node| node.has_tag_name((schema, "Properties")));
+    let section = properties.next()?;
+    if properties.next().is_some() {
+        return None;
+    }
+    let mut flags = section.children().filter(|node| {
+        node.has_tag_name((
+            "http://schemas.microsoft.com/appx/manifest/uap/windows10/10",
+            "AllowExternalContent",
+        ))
+    });
+    let Some(flag) = flags.next() else {
+        return Some(false);
+    };
+    if flags.next().is_some() || flag.children().any(|node| node.is_element()) {
+        return None;
+    }
+    let text: String = flag
+        .children()
+        .filter(|node| node.is_text())
+        .filter_map(|node| node.text())
+        .collect();
+    match text.trim() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn manifest_evidence_requires_a_real_package_property() {
+    const START: &str = r#"<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"><Properties>"#;
+    for (element, expected) in [
+        ("", Some(false)),
+        (
+            "<uap10:AllowExternalContent>true</uap10:AllowExternalContent>",
+            Some(true),
+        ),
+        (
+            "<uap10:AllowExternalContent>0</uap10:AllowExternalContent>",
+            Some(false),
+        ),
+        (
+            "<uap10:AllowExternalContent>maybe</uap10:AllowExternalContent>",
+            None,
+        ),
+        (
+            "<!-- <uap10:AllowExternalContent>true</uap10:AllowExternalContent> -->",
+            Some(false),
+        ),
+        (
+            "<AllowExternalContent xmlns='urn:lookalike'>true</AllowExternalContent>",
+            Some(false),
+        ),
+    ] {
+        let text = format!("{START}{element}</Properties></Package>");
+        assert_eq!(super::msix::external_content_property(&text), expected);
+    }
+    assert_eq!(super::msix::external_content_property("<Package/>"), None);
+}
+
 pub(super) fn inventory(
     observed_at_unix_ms: u64,
     cancel: Option<Arc<FlagCancelObserver>>,
@@ -54,7 +163,7 @@ fn windows_inventory(
 fn inventory_from_msix(result: MtaResult, sizes: Vec<SoftwareSizeEvidence>) -> SourceInventory {
     let source = SoftwareSourceId::MsixCurrentUser;
     let complete = result.state == SoftwareSourceState::Available;
-    let evidence = if complete {
+    let mut evidence = if complete {
         SoftwareSourceEvidence::available(source.clone())
     } else {
         SoftwareSourceEvidence::unavailable(source.clone(), result.state, result.reason_code)
@@ -63,12 +172,17 @@ fn inventory_from_msix(result: MtaResult, sizes: Vec<SoftwareSizeEvidence>) -> S
         .packages
         .into_iter()
         .zip(sizes)
-        .map(|(package, size)| {
+        .filter_map(|(package, size)| {
+            let external = package_external_content(package.installed_path.as_deref());
+            if external == Some(true) {
+                evidence.sparse_msix_external_content += 1;
+                return None;
+            }
             let protected = super::is_protected_product(
                 package.display_name.as_deref(),
                 package.publisher.as_deref(),
             );
-            SoftwareObservation {
+            Some(SoftwareObservation {
                 msi_registration: None,
                 identity: SoftwareIdentity::Msix {
                     package_full_name: package.package_full_name,
@@ -84,6 +198,7 @@ fn inventory_from_msix(result: MtaResult, sizes: Vec<SoftwareSizeEvidence>) -> S
                 flags: EligibilityFlags {
                     protected,
                     source_incomplete: !complete,
+                    manifest_unavailable: external.is_none(),
                     hidden: package.hidden,
                     system_or_update: package.system,
                     dependency: package.dependency,
@@ -91,7 +206,7 @@ fn inventory_from_msix(result: MtaResult, sizes: Vec<SoftwareSizeEvidence>) -> S
                     unhealthy: !package.healthy,
                     ..EligibilityFlags::default()
                 },
-            }
+            })
         })
         .collect();
     SourceInventory::one(evidence, observations)
@@ -774,6 +889,57 @@ mod overlap_tests {
                 .collect(),
             dependency_graph_partial: false,
         }
+    }
+
+    #[test]
+    fn live_package_manifest_controls_inventory_diagnostics_and_revalidation() {
+        use crate::software::{
+            assemble_inventory, build_selection_plan, preview_selection_plan_live,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_str().unwrap().to_owned();
+        let manifest = directory.path().join("AppxManifest.xml");
+        let package = |flag: &str| {
+            format!(
+                r#"<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"><Properties>{flag}</Properties></Package>"#
+            )
+        };
+        let read = || {
+            let result = finish_enumeration(
+                vec![raw("Editor_1.0.0.0_x64__fixture", Some(root.clone()), &[])],
+                false,
+            );
+            let source = inventory_from_msix(
+                result,
+                vec![SoftwareSizeEvidence::Unknown {
+                    reason_code: "test".into(),
+                }],
+            );
+            assemble_inventory(1_000, source.evidence, source.observations).unwrap()
+        };
+        std::fs::write(&manifest, package("")).unwrap();
+        let ordinary = read();
+        assert!(ordinary.entries[0].eligibility.is_selectable());
+        let plan =
+            build_selection_plan(&ordinary, &[ordinary.entries[0].id.clone()], 1_000).unwrap();
+        assert!(preview_selection_plan_live(&plan, &ordinary, 1_001).is_ok());
+        std::fs::write(
+            &manifest,
+            package("<uap10:AllowExternalContent>true</uap10:AllowExternalContent>"),
+        )
+        .unwrap();
+        let sparse = read();
+        assert!(sparse.entries.is_empty());
+        assert_eq!(sparse.sources[0].sparse_msix_external_content, 1);
+        assert!(preview_selection_plan_live(&plan, &sparse, 1_002).is_err());
+        std::fs::remove_file(manifest).unwrap();
+        let missing = read();
+        assert_eq!(missing.entries.len(), 1);
+        assert_eq!(
+            missing.entries[0].eligibility.reason,
+            SoftwareEligibilityReason::MsixManifestUnavailable
+        );
+        assert!(preview_selection_plan_live(&plan, &missing, 1_003).is_err());
     }
 
     #[test]

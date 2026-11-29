@@ -26,9 +26,18 @@ pub(super) fn run_inventory(
     locale: Locale,
     cli: &Cli,
 ) -> Result<(), ApplicationError> {
-    let inventory = inventory_software(source(command.source), None).map_err(|error| {
+    let mut inventory = inventory_software(source(command.source), None).map_err(|error| {
         ApplicationError::failed("software_inventory_failed", format!("{error:#}"))
     })?;
+    if let Some(query) = &command.search {
+        inventory
+            .entries
+            .retain(|entry| entry.matches_search(query));
+        inventory.fingerprint = devsweep_core::software::software_inventory_fingerprint(&inventory)
+            .map_err(|error| {
+                ApplicationError::failed("software_inventory_failed", format!("{error:#}"))
+            })?;
+    }
     emit_inventory(cli, locale, &inventory)
 }
 
@@ -172,6 +181,7 @@ mod tests {
             version: 1,
             observed_at_unix_ms: 7,
             sources: vec![SoftwareSourceEvidence {
+                sparse_msix_external_content: 0,
                 source: SoftwareSourceId::MsixCurrentUser,
                 state: SoftwareSourceState::Partial,
                 reason_code: Some("hostile_fixture_incomplete".to_string()),

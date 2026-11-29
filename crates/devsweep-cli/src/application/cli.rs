@@ -721,6 +721,9 @@ pub(super) struct SoftwareLeftoverRegistryRestoreExecuteCommand {
 
 #[derive(Debug, Args)]
 pub(super) struct SoftwareInventoryCommand {
+    /// Keep entries matching every literal search term, in any order.
+    #[arg(long, value_name = "TEXT")]
+    pub(super) search: Option<String>,
     /// Inventory source.
     #[arg(long, value_enum, default_value_t = SoftwareSource::All)]
     pub(super) source: SoftwareSource,

@@ -6153,6 +6153,34 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[ignore = "opens the Software search fixture on a native private Windows desktop"]
+    fn native_software_literal_search_receipt() {
+        let scene = std::env::var("DEVSWEEP_SEARCH_SCENE").unwrap();
+        let (lang, theme) = scene.split_once(':').unwrap();
+        let mut session = Session::unbacked();
+        session.set_locale(match lang {
+            "en" => Locale::En,
+            "zh" => Locale::ZhCn,
+            _ => panic!("language"),
+        });
+        session.set_theme(match theme {
+            "light" => DesktopTheme::Light,
+            "dark" => DesktopTheme::Dark,
+            _ => panic!("theme"),
+        });
+        session.show_mode(Mode::Software);
+        let path = PathBuf::from(std::env::var_os("DEVSWEEP_SEARCH_INVENTORY").unwrap());
+        assert!(path.starts_with(std::env::temp_dir()));
+        let locale = session.locale();
+        session.software_review.open_inventory_file(&path, locale);
+        assert!(session.software_review.filtered_ids().len() >= 3);
+        session.sync_software_rows();
+        drop(session.take_jobs());
+        crate::view::run(session);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn project_occupancy_session_excludes_busy_row_and_names_holder() {
         let root = isolated_multi_cache_project();
         let held = fs::File::open(root.join(".venv/payload")).unwrap();

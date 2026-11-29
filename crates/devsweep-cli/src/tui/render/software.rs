@@ -469,6 +469,8 @@ fn size_label(size: &SoftwareSizeEvidence, zh: bool) -> String {
 fn reason_label(reason: SoftwareEligibilityReason, zh: bool) -> &'static str {
     use SoftwareEligibilityReason::*;
     match (reason, zh) {
+        (MsixManifestUnavailable, false) => "Package manifest unavailable",
+        (MsixManifestUnavailable, true) => "无法核实软件包清单",
         (EligibleCurrentUserMsi, false) => "Eligible current-user unmanaged MSI",
         (EligibleCurrentUserMsi, true) => "符合条件的当前用户非托管 MSI",
         (MsiAuthorityUnavailable, false) => {

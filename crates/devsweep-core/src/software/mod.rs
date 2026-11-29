@@ -336,6 +336,7 @@ pub(crate) fn scope_for_identity(identity: &SoftwareIdentity) -> SoftwareScope {
 }
 
 fn merge_flags(existing: &mut EligibilityFlags, incoming: EligibilityFlags) {
+    existing.manifest_unavailable |= incoming.manifest_unavailable;
     existing.protected |= incoming.protected;
     existing.source_incomplete |= incoming.source_incomplete;
     existing.conflicting_identity |= incoming.conflicting_identity;
@@ -372,6 +373,8 @@ fn ordered_eligibility(
         Reason::StubPackage
     } else if flags.unhealthy {
         Reason::UnhealthyPackage
+    } else if flags.manifest_unavailable {
+        Reason::MsixManifestUnavailable
     } else if let SoftwareIdentity::Msi { context, .. } = identity {
         if *context != MsiContext::UserUnmanaged {
             Reason::MsiContextUnsupported
@@ -424,6 +427,48 @@ pub fn software_entry_id(identity: &SoftwareIdentity) -> Result<String> {
 /// Recomputes the inventory fingerprint. Does not scan or uninstall.
 pub fn software_inventory_fingerprint(inventory: &SoftwareInventoryV1) -> Result<String> {
     inventory_fingerprint(inventory)
+}
+
+/// Stable source names shared by installed-software search and desktop filters.
+pub fn software_source_token(source: &SoftwareSourceId) -> String {
+    match source {
+        SoftwareSourceId::MsixCurrentUser => "msix_current_user".into(),
+        SoftwareSourceId::Msi { context } => format!("msi:{context:?}"),
+        SoftwareSourceId::Arp { hive, view } => format!("arp:{hive:?}:{view:?}"),
+    }
+}
+
+/// Every whitespace-separated query term must occur literally in a searchable field.
+pub fn matches_software_terms(query: &str, fields: &[&str]) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
+        return true;
+    }
+    let text = fields.join("\n").to_lowercase();
+    query
+        .split_whitespace()
+        .all(|term| text.contains(&term.to_lowercase()))
+}
+
+impl SoftwareEntryV1 {
+    pub fn matches_search(&self, query: &str) -> bool {
+        let source = self
+            .provenance
+            .iter()
+            .map(software_source_token)
+            .collect::<Vec<_>>()
+            .join("\n");
+        matches_software_terms(
+            query,
+            &[
+                &self.id,
+                self.display_name.as_deref().unwrap_or(""),
+                self.publisher.as_deref().unwrap_or(""),
+                self.version.as_deref().unwrap_or(""),
+                &source,
+            ],
+        )
+    }
 }
 
 fn inventory_fingerprint(inventory: &SoftwareInventoryV1) -> Result<String> {
