@@ -68,3 +68,5 @@ ehthumbs_vista.db
 # Local reference checkout and audit dump
 ref/
 devsweep-audit.jsonl
+
+reports/
