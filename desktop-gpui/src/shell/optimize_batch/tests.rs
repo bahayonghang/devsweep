@@ -163,6 +163,75 @@ fn discarded_review_keeps_focus_and_a_mismatched_preview_never_arms_confirm() {
 }
 
 #[test]
+fn stale_and_mixed_maintenance_never_count_refusals_or_unverified_changes() {
+    let dir = std::env::temp_dir().join(format!("devsweep-mixed-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("audit.jsonl");
+    let (calls, invoked) = std::sync::mpsc::channel();
+    let mut session = Session::unbacked();
+    session.optimize_batch.executor = Some(Arc::new(MaintenanceExecutor::observed_batch_fixture(
+        &path,
+        move |id| calls.send(id.to_owned()).unwrap(),
+    )));
+    session.show_mode(Mode::Optimize);
+    let ids = [
+        "maintenance.clock_probe",
+        "maintenance.clock_sync",
+        "dns.flush",
+        "maintenance.image_scan",
+        "maintenance.retrim",
+    ];
+    for id in ids {
+        session.toggle_batch_item(id);
+    }
+    for stale in [true, false] {
+        session.review_batch();
+        let preview = session.take_jobs().pop().unwrap().run();
+        session.apply_job(preview);
+        let ticket = session.confirmation().unwrap();
+        assert!(session.confirm(ticket));
+        let mut job = session.take_jobs().pop().unwrap();
+        if stale {
+            let BackgroundJob::OptimizeBatch(BatchJob::Execute { digest, .. }) = &mut job else {
+                panic!("execute")
+            };
+            *digest = format!("sha256:{}", "0".repeat(64));
+        }
+        assert!(session.apply_job(job.run()));
+        assert!(!session.confirm(ticket));
+        if stale {
+            assert!(matches!(session.batch().error, Some(BatchError::Stale)));
+            assert!(invoked.try_iter().next().is_none());
+            session.apply_key(NavKey::Escape);
+        }
+    }
+    let receipt = session.batch().evidence(Locale::En);
+    assert_eq!(receipt.completed, 1);
+    assert_eq!(
+        receipt.rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        ids
+    );
+    for (row, status) in receipt.rows.iter().zip([
+        "Failed",
+        "Skipped",
+        "Succeeded",
+        "Outcome unknown",
+        "Refused",
+    ]) {
+        assert!(row.status.contains(status), "{} · {}", row.id, row.status);
+    }
+    assert_eq!(
+        invoked.try_iter().collect::<Vec<_>>(),
+        [ids[0], ids[2], ids[3]]
+    );
+    let chinese = session.batch().evidence(Locale::ZhCn);
+    assert!(
+        chinese.rows[3].status.contains("已派发") && chinese.rows[3].status.contains("结果未知")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn cancel_during_dispatch_retains_receipts_and_stops_only_between_items() {
     use std::sync::mpsc;
     let dir = std::env::temp_dir().join(format!("devsweep-stop-{}", std::process::id()));

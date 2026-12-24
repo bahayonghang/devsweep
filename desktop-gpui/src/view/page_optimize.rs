@@ -277,37 +277,42 @@ impl ShellView {
                     copy::optimize_class_label(locale, "guidance").into()
                 };
                 let title = copy::optimize_task_title(locale, id);
-                let guide = ui::list_row(
-                    t,
-                    ElementId::Name(key.clone()),
-                    false,
-                    shell.focused_row(Mode::Optimize) == Some(id),
-                )
-                .role(gpui::Role::Button)
-                .accessibility_id(key)
-                .aria_label(SharedString::from(format!("{title} · {detail}")))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(title)
-                        .child(ui::muted(t, detail).text_size(ui::TYPE_META)),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.session
-                        .activate_mode_row(Mode::Optimize, id.to_string());
-                    cx.notify();
-                }))
-                .on_a11y_action(
-                    gpui::AccessibleAction::Click,
-                    on_view_a11y(cx, move |this, cx| {
+                let guide = div()
+                    .id(ElementId::Name(key.clone()))
+                    .px(ui::SPACE_2)
+                    .py(ui::SPACE_1)
+                    .rounded(ui::RADIUS_ITEM)
+                    .border_1()
+                    .border_color(ui::NO_EDGE)
+                    .cursor_pointer()
+                    .keyboard_focus(t)
+                    .hover(|row| row.bg(t.well.color()))
+                    .active(|row| row.bg(t.control_fill.color()))
+                    .role(gpui::Role::Button)
+                    .accessibility_id(key)
+                    .aria_label(SharedString::from(format!("{title} · {detail}")))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(title)
+                            .child(ui::muted(t, detail).text_size(ui::TYPE_META)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.session
                             .activate_mode_row(Mode::Optimize, id.to_string());
                         cx.notify();
-                    }),
-                );
+                    }))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, move |this, cx| {
+                            this.session
+                                .activate_mode_row(Mode::Optimize, id.to_string());
+                            cx.notify();
+                        }),
+                    );
                 guides = guides.child(self.paged_row(guide, id, false, cx));
             }
             guides = guides.children(self.workbench_review_card(t));

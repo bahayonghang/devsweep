@@ -36,6 +36,26 @@ impl LivePreflight for Isolated {
     }
 }
 struct Observed<F>(F);
+
+impl<F: Send + Sync> LivePreflight for Observed<F> {
+    fn resolve(
+        &self,
+        entry: &MaintenanceCatalogueEntryV1,
+    ) -> Result<ResolvedMaintenanceAction, OptimizePlanError> {
+        match entry.id {
+            "maintenance.clock_sync" => Err(OptimizePlanError::PrecheckRefused {
+                operation_id: entry.id.into(),
+                reason: PrecheckReason::Cooldown,
+            }),
+            "maintenance.image_scan" => Ok(ResolvedMaintenanceAction::NativeCommand {
+                program: PathBuf::from("isolated-unlaunchable"),
+                argv: vec![entry.id.into()],
+            }),
+            _ => Isolated.resolve(entry),
+        }
+    }
+}
+
 impl<F: Fn(&str) + Send + Sync> MaintenanceDispatch for Observed<F> {
     fn dispatch(
         &self,
@@ -44,6 +64,9 @@ impl<F: Fn(&str) + Send + Sync> MaintenanceDispatch for Observed<F> {
         timing: DispatchTiming,
     ) -> AdapterEvidence {
         (self.0)(&action.operation_id);
+        if action.operation_id == "maintenance.image_scan" {
+            return AdapterEvidence::unfinished(OptimizeAuditErrorCode::AdapterTimedOut);
+        }
         Isolated.dispatch(action, cancel, timing)
     }
 }
@@ -68,10 +91,11 @@ impl MaintenanceExecutor {
         audit_path: &Path,
         observe: impl Fn(&str) + Send + Sync + 'static,
     ) -> Self {
+        let adapter = Arc::new(Observed(observe));
         Self::for_test(
             audit_path.to_owned(),
-            Arc::new(Observed(observe)),
-            Arc::new(Isolated),
+            adapter.clone(),
+            adapter,
             DispatchTiming::default(),
         )
     }
