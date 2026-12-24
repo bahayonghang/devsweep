@@ -2392,7 +2392,34 @@ mod tests {
 
     #[test]
     fn clean_workbench_copy_is_bilingual_and_never_claims_success() {
+        // Naming a destination is not a result. Only the execution report
+        // can say that anything moved, succeeded or was emptied.
+        let claims_result = |lower: &str| {
+            [
+                "moved",
+                "emptied",
+                "succeed",
+                "success",
+                "已移",
+                "已清空",
+                "成功",
+            ]
+            .iter()
+            .any(|claim| lower.contains(claim))
+        };
         for locale in [Locale::En, Locale::ZhCn] {
+            let confirm = clean_confirm_action(locale);
+            assert!(confirm.starts_with(pick(locale, "Confirm move", "确认移入")));
+            assert!(confirm.contains(pick(locale, "Recycle Bin", "回收站")));
+            for result in [
+                clean_moved_summary(locale, 1, "12 B"),
+                clean_result_counts(locale, 1, 2),
+            ] {
+                assert!(
+                    claims_result(&result.to_ascii_lowercase()),
+                    "Undetected result: {result}"
+                );
+            }
             for text in [
                 clean_scope_prompt(locale),
                 clean_scope_project(locale),
@@ -2416,7 +2443,8 @@ mod tests {
                 clean_select_recommended(locale),
                 clean_clear_selection(locale),
                 clean_preview_action(locale),
-                clean_confirm_action(locale),
+                confirm,
+                clean_map_recommendations_hint(locale),
                 clean_confirm_required_line(locale),
                 clean_row_global(locale),
                 clean_row_confidence_verified(locale),
@@ -2459,14 +2487,7 @@ mod tests {
                 assert!(!text.trim().is_empty(), "empty Clean copy: {text:?}");
                 let lower = text.to_ascii_lowercase();
                 assert!(!lower.contains("http://") && !lower.contains("https://"));
-                assert!(
-                    !lower.contains("recycle bin"),
-                    "no Recycle Bin claim: {text}"
-                );
-                assert!(
-                    !lower.contains("succeed") && !text.contains("成功"),
-                    "Clean copy must not claim success: {text}"
-                );
+                assert!(!claims_result(&lower), "Premature Clean result: {text}");
             }
             assert!(!clean_phase_scanning(locale, 3).is_empty());
             assert!(!clean_phase_found(locale, 3).is_empty());
