@@ -60,6 +60,76 @@ fn sample(session: &mut Session, root: &Path, scene: &str) -> u32 {
     file
 }
 
+fn counting_executor(dispatch: impl Fn(&[u32]) + Send + Sync + 'static) -> TestExecutor {
+    Arc::new(move |plan, digest, cancel| {
+        let live = devsweep_core::analysis::preview_analyze_trash_plan(plan)?;
+        if live.digest != digest {
+            return Err(AnalyzeSavedError::StaleConfirmation);
+        }
+        if cancel.is_cancel_requested() {
+            return Err(AnalyzeSavedError::Canceled);
+        }
+        let moved: Vec<_> = live.items.iter().map(|row| row.node_id).collect();
+        dispatch(&moved);
+        Ok(AnalyzeTrashStrictReportV1 {
+            version: 1,
+            operation_id: plan.operation_id.clone(),
+            moved_node_ids: moved,
+            report: None,
+        })
+    })
+}
+
+#[test]
+fn analyze_mixed_dispatch_rechecks_ownership_and_identifies_only_the_accepted_node() {
+    let root = env::temp_dir().join(format!("devsweep-analyze-recheck-{}", std::process::id()));
+    let mut session = Session::unbacked();
+    let file = sample(&mut session, &root, "mixed");
+    let (sender, calls) = std::sync::mpsc::channel();
+    session.recycle_executor = Some(counting_executor(move |ids| {
+        sender.send(ids.to_vec()).unwrap()
+    }));
+    let preview = |session: &mut Session| {
+        assert!(session.analyze_preview_recycle());
+        let job = session.take_jobs().pop().unwrap();
+        assert!(session.apply_job(job.run()));
+        session.confirmation().unwrap()
+    };
+
+    // Two accepted when checked; ownership appears before confirmation.
+    fs::rename(root.join("package.json"), root.join("inactive")).unwrap();
+    let ticket = preview(&mut session);
+    fs::rename(root.join("inactive"), root.join("package.json")).unwrap();
+    assert!(session.confirm(ticket));
+    let job = session.take_jobs().pop().unwrap();
+    assert!(session.apply_job(job.run()));
+    assert!(calls.try_recv().is_err());
+    assert!(!session.confirm(ticket));
+    assert!(
+        session
+            .analyze_recycle_status()
+            .unwrap()
+            .contains("stale_confirmation")
+    );
+
+    let fresh = preview(&mut session);
+    assert!(session.confirm(fresh));
+    let job = session.take_jobs().pop().unwrap();
+    assert!(session.apply_job(job.run()));
+    assert_eq!(calls.try_recv().unwrap(), [file]);
+    let receipt = session.analyze_recycle_status().unwrap();
+    assert!(
+        receipt.contains(&format!("Moved IDs: #{file}")),
+        "{receipt}"
+    );
+    assert_eq!(
+        fs::read(root.join("sample.bin")).unwrap(),
+        b"confirmed sample"
+    );
+    assert!(root.join("node_modules/module.js").is_file());
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 #[ignore = "isolated full Analyze window with externally gated checks and counting executor"]
 fn native_analyze_recycle_receipt() {
@@ -109,23 +179,9 @@ fn native_analyze_recycle_receipt() {
     }));
     let (dispatch, calls) = std::sync::mpsc::channel();
     let gates = control.clone();
-    session.recycle_executor = Some(Arc::new(move |plan, digest, cancel| {
-        let live = devsweep_core::analysis::preview_analyze_trash_plan(plan)?;
-        if live.digest != digest {
-            return Err(AnalyzeSavedError::StaleConfirmation);
-        }
-        if cancel.is_cancel_requested() {
-            return Err(AnalyzeSavedError::Canceled);
-        }
-        let moved: Vec<_> = live.items.iter().map(|row| row.node_id).collect();
-        dispatch.send(moved.clone()).unwrap();
+    session.recycle_executor = Some(counting_executor(move |ids| {
+        dispatch.send(ids.to_vec()).unwrap();
         wait_for_driver(&gates, "execute", None);
-        Ok(AnalyzeTrashStrictReportV1 {
-            version: 1,
-            operation_id: plan.operation_id.clone(),
-            moved_node_ids: moved,
-            report: None,
-        })
     }));
     assert!(session.host_executor.is_none());
     crate::view::run(session);

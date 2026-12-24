@@ -2,6 +2,7 @@
 use super::*;
 use crate::{analyze_window::recycle_error_line, copy::pick};
 use devsweep_core::analysis::{AnalyzeSavedError, AnalyzeSnapshotV1, AnalyzeTrashStrictReportV1};
+use std::fmt::Write as _;
 
 #[cfg(all(test, windows))]
 mod native;
@@ -192,6 +193,12 @@ impl Session {
                         "已移到回收站 {moved} 项，失败 {failed} 项，跳过 {skipped} 项。请重新扫描以刷新大小。"
                     ),
                 };
+                if moved > 0 {
+                    line.push_str(pick(locale, "\nMoved IDs:", "\n已移动编号："));
+                    for id in report.moved_node_ids {
+                        let _ = write!(line, " #{id}");
+                    }
+                }
                 if let Some(report) = report.report {
                     for outcome in report.outcomes {
                         use devsweep_core::execution::OutcomeStatus;
@@ -200,7 +207,7 @@ impl Session {
                             OutcomeStatus::Skipped { reason } => reason,
                             OutcomeStatus::Failed { message } => message,
                         };
-                        line.push_str(&format!("\n{}: {reason}", outcome.target_id.as_str()));
+                        let _ = write!(line, "\n{}: {reason}", outcome.target_id.as_str());
                     }
                 }
                 (line, true)
