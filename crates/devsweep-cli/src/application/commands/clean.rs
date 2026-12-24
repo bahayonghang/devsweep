@@ -28,6 +28,8 @@ use crate::i18n::{Locale, catalogue, occupancy_message, sanitize_terminal_data};
 
 #[path = "clean_ai.rs"]
 mod clean_ai;
+#[path = "clean_review.rs"]
+mod clean_review;
 #[path = "clean_roots.rs"]
 mod clean_roots;
 
@@ -88,7 +90,7 @@ fn run_scan(command: &CleanScanCommand, locale: Locale, cli: &Cli) -> Result<(),
             .full_scan_report(&options, &mut progress)
             .map_err(|error| map_anyhow("scan_failed", error))?
     };
-    emit_scan(cli, locale, &report)?;
+    emit_scan(cli, locale, command.scope, &report)?;
     if !report.health.is_complete() {
         return Err(ApplicationError::after_output(
             ExitClass::Partial,
@@ -355,57 +357,16 @@ fn load_validated_selection(
 fn prefixed_digest(report: &ExecutionReport) -> String {
     format!("sha256:{}", report.confirmation_digest.as_str())
 }
-fn emit_scan(cli: &Cli, locale: Locale, report: &ScanReport) -> Result<(), ApplicationError> {
+fn emit_scan(
+    cli: &Cli,
+    locale: Locale,
+    scope: CleanScope,
+    report: &ScanReport,
+) -> Result<(), ApplicationError> {
     match cli.result_format() {
         ResultFormat::Human => {
-            let count = report.plan.targets.len().to_string();
-            let (key, args): (_, &[(&str, &str)]) = if !report.health.is_complete() {
-                ("clean.v1.scan.partial", &[])
-            } else if report.plan.targets.is_empty() {
-                ("clean.v1.scan.empty", &[])
-            } else {
-                ("clean.v1.scan.complete", &[("count", count.as_str())])
-            };
-            let mut text = presentation::render(locale, key, args, None).map_err(|error| {
-                ApplicationError::failed("catalogue_render_failed", error.to_string())
-            })?;
-            if report.health.coverage.is_empty() {
-                text.push_str(&format!(
-                    "\n{}",
-                    human_message(locale, "clean.v1.detail.coverage_missing")
-                ));
-            }
-            for unit in &report.health.coverage {
-                let status = serde_json::to_value(unit.status).unwrap();
-                text.push_str(&format!(
-                    "\n{}: {} | {} | {}",
-                    human_message(locale, "clean.v1.detail.coverage"),
-                    unit.id,
-                    human_message(
-                        locale,
-                        &format!("clean.v1.coverage.{}", status.as_str().unwrap())
-                    ),
-                    devsweep_core::rules::owner_coverage_detail(
-                        &unit.id,
-                        &unit.detail,
-                        locale.into()
-                    )
-                    .unwrap_or(&unit.detail)
-                ));
-            }
-            for diagnostic in &report.health.diagnostics {
-                text.push_str(&format!(
-                    "\n{:?}: {} — {}",
-                    diagnostic.outcome,
-                    diagnostic.path.display(),
-                    diagnostic.detail
-                ));
-            }
+            let mut text = clean_review::scan_summary(locale, scope, report)?;
             text.push_str(&render_targets(locale, &report.plan));
-            text.push_str(&format!(
-                "\n{}",
-                human_message(locale, "clean.v1.detail.next")
-            ));
             write_human(cli, &text)
         }
         _ => write_envelope(

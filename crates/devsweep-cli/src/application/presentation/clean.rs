@@ -1,9 +1,6 @@
 //! Bilingual Clean human renderer over typed outcomes.
 #![allow(dead_code)]
-use devsweep_core::{
-    execution::ExecutionReport,
-    model::{ScanCompleteness, ScanReport},
-};
+use devsweep_core::{execution::ExecutionReport, model::ScanReport};
 
 use super::render;
 use crate::i18n::{CatalogueError, Locale, format_binary_bytes};
@@ -11,21 +8,22 @@ use crate::i18n::{CatalogueError, Locale, format_binary_bytes};
 #[cfg(test)]
 pub(super) struct Route;
 
-pub(super) fn scan_report(locale: Locale, report: &ScanReport) -> Result<String, CatalogueError> {
+pub(in crate::application) fn scan_report(
+    locale: Locale,
+    report: &ScanReport,
+) -> Result<String, CatalogueError> {
+    if !report.health.is_complete() {
+        return render(locale, "clean.v1.scan.partial", &[], None);
+    }
     if report.plan.targets.is_empty() {
         return render(locale, "clean.v1.scan.empty", &[], None);
     }
-    let count = report.plan.targets.len().to_string();
-    let mut lines = vec![render(
+    render(
         locale,
         "clean.v1.scan.complete",
-        &[("count", &count)],
+        &[("count", &report.plan.targets.len().to_string())],
         None,
-    )?];
-    if !matches!(report.health.completeness, ScanCompleteness::Complete) {
-        lines.push(render(locale, "clean.v1.scan.partial", &[], None)?);
-    }
-    Ok(lines.join("\n"))
+    )
 }
 
 pub(in crate::application) fn preview(
