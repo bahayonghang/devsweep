@@ -115,6 +115,13 @@ Root typography is inherited by normal content and `TextInput` shaping; native
 checks must inspect actual text, placeholders and IME, not merely stored JSON.
 Missing families keep their saved identity and use system fallback.
 
+The running window serializes explicit Save snapshots on its worker queue.
+A second Save records the latest explicitly submitted changes, including a
+reversion. Later typing remains local. Rebase receipts onto both the queued
+submission and the live draft; never replace either with an old snapshot.
+A failed field remains dirty for explicit retry. Page changes do not cancel a
+write. A close waits for a pending write without replaying it.
+
 Before any multi-field GPUI save, snapshot which fields differ from the original
 committed state. Each locked patch rereads the file and can return concurrent
 changes to untouched fields. Do not compare later draft fields against that

@@ -206,6 +206,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `desktop-gpui/src/view.rs` - `ShellView`: actions, key bindings, responsive five-tab title bar, fallback focus and background-job dispatch; `panel_entries` is a test-only text projection.
 - `desktop-gpui/src/view/page_clean.rs` - single-step scope setup, folder edits, one-scan consent, progress and review. `Session` owns the saved-root observations and edit transaction.
 - `desktop-gpui/src/fonts.rs` - cached local font catalogue, bounded searchable choices and missing-family detection; Settings owns enumeration and selection.
+- `desktop-gpui/src/view/page_support.rs` - grouped Settings, Doctor and searchable evidence with separate scroll positions. `desktop-gpui/src/shell/settings.rs`, `history.rs` and `protection.rs` own explicit save snapshots, audit observations and exact-path changes respectively.
 - `desktop-gpui/src/view/page_*.rs` - Clean, Software/Optimize, Analyze, Status, and Settings/support pages.
 - `desktop-gpui/src/view/paging.rs` - shared page range, accessible controls, native row focus and scroll reveal for the shell's ID windows.
 - `desktop-gpui/src/shell.rs` - `Session` state machine, shared close decision and generation-guarded `BackgroundJob` queue.

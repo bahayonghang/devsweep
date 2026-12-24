@@ -4,6 +4,11 @@ The persistent protection list records existing paths that DevSweep must not
 clean. It is an extra safeguard in addition to built-in protection categories.
 The old root `protect` is rejected; the command is nested under Clean.
 
+On the desktop, open **Protection** from the **F10** menu to search paths.
+Use **Tab** to read a long path. Change protection on the corresponding
+**Clean** review row. Wait for the write to finish, check the selection and
+preview again. If a write fails, check the path in the message before retrying.
+
 ```powershell
 # The path must already exist. Mutations require --path and --confirm.
 devsweep clean protect add --path C:\code\keep-me --confirm

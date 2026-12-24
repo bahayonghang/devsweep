@@ -3,6 +3,10 @@
 持久保护列表记录 DevSweep 不得清理的现有路径。它是内置保护类别之外的额外保障。
 旧的根命令 `protect` 会被拒绝；该命令嵌套在 Clean 下。
 
+桌面端按 **F10** 打开**保护**，搜索路径，按 **Tab** 查看长路径。
+请在**清理**审阅的对应行更改保护，等写入结束后核对选择并重新预览。
+写入失败时请先核对提示中的原路径，再决定是否重试。
+
 ```powershell
 # 路径必须已经存在。变更必须同时提供 --path 和 --confirm。
 devsweep clean protect add --path C:\code\keep-me --confirm

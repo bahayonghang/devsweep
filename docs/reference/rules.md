@@ -3,6 +3,11 @@
 Rules is a read-only projection of the shipped cleanup registry. This surface
 cannot edit, import, or execute rule code.
 
+On the desktop, press **F10** and open **Rules**. Search by rule ID, scope
+or action. **Tab** moves through the explanations. A listed command or
+Recycle Bin action still needs a fresh Clean review; inspect-only and
+deferred rules cannot run here.
+
 Run the inspect-only catalogue:
 
 ```powershell

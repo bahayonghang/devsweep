@@ -91,6 +91,12 @@ trash-backed execution path as the CLI. Cleanup remains review-first; moving a
 path to the trash does not make its capacity available until the trash is
 emptied.
 
+**Settings** previews changes before you save. A failed save lists the
+remaining edits. Use **Diagnostics** to copy the same report as `devsweep
+doctor`. Press **F10** to search **Protection**, **Rules** and **History**.
+[Saving preferences and checking results](docs/guide/getting-started.md#save-preferences-and-check-results)
+explains retries and incomplete audit evidence.
+
 Clean displays explicitly selected project folders before scanning and remembers
 validated selections. Add folders from any accessible drive, or choose global
 caches only. Per-root/provider coverage distinguishes empty results from failed,

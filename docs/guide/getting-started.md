@@ -134,3 +134,25 @@ If you switch pages during a software update, check **History** for the result
 of each package. **This session** keeps the last 20 receipts. A batch counts
 as one receipt, regardless of how many packages it contains. These entries
 are not persisted audit records.
+
+## Save preferences and check results
+
+Open **Settings** to change appearance, text, motion or what happens when you
+close the main window. Windows high contrast takes priority. If a saved font
+is missing, the app uses its default without erasing the saved name. A motion
+preference does not change a static screen. **Esc** closes the font list.
+
+Choose **Save** to keep your edits. You can continue typing or switch pages
+while DevSweep writes. Choose **Save** again to include later changes. If a
+write fails, check the unsaved fields and the storage error, then choose
+**Retry save**. Completed fields do not need to be written again.
+
+Use **Settings → Diagnostics** for the same local report as `devsweep doctor`.
+**Copy report** copies the displayed checks, including missing, denied and
+unverified permissions. **Esc** returns to Diagnostics’ launch button.
+
+Press **F10** to open **Protection**, **Rules** or **History**. Each page
+keeps its own search and scroll position. **Tab** and **Shift+Tab** reach full
+paths and explanations. In **History**, use **Refresh** after a read error.
+Partial results and lower bounds describe available evidence only. Missing
+final records never confirm success. History cannot authorize a new change.

@@ -15,6 +15,8 @@ terminals. With redirected input or output, choose an explicit command.
 
 Run `devsweep doctor` for an offline environment report, or `devsweep doctor --format json` for stable per-check status, reason and next-step codes. The command writes only to stdout. A completed report exits 0 even if a tool or store is missing. Audit permission evidence never confirms an actual append. Settings → Diagnostics displays and copies the same report.
 
+In desktop Diagnostics, **Tab** reaches each check. **Copy report** preserves the displayed language and reason codes, including `path_missing`, `permission_denied` and `permission_unknown`.
+
 ## Saved project roots
 
 Run `devsweep clean roots list` to check whether each saved folder exists, can be

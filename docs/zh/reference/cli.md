@@ -14,6 +14,8 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 
 运行 `devsweep doctor` 查看离线环境诊断，或用 `devsweep doctor --format json` 获取各项的状态、原因和建议代码。命令只输出到标准输出。报告生成成功时退出 0，包括工具或存储缺失的情况。审计权限检查无法证明实际追加一定成功。桌面「设置 → 环境诊断」可查看并复制同一份报告。
 
+在环境诊断页按 **Tab** 可逐项查看。**复制报告**会保留屏幕上的语言和原因码，包括路径缺失 `path_missing`、权限被拒 `permission_denied` 和权限无法核实 `permission_unknown`。
+
 ## 保存项目根目录
 
 运行 `devsweep clean roots list` 可查看每个目录是否存在、是否可读、是否为重解析点，以及已保存根目录尚未覆盖的常见项目目录。用
