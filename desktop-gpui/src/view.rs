@@ -2788,17 +2788,21 @@ pub fn run(session: Session) {
             };
             let (width, height) = preview_window_size().unwrap_or((1240.0, 820.0));
             #[cfg(all(windows, test))]
-            let (width, height) =
-                if session.activation_release.is_some() || session.isolated_clean_scene() {
-                    match std::env::var("DEVSWEEP_CONFIRM_WINDOW").as_deref() {
-                        Ok("720x560") => (720., 560.),
-                        Ok("720x820") => (720., 820.),
-                        Ok("1240x560") => (1240., 560.),
-                        _ => (width, height),
-                    }
+            let (width, height) = {
+                let key = if std::env::var_os("DEVSWEEP_NATIVE_TRAY_RECEIPT").is_some() {
+                    "DEVSWEEP_TRAY_WINDOW"
                 } else {
-                    (width, height)
+                    "DEVSWEEP_CONFIRM_WINDOW"
                 };
+                match std::env::var(key).as_deref() {
+                    Ok("720x560") => (720., 560.),
+                    Ok("720x820") => (720., 820.),
+                    Ok("1240x560") => (1240., 560.),
+                    _ => (width, height),
+                }
+            };
+            #[cfg(all(windows, test))]
+            let software_fixture = session.software_fixture;
             #[cfg(windows)]
             let isolated_clean = session.isolated_clean_scene();
             let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
@@ -2852,6 +2856,8 @@ pub fn run(session: Session) {
                         // The window never blocks its UI thread on host reads.
                         #[cfg(windows)]
                         let enable_workers = !isolated_clean && !tray_panel::fixture_enabled();
+                        #[cfg(all(windows, test))]
+                        let enable_workers = enable_workers && !review_fixture;
                         #[cfg(not(windows))]
                         let enable_workers = true;
                         if enable_workers {

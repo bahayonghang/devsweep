@@ -669,6 +669,19 @@ product keeps one named weight per role.
 - The smallest window is 720 by 560 logical px. Mode tabs keep their text
   labels at 720 and wider, at every text scale.
 
+### Status and tray
+
+- Lead with sampling state and time. Pair each metric with its unit, scope
+  and explanation. Label the trend window and its peak; leave missing and
+  stale points as gaps. A paused page holds its readings and chart together.
+- Separate system process count, retained rows and matches. Keep PID visible
+  beside the name, and explain CPU as a share of one logical core. Sustained
+  CPU is an observation over time, not a score or a termination recommendation.
+- Use the same family, scaled type, tabular figures, warning ink and keyboard
+  focus in the opaque popup. Put the latest readings first, let values wrap
+  and keep the actions reachable independently of the scrolling details.
+  Neither surface animates between observations.
+
 ### Clean report and receipts
 
 - Group project artifacts under the complete project root. Keep category

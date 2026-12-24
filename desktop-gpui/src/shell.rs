@@ -4,6 +4,9 @@
 //! authority. A completion applies only when its operation id is still current
 //! and has not been canceled.
 
+#[cfg(test)]
+mod analyze_navigation;
+mod analyze_recycle;
 #[cfg(all(test, windows))]
 mod clean_receipt;
 mod confirmation;
@@ -1240,6 +1243,8 @@ pub struct Session {
     close_blocked: bool,
     #[cfg(all(windows, test))]
     pub(crate) activation_release: Option<std::sync::mpsc::Sender<&'static str>>,
+    #[cfg(all(windows, test))]
+    pub(crate) review_fixture: bool,
     #[cfg(all(test, windows))]
     clean_receipt: Option<clean_receipt::Receipt>,
     files: Option<PreferenceFiles>,
@@ -1637,6 +1642,8 @@ impl Session {
             close_blocked: false,
             #[cfg(all(windows, test))]
             activation_release: None,
+            #[cfg(all(windows, test))]
+            review_fixture: false,
             #[cfg(all(test, windows))]
             clean_receipt: None,
             files,
@@ -2075,8 +2082,47 @@ impl Session {
             .and_then(StatusPanel::displayed_pid_line)
     }
 
+    fn navigation_isolated(&self) -> bool {
+        #[cfg(test)]
+        if self.ai_window {
+            return true;
+        }
+        self.isolated_clean_scene()
+    }
+
     pub fn apply_key(&mut self, key: NavKey) {
-        if self.isolated_clean_scene()
+        #[cfg(test)]
+        if self.analyze_display_only
+            && !matches!(
+                key,
+                NavKey::RowDown
+                    | NavKey::RowUp
+                    | NavKey::RowFirst
+                    | NavKey::RowLast
+                    | NavKey::Enter
+            )
+        {
+            return;
+        }
+        #[cfg(all(windows, test))]
+        if self.review_fixture
+            && matches!(
+                key,
+                NavKey::Left | NavKey::Right | NavKey::Up | NavKey::Down
+            )
+        {
+            return;
+        }
+        #[cfg(test)]
+        if self.software_fixture
+            && matches!(
+                key,
+                NavKey::Left | NavKey::Right | NavKey::Up | NavKey::Down
+            )
+        {
+            return;
+        }
+        if self.navigation_isolated()
             && (self.shell.menu_open()
                 || matches!(
                     key,
@@ -2548,7 +2594,15 @@ impl Session {
 
     /// Switches the one Software workspace. Repeated tab activation is a no-op.
     pub fn software_open_segment(&mut self, segment: crate::workbench::SoftwareSegment) {
-        if self.isolated_clean_scene() {
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
+        #[cfg(test)]
+        if self.analyze_display_only {
+            return;
+        }
+        if self.navigation_isolated() {
             return;
         }
         if self.shell.mode() != Mode::Software || self.shell.surface() != Surface::Mode {
@@ -3154,6 +3208,10 @@ impl Session {
     }
 
     fn action_executor(&self, intents: &[HostIntent]) -> Option<Arc<dyn ActionExecutor>> {
+        #[cfg(test)]
+        if self.status_fixture.is_some() && !matches!(intents, [HostIntent::KeepAwake { .. }]) {
+            return None;
+        }
         if self.isolated_clean_scene() {
             return None;
         }
@@ -3996,7 +4054,23 @@ impl Session {
     }
 
     pub fn show_mode(&mut self, mode: Mode) {
-        if self.isolated_clean_scene() && mode != Mode::Clean {
+        #[cfg(test)]
+        if self.software_fixture && mode != Mode::Software {
+            return;
+        }
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
+        #[cfg(test)]
+        if self.analyze_display_only {
+            if mode != Mode::Clean {
+                return;
+            }
+            assert!(self.clean.install_native_fixture("landing"));
+            self.analyze_display_only = false;
+        }
+        if self.navigation_isolated() && mode != Mode::Clean {
             return;
         }
         if mode != self.shell.mode() {
@@ -4011,7 +4085,15 @@ impl Session {
     }
 
     pub fn toggle_menu(&mut self) {
-        if self.isolated_clean_scene() {
+        #[cfg(test)]
+        if self.software_fixture || self.analyze_display_only {
+            return;
+        }
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
+        if self.navigation_isolated() {
             return;
         }
         self.cancel_uninstall_review();
@@ -4020,7 +4102,7 @@ impl Session {
     }
 
     pub fn open_menu_item(&mut self, index: usize) {
-        if self.isolated_clean_scene() {
+        if self.navigation_isolated() {
             return;
         }
         let before = self.shell.surface();
@@ -4067,7 +4149,15 @@ impl Session {
     }
 
     pub fn open_settings(&mut self) {
-        if self.isolated_clean_scene() {
+        #[cfg(test)]
+        if self.software_fixture || self.analyze_display_only {
+            return;
+        }
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
+        if self.navigation_isolated() {
             return;
         }
         self.cancel_uninstall_review();
@@ -4486,6 +4576,14 @@ impl Session {
 
     /// Opens the AI review subview from the Clean surface. Opening never scans.
     pub fn clean_ai_open(&mut self) -> bool {
+        #[cfg(test)]
+        let gate = crate::clean::ExplicitAiHome::Unset;
+        #[cfg(not(test))]
+        let gate = crate::clean::explicit_ai_review_home();
+        self.open_ai_with(gate)
+    }
+
+    fn open_ai_with(&mut self, gate: crate::clean::ExplicitAiHome) -> bool {
         if self.isolated_clean_scene() || self.shell.operation_id().is_some() {
             return false;
         }
