@@ -1306,7 +1306,6 @@ pub struct Session {
     /// Out-of-band scan progress. Progress never occupies the mailbox, so the
     /// only event a woken drain can observe is a terminal payload.
     clean_progress: Option<Arc<AtomicUsize>>,
-    clean_observations: Option<Arc<Mutex<Option<crate::clean_workbench::CleanScanProgress>>>>,
     clean_progress_seen: usize,
     protection_session_only: bool,
     /// When true (the running window), slow read-only work is queued as
@@ -1705,7 +1704,6 @@ impl Session {
             clean_ai: CleanAiView::new(),
             clean_cancel: None,
             clean_progress: None,
-            clean_observations: None,
             clean_progress_seen: 0,
             protection_session_only: false,
             diagnostics: None,
@@ -4946,8 +4944,6 @@ impl Session {
         self.refresh_clean_row_ids();
         let progress = Arc::new(AtomicUsize::new(0));
         self.clean_progress = Some(Arc::clone(&progress));
-        let observations = Arc::new(Mutex::new(None));
-        self.clean_observations = Some(Arc::clone(&observations));
         self.clean_progress_seen = 0;
         self.start_mail(Kind::CleanScan, id, move |cancel| {
             if scope == CleanScope::Downloads {
@@ -4956,11 +4952,8 @@ impl Session {
                     payload: crate::clean_workbench::scan_download_rows(&cancel),
                 };
             }
-            let payload = scan_clean_rows(&options, &cancel, &mut |snapshot| {
-                progress.store(snapshot.found, Ordering::SeqCst);
-                *observations
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()) = Some(snapshot);
+            let payload = scan_clean_rows(&options, &cancel, &mut |found| {
+                progress.fetch_max(found, Ordering::Relaxed);
             });
             MailEvent::CleanScan { id, payload }
         })
@@ -5051,20 +5044,10 @@ impl Session {
     /// Samples the out-of-band scan progress into the workbench. Reports
     /// whether the observed discovery count changed.
     fn sync_clean_progress(&mut self) -> bool {
-        if let Some(snapshot) = self.clean_observations.as_ref().and_then(|observations| {
-            observations
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .take()
-        }) {
-            self.clean_progress_seen = snapshot.found;
-            self.clean.on_scan_observations(snapshot);
-            return true;
-        }
         let Some(progress) = self.clean_progress.as_ref() else {
             return false;
         };
-        let found = progress.load(Ordering::SeqCst);
+        let found = progress.load(Ordering::Relaxed);
         if found == self.clean_progress_seen {
             return false;
         }
@@ -5076,7 +5059,6 @@ impl Session {
     fn finish_clean(&mut self, id: u64) {
         self.clean_cancel = None;
         self.clean_progress = None;
-        self.clean_observations = None;
         self.clean_progress_seen = 0;
         self.shell.finish_operation(id);
     }

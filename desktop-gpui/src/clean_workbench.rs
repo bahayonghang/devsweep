@@ -20,8 +20,8 @@ use devsweep_core::{
         ExecutionRequest, Executor, OutcomeStatus, TargetOutcome,
     },
     model::{
-        CleanupIntent, Ecosystem, ScanPreviewSnapshot, ScanReport, Scope, TargetId, TargetKind,
-        UntrustedPlan, UntrustedTarget,
+        CleanupIntent, Ecosystem, ScanReport, Scope, TargetId, TargetKind, UntrustedPlan,
+        UntrustedTarget,
     },
     plan::validate_plan,
     process::{CancelObserver as _, FlagCancelObserver},
@@ -408,49 +408,6 @@ pub struct CleanResultGroup {
     pub skipped: usize,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CleanScanProgress {
-    pub found: usize,
-    pub capacity: CleanCapacity,
-    pub groups: Vec<(Ecosystem, TargetKind, usize, CleanCapacity)>,
-}
-
-impl CleanScanProgress {
-    fn from_snapshot(snapshot: ScanPreviewSnapshot) -> Self {
-        let mut progress = Self {
-            found: snapshot.targets.len(),
-            ..Self::default()
-        };
-        for target in snapshot.targets {
-            progress
-                .capacity
-                .add(target.estimated_bytes, target.size_complete);
-            let position = progress
-                .groups
-                .iter()
-                .position(|(ecosystem, kind, _, _)| {
-                    *ecosystem == target.ecosystem && *kind == target.kind
-                })
-                .unwrap_or_else(|| {
-                    progress.groups.push((
-                        target.ecosystem,
-                        target.kind,
-                        0,
-                        CleanCapacity::default(),
-                    ));
-                    progress.groups.len() - 1
-                });
-            progress.groups[position].2 += 1;
-            progress.groups[position]
-                .3
-                .add(target.estimated_bytes, target.size_complete);
-        }
-        // An in-flight observation is always a lower bound on the requested scan.
-        progress.capacity.incomplete = progress.capacity.incomplete.max(1);
-        progress
-    }
-}
-
 /// One row line. The same text is the visible row and its accessible name.
 /// The trailing rebuild-cost segment explains why the cache will regrow.
 pub fn row_text(
@@ -695,7 +652,6 @@ pub struct CleanWorkbench {
     moving_digest: Option<String>,
     sort: CleanSort,
     found_so_far: usize,
-    scan_progress: CleanScanProgress,
     preview: Option<CleanPreview>,
     notice: Option<CleanOutcomeNotice>,
     failure_detail: Option<String>,
@@ -738,7 +694,6 @@ impl CleanWorkbench {
             moving_digest: None,
             sort: CleanSort::ReportOrder,
             found_so_far: 0,
-            scan_progress: CleanScanProgress::default(),
             preview: None,
             notice: None,
             failure_detail: None,
@@ -1123,15 +1078,6 @@ impl CleanWorkbench {
     pub fn found_so_far(&self) -> usize {
         self.found_so_far
     }
-    pub fn scan_progress(&self) -> &CleanScanProgress {
-        &self.scan_progress
-    }
-    pub fn on_scan_observations(&mut self, progress: CleanScanProgress) {
-        if self.phase == CleanPhase::Scanning {
-            self.on_scan_progress(progress.found);
-            self.scan_progress = progress;
-        }
-    }
 
     pub fn preview(&self) -> Option<&CleanPreview> {
         self.preview.as_ref()
@@ -1246,8 +1192,6 @@ impl CleanWorkbench {
 
     /// Records that a scope was accepted and a worker scan is starting.
     pub fn on_scan_started(&mut self, scope: CleanScope) {
-        self.scan_progress = CleanScanProgress::default();
-        self.scan_progress.capacity.incomplete = 1;
         self.selected_scope = scope;
         self.phase = CleanPhase::Scanning;
         self.prompt = CleanLandingPrompt::None;
@@ -1778,28 +1722,8 @@ impl CleanWorkbench {
         self.last_scope = Some(CleanScope::Project);
         self.effective_scope = Some(CleanScope::Project);
         if state == "scanning" {
-            let observations = CleanScanProgress {
-                found: 3,
-                capacity: CleanCapacity {
-                    bytes: 24576,
-                    incomplete: 1,
-                    partial: 12288,
-                    unknown: 0,
-                },
-                groups: vec![(
-                    Ecosystem::Python,
-                    TargetKind::TestCache,
-                    3,
-                    CleanCapacity {
-                        bytes: 24576,
-                        incomplete: 1,
-                        partial: 12288,
-                        unknown: 0,
-                    },
-                )],
-            };
-            self.phase = CleanPhase::Scanning;
-            self.on_scan_observations(observations);
+            self.on_scan_started(CleanScope::Project);
+            self.on_scan_progress(3);
         } else if state == "pages" {
             self.begin_review();
         } else if matches!(state, "review" | "previewed") {
@@ -1939,15 +1863,13 @@ pub fn bounded_detail(text: &str) -> String {
 pub fn scan_clean_rows(
     options: &ScanOptions,
     cancel: &Arc<FlagCancelObserver>,
-    on_progress: &mut dyn FnMut(CleanScanProgress),
+    on_progress: &mut dyn FnMut(usize),
 ) -> CleanScanPayload {
     let run = Sweeper::default().full_scan_report_run_with_cancel(
         options,
         &mut |progress| {
-            if let Some(partial) = progress.partial.as_ref()
-                && let Ok(snapshot) = devsweep_core::scan::scan_preview_from_plan(partial)
-            {
-                on_progress(CleanScanProgress::from_snapshot(snapshot));
+            if let Some(partial) = progress.partial.as_ref() {
+                on_progress(partial.targets.len());
             }
         },
         Some(cancel),
@@ -2191,8 +2113,8 @@ mod tests {
         workbench.on_scan_progress(5);
         assert_eq!(workbench.found_so_far(), 0);
         workbench.on_scan_started(CleanScope::Project);
-        assert_eq!(workbench.scan_progress().capacity.bytes, 0);
-        assert_eq!(workbench.scan_progress().capacity.incomplete, 1);
+        assert!(workbench.rows().is_empty());
+        assert!(workbench.start_validation(1).is_none());
         assert_eq!(workbench.phase(), CleanPhase::Scanning);
         workbench.on_scan_progress(5);
         workbench.on_scan_progress(2);
