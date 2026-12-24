@@ -6,6 +6,8 @@
 
 mod confirmation;
 mod optimize_batch;
+#[cfg(test)]
+mod status_replay;
 mod workers;
 pub(crate) use confirmation::Confirmation;
 pub(crate) use optimize_batch::{BatchDelivery, BatchError, BatchJob, BatchState};
@@ -1203,6 +1205,15 @@ pub const STATUS_LIVE_INTERVAL_MS: u32 = 1_000;
 /// Process rows per Status sample.
 pub const STATUS_PROCESS_LIMIT: u32 = devsweep_core::status::DEFAULT_PROCESS_LIMIT;
 
+/// A main notification also invalidates its observing popup. A tray-only
+/// update must not present a hidden, unrelated or paused main window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatusRefresh {
+    None,
+    Main,
+    Tray,
+}
+
 /// Why live sampling is not running although the panel wants it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusLiveFault {
@@ -1286,7 +1297,7 @@ pub struct Session {
     status_sort: ProcessSort,
     status_pick: Option<crate::status_panel::ProcessPick>,
     #[cfg(test)]
-    status_fixture: Option<StatusSnapshotV1>,
+    status_fixture: Option<status_replay::Replay>,
     status_live: Option<LiveControl>,
     status_receiver: Option<devsweep_core::status::StatusEventReceiver>,
     status_subscription_starts: u32,
@@ -1324,6 +1335,8 @@ pub struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.status_close_subscription();
+        #[cfg(test)]
+        self.status_replay_report();
         self.finish_workers();
         // A pending status-query worker may still hold an executor Arc. Clear
         // and join explicitly instead of relying on the last Arc being dropped
@@ -2459,8 +2472,8 @@ impl Session {
             return;
         }
         #[cfg(test)]
-        if let Some(sample) = &self.status_fixture {
-            self.apply_status_capture(Ok(sample.clone()));
+        if let Some(replay) = &self.status_fixture {
+            self.apply_status_capture(Ok(replay.sample.clone()));
             return;
         }
         if self.background_jobs {
@@ -3160,6 +3173,10 @@ impl Session {
     }
 
     fn action_executor(&self, intents: &[HostIntent]) -> Option<Arc<dyn ActionExecutor>> {
+        #[cfg(test)]
+        if self.status_fixture.is_some() && !matches!(intents, [HostIntent::KeepAwake { .. }]) {
+            return None;
+        }
         if self.clean.native_fixture().is_some() {
             return None;
         }
@@ -3639,6 +3656,10 @@ impl Session {
         if self.clean.native_fixture().is_some() {
             return Some("fixture_read_only");
         }
+        #[cfg(test)]
+        if self.status_fixture.is_some() {
+            return Some("fixture_read_only");
+        }
         if self.host_executor.is_none() {
             return Some("unbacked_session");
         }
@@ -3843,7 +3864,7 @@ impl Session {
                 true,
             ),
         )));
-        self.status_fixture = Some(sample);
+        self.install_status_replay(sample, false);
         self.files = Some(files);
     }
 
@@ -3910,17 +3931,38 @@ impl Session {
             && self.has_status_stream()
     }
 
+    pub(crate) fn status_update(&mut self) -> StatusRefresh {
+        let paused_pick =
+            self.status_main_visible() && self.status_paused() && self.status_pick.is_some();
+        let previous = paused_pick.then(|| self.status_process_action_error());
+        let refresh = if !self.poll_status_live() {
+            StatusRefresh::None
+        } else if self.status_main_visible()
+            && (!self.status_paused()
+                || self.status_live_fault().is_some()
+                || previous.is_some_and(|error| error != self.status_process_action_error()))
+        {
+            StatusRefresh::Main
+        } else {
+            StatusRefresh::Tray
+        };
+        #[cfg(test)]
+        if let Some(replay) = self.status_fixture.as_mut() {
+            replay.record(refresh);
+        }
+        refresh
+    }
+
+    fn status_ended(&mut self) {
+        self.status_close_subscription();
+        self.status_live_fault = Some(StatusLiveFault::Ended);
+    }
+
     /// Drain the live receiver. True when a snapshot or terminal was applied.
     pub fn poll_status_live(&mut self) -> bool {
         #[cfg(test)]
-        if self.status_subscribed
-            && let Some(snapshot) = self.status_fixture.clone()
-        {
-            println!(
-                "tray-sampler sample {} {}",
-                self.status_subscription_starts, snapshot.snapshot_id
-            );
-            return self.status_receive_live(snapshot);
+        if self.status_subscribed && self.status_fixture.is_some() {
+            return self.poll_replay();
         }
         let mut applied = false;
         while let Some(receiver) = self.status_receiver.as_ref() {
@@ -3930,8 +3972,7 @@ impl Session {
                     applied |= self.status_receive_live(*data);
                 }
                 Ok(StatusEventV1::Terminal { .. }) | Err(RecvTimeoutError::Disconnected) => {
-                    self.status_close_subscription();
-                    self.status_live_fault = Some(StatusLiveFault::Ended);
+                    self.status_ended();
                     return true;
                 }
                 Err(RecvTimeoutError::Timeout) => break,

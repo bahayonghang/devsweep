@@ -81,6 +81,8 @@ fn event_received(event: Event, cx: &mut App) {
     let main = runtime.main;
     let panel = runtime.panel;
     match event {
+        #[cfg(test)]
+        Event::Receipt(command) => receipt::control(command, main, cx),
         Event::Toggle(anchor) => {
             if let Some(panel) = panel {
                 let _ = panel.update(cx, |_, window, _| window.remove_window());

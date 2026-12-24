@@ -1536,23 +1536,14 @@ impl ShellView {
                         if !this.session.status_poll_current(generation) {
                             return true;
                         }
-                        let session = &mut this.session;
-                        let picked = session.status_picked_process().is_some();
-                        let previous = picked.then(|| session.status_process_action_error());
-                        if session.poll_status_live() {
-                            let main = session.status_main_visible()
-                                && (!session.status_paused()
-                                    || session.status_live_fault().is_some()
-                                    || previous.is_some_and(|e| {
-                                        e != session.status_process_action_error()
-                                    }));
-                            if main {
-                                // The visible tray also observes shell changes.
-                                cx.notify();
-                            } else {
+                        use crate::shell::StatusRefresh;
+                        match this.session.status_update() {
+                            StatusRefresh::Main => cx.notify(),
+                            StatusRefresh::Tray => {
                                 #[cfg(windows)]
                                 tray_panel::refresh(cx);
                             }
+                            StatusRefresh::None => {}
                         }
                         !this.session.status_poll_current(generation)
                     })
@@ -2787,8 +2778,13 @@ pub fn run(session: Session) {
             };
             let (width, height) = preview_window_size().unwrap_or((1240.0, 820.0));
             #[cfg(all(windows, test))]
-            let (width, height) = if session.activation_release.is_some() {
-                match std::env::var("DEVSWEEP_CONFIRM_WINDOW").as_deref() {
+            let (width, height) = if tray_panel::fixture_enabled() {
+                let key = if session.activation_release.is_some() {
+                    "DEVSWEEP_CONFIRM_WINDOW"
+                } else {
+                    "DEVSWEEP_TRAY_WINDOW"
+                };
+                match std::env::var(key).as_deref() {
                     Ok("720x560") => (720., 560.),
                     Ok("720x820") => (720., 820.),
                     Ok("1240x560") => (1240., 560.),

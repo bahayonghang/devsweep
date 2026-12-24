@@ -1108,6 +1108,62 @@ mod tests {
     }
 
     #[test]
+    fn status_replay_has_one_clock_and_only_wakes_current_readers() {
+        use crate::shell::StatusRefresh::{Main, None as Idle, Tray};
+        let mut session = Session::unbacked();
+        session.show_mode(Mode::Status);
+        session.install_status_replay(fixture_snapshot(), false);
+        session.status_set_main_visible(true);
+        let generation = session.take_status_poll_request().unwrap();
+        assert_eq!(session.status_update(), Main);
+        for _ in 0..40 {
+            assert_eq!(session.status_update(), Idle);
+        }
+        session.status_set_tray_visible(true);
+        session.status_replay_step();
+        assert_eq!(session.status_update(), Main);
+        session.status_pause();
+        session.status_replay_step();
+        assert_eq!(session.status_update(), Tray);
+        assert_eq!(session.status_trends().unwrap().len(), 2);
+        assert_eq!(
+            TrendMetric::Cpu.reading(session.status_main_snapshot().unwrap()),
+            Some(91.0)
+        );
+        assert_eq!(
+            TrendMetric::Cpu.reading(session.status_snapshot().unwrap()),
+            Some(12.5)
+        );
+        session.status_set_main_visible(false);
+        session.status_replay_step();
+        assert_eq!(session.status_update(), Tray);
+        assert_eq!(session.status_subscription_starts(), 1);
+        session.status_set_tray_visible(false);
+        assert!(!session.status_poll_current(generation));
+        assert_eq!(session.status_subscription_stops(), 1);
+        session.status_set_main_visible(true);
+        assert!(session.status_paused());
+        assert_eq!(session.take_status_poll_request(), None);
+        session.status_resume();
+        let resumed = session.take_status_poll_request().unwrap();
+        assert_ne!(resumed, generation);
+        session.status_replay_end();
+        assert_eq!(session.status_update(), Main);
+        assert!(!session.status_poll_current(resumed));
+        for _ in 0..10 {
+            session.status_set_main_visible(true);
+            assert!(session.status_live_fault().is_some());
+            assert_eq!(session.take_status_poll_request(), None);
+        }
+        session.status_resume();
+        assert!(session.status_live_fault().is_none());
+        assert_eq!(session.status_update(), Main);
+        session.status_set_main_visible(false);
+        assert_eq!(session.status_subscription_starts(), 3);
+        assert_eq!(session.status_subscription_stops(), 3);
+        session.status_replay_report();
+    }
+    #[test]
     fn repeated_delivery_does_not_wake_views_or_displace_the_peak() {
         let mut session = Session::unbacked();
         session.status_set_main_visible(true);

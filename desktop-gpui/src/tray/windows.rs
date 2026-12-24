@@ -23,6 +23,8 @@ pub(crate) enum Event {
     Visibility,
     Status,
     Awake,
+    #[cfg(test)]
+    Receipt(usize),
 }
 
 type Notify = fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool;
@@ -210,6 +212,11 @@ unsafe extern "system" fn receiver_proc(
     data: usize,
 ) -> LRESULT {
     let state = unsafe { &*(data as *const State) };
+    #[cfg(test)]
+    if msg == WM_APP + 54 && std::env::var_os("DEVSWEEP_NATIVE_TRAY_RECEIPT").is_some() {
+        state.emit(Event::Receipt(w.0));
+        return LRESULT(0);
+    }
     if msg != 0 && msg == state.taskbar_created {
         state.register(hwnd);
         if !state.added.get() {
