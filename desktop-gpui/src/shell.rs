@@ -547,6 +547,14 @@ impl ModeMemory {
     }
 }
 
+/// Only observations and navigation survive a task switch. The host review
+/// and worker slots belong to the active session, never to a stored tab.
+struct SoftwareTab {
+    review: SoftwareReview,
+    memory: ModeMemory,
+    hidden_updates: usize,
+}
+
 struct LiveOperation {
     id: u64,
     class: OperationClass,
@@ -1258,6 +1266,7 @@ pub struct Session {
     status_lines: Vec<String>,
     workbench_review: WorkbenchReview,
     software_review: SoftwareReview,
+    software_tabs: Vec<SoftwareTab>,
     software_sort_open: bool,
     hidden_updates: usize,
     host_review: HostReview,
@@ -1656,6 +1665,7 @@ impl Session {
             status_lines: Vec::new(),
             workbench_review: WorkbenchReview::new(),
             software_review: SoftwareReview::new(),
+            software_tabs: Vec::new(),
             software_sort_open: false,
             hidden_updates: 0,
             host_review: HostReview::default(),
@@ -2313,7 +2323,9 @@ impl Session {
 
     fn queue_software_load(&mut self, segment: crate::workbench::SoftwareSegment, locale: Locale) {
         self.software_close_related();
-        self.software_icons.invalidate();
+        if segment == crate::workbench::SoftwareSegment::Uninstall {
+            self.software_icons.invalidate();
+        }
         self.software_review.begin_host_load(segment, locale);
         self.sync_software_rows();
         let generation = self.next_generation();
@@ -2546,12 +2558,37 @@ impl Session {
         }
         self.software_sort_open = false;
         self.host_cancel();
-        self.software_close_related();
+        if self.software_related_job.is_some() {
+            self.software_close_related();
+        }
         self.software_job = None;
         self.jobs
             .retain(|job| !matches!(job, BackgroundJob::SoftwareHost { .. }));
-        self.software_review.close();
         self.workbench_review = WorkbenchReview::new();
+        let locale = self.locale();
+        self.software_review.cancel_review(locale);
+        let memory = &mut self.shell.memories[Mode::Software.index()];
+        if self.software_review.is_open() {
+            self.software_tabs.push(SoftwareTab {
+                review: std::mem::take(&mut self.software_review),
+                memory: std::mem::take(memory),
+                hidden_updates: std::mem::take(&mut self.hidden_updates),
+            });
+        }
+        if let Some(index) = self
+            .software_tabs
+            .iter()
+            .position(|tab| tab.review.segment() == Some(segment))
+        {
+            let tab = self.software_tabs.swap_remove(index);
+            self.software_review = tab.review;
+            *memory = tab.memory;
+            self.hidden_updates = tab.hidden_updates;
+            if self.software_review.loading() {
+                self.queue_software_load(segment, locale);
+            }
+            return;
+        }
         let id = match segment {
             crate::workbench::SoftwareSegment::Uninstall => "uninstall",
             crate::workbench::SoftwareSegment::Updates => "updates",
@@ -2559,7 +2596,6 @@ impl Session {
             crate::workbench::SoftwareSegment::Leftovers => "leftovers",
         };
         self.shell.clear_row_selection(Mode::Software);
-        let locale = self.locale();
         self.software_enter(id, locale);
     }
 
@@ -3386,17 +3422,18 @@ impl Session {
     }
 
     pub(crate) fn software_icons_unavailable(&self) -> bool {
-        self.failed_icons == Some(self.software_icons.generation())
+        self.software_review.inventory().is_some()
+            && self.failed_icons == Some(self.software_icons.generation())
     }
 
     /// Small batches are queued after text is installed. There is at most one
     /// icon worker, even when refresh supersedes the cache generation.
     pub fn software_prepare_icons(&mut self) {
-        self.software_icons.synchronize(
-            self.software_review
-                .inventory()
-                .map(|inventory| inventory.fingerprint.as_str()),
-        );
+        let Some(inventory) = self.software_review.inventory() else {
+            return;
+        };
+        self.software_icons
+            .synchronize(Some(&inventory.fingerprint));
         if !self.background_jobs
             || self.software_icon_job.is_some()
             || self.software_icons_unavailable()
@@ -3480,13 +3517,15 @@ impl Session {
             return;
         }
         self.software_close_related();
-        self.software_icons.invalidate();
         if self.background_jobs
             && let Some(segment) = self.software_review.segment()
             && !SoftwareReview::has_fixture(segment)
         {
             self.queue_software_load(segment, locale);
             return;
+        }
+        if self.software_review.inventory().is_some() {
+            self.software_icons.invalidate();
         }
         self.software_review.refresh(locale);
         self.sync_software_rows();

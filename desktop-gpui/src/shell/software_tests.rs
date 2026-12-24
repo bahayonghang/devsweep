@@ -46,6 +46,64 @@ fn repeated_search_keeps_the_page_and_does_not_reinstall_matches() {
 }
 
 #[test]
+fn software_tabs_restore_their_cursor_query_and_checks_but_not_preview_authority() {
+    use crate::{software_review::SoftwareSort, workbench::SoftwareSegment};
+    let mut session = installed(inventory(110));
+    session.software_set_query("editor");
+    session.software_set_sort(SoftwareSort::InstalledOn);
+    session.set_mode_row_window(Mode::Software, 101);
+    let visible = session.shell().visible_row_ids(Mode::Software);
+    let (selected, cursor) = (visible[2].clone(), visible[4].clone());
+    session.select_mode_row(Mode::Software, selected.clone());
+    session.focus_visible_row(&cursor);
+    let installs = session.shell().row_set_install_count(Mode::Software);
+
+    session.software_open_segment(SoftwareSegment::Updates);
+    session.software_review.open_updates(
+        vec![devsweep_core::software::SoftwareUpdateRowV1 {
+            id: "Atlas.Editor".into(),
+            name: "Atlas".into(),
+            name_truncated: false,
+            installed_version: "1".into(),
+            available_version: "2".into(),
+            source: "winget".into(),
+            matched_software_ids: vec![],
+        }],
+        Locale::En,
+    );
+    session.sync_software_rows();
+    assert!(session.toggle_software_update("Atlas.Editor"));
+    session.software_set_query("atlas");
+    session.software_open_segment(SoftwareSegment::Startup);
+    session.software_set_query("tray");
+    session.software_open_segment(SoftwareSegment::Uninstall);
+    assert_eq!(session.search_query(), "editor");
+    assert_eq!(session.software_review().sort(), SoftwareSort::InstalledOn);
+    assert_eq!(session.shell().row_page(Mode::Software).start, 96);
+    assert_eq!(
+        session.shell().focused_row(Mode::Software),
+        Some(cursor.as_str())
+    );
+    assert_eq!(
+        session.shell().selection(Mode::Software),
+        Some(selected.as_str())
+    );
+    assert_eq!(
+        session.shell().row_set_install_count(Mode::Software),
+        installs
+    );
+    assert!(session.confirmation().is_none());
+    session.software_open_segment(SoftwareSegment::Updates);
+    assert_eq!(session.search_query(), "atlas");
+    assert_eq!(
+        session.software_review().selected_updates(),
+        ["Atlas.Editor"]
+    );
+    session.software_open_segment(SoftwareSegment::Startup);
+    assert_eq!(session.search_query(), "tray");
+}
+
+#[test]
 #[ignore = "Release Software projection measurement on synthetic evidence"]
 fn measure_software_projection() {
     use std::{hint::black_box, time::Instant};

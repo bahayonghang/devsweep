@@ -628,13 +628,6 @@ impl SoftwareReview {
         self.executor_calls
     }
 
-    pub fn close(&mut self) {
-        *self = Self {
-            now_unix_ms: self.now_unix_ms,
-            ..Self::new()
-        };
-    }
-
     pub fn set_now(&mut self, now_unix_ms: u64) {
         self.now_unix_ms = now_unix_ms;
     }
