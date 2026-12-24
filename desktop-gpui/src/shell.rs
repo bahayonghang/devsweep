@@ -6,6 +6,7 @@
 
 mod confirmation;
 mod optimize_batch;
+mod protection;
 mod settings;
 mod workers;
 pub(crate) use confirmation::Confirmation;
@@ -1310,7 +1311,7 @@ pub struct Session {
     clean_progress: Option<Arc<AtomicUsize>>,
     clean_observations: Option<Arc<Mutex<Option<crate::clean_workbench::CleanScanProgress>>>>,
     clean_progress_seen: usize,
-    protection_session_only: bool,
+    protection: protection::Protection,
     /// When true (the running window), slow read-only work is queued as
     /// [`BackgroundJob`]s instead of running inline on the UI thread. Tests and
     /// `Session::unbacked` keep the synchronous behavior.
@@ -1342,6 +1343,10 @@ impl Drop for Session {
 /// One slow operation run on a worker. Host dispatch holds an immutable
 /// reviewed plan. Preference writes carry only explicit settings changes.
 pub enum BackgroundJob {
+    Protect {
+        generation: u64,
+        change: protection::Change,
+    },
     Save {
         generation: u64,
         request: Box<settings::Save>,
@@ -1402,6 +1407,10 @@ pub enum BackgroundJob {
 
 /// The finished result of one [`BackgroundJob`].
 pub enum JobResult {
+    Protected {
+        generation: u64,
+        result: Result<Vec<String>, &'static str>,
+    },
     Saved {
         generation: u64,
         result: Result<settings::Receipt, Fault>,
@@ -1469,6 +1478,10 @@ impl BackgroundJob {
 
     fn run_with_cancel(self, flag: &Arc<FlagCancelObserver>) -> JobResult {
         match self {
+            Self::Protect { generation, change } => JobResult::Protected {
+                generation,
+                result: change.write().map_err(|error| error.code()),
+            },
             Self::Save {
                 generation,
                 request,
@@ -1719,7 +1732,7 @@ impl Session {
             clean_progress: None,
             clean_observations: None,
             clean_progress_seen: 0,
-            protection_session_only: false,
+            protection: protection::Protection::default(),
             diagnostics: None,
             diagnostics_job: None,
             diagnostics_copied: false,
@@ -1785,6 +1798,7 @@ impl Session {
             || self.overview_job.is_some()
             || self.diagnostics_job.is_some()
             || self.saves.generation().is_some()
+            || self.protection_pending()
             || self.software_related_job.is_some()
             || self.software_job.is_some()
             || self.status_job.is_some()
@@ -1815,6 +1829,9 @@ impl Session {
     /// the outstanding request (superseded or canceled) are dropped.
     pub fn apply_job(&mut self, result: JobResult) -> bool {
         match result {
+            JobResult::Protected { generation, result } => {
+                self.finish_protection(generation, result)
+            }
             JobResult::Saved { generation, result } => self.finish_save(generation, result),
             JobResult::Clean(event) => self.apply_clean_mail(event),
             JobResult::CleanRoots { generation, result } => {
@@ -2974,6 +2991,7 @@ impl Session {
     // Follow the actual dispatch slot, not the visible page or review phase.
     fn mutation_running(&self) -> bool {
         self.saves.generation().is_some()
+            || self.protection_pending()
             || self
                 .host_job
                 .as_ref()
@@ -4786,7 +4804,7 @@ impl Session {
 
     /// Computes the live preview digest over the selected saved plan.
     pub fn clean_preview_selection(&mut self) -> bool {
-        if self.clean.phase() != CleanPhase::Found {
+        if self.clean.phase() != CleanPhase::Found || self.protection_pending() {
             return false;
         }
         self.preview_generation = self.preview_generation.wrapping_add(1);
@@ -4802,7 +4820,7 @@ impl Session {
         &mut self,
         dispatch: impl FnOnce(&mut Self, CleanExecutionStart) -> bool,
     ) -> bool {
-        if self.shell.operation_id().is_some() {
+        if self.shell.operation_id().is_some() || self.protection_pending() {
             return false;
         }
         let Some(start) = self.clean.begin_execute() else {
@@ -5067,43 +5085,7 @@ impl Session {
         self.shell.set_protections(paths.clone());
         self.clean.set_protected_paths(paths);
         self.clean.invalidate_review();
-    }
-
-    /// True when the latest protection edit could not be written to the store.
-    pub fn protection_session_only(&self) -> bool {
-        self.protection_session_only
-    }
-
-    /// Toggles one row's cleanup protection through the existing protection
-    /// list and its store. The row stays visible and becomes read-only, and
-    /// the reviewed digest is invalidated. Returns the new protected state.
-    pub fn clean_toggle_row_protection(&mut self, id: &str) -> bool {
-        if self.shell.operation_id().is_some() {
-            return false;
-        }
-        let Some(row) = self.clean.row(id) else {
-            return false;
-        };
-        let Some(path) = row.path.clone() else {
-            return false;
-        };
-        let mut paths = self.shell.protections().to_vec();
-        let now_protected = match paths.iter().position(|entry| entry == &path) {
-            Some(index) => {
-                paths.remove(index);
-                false
-            }
-            None => {
-                paths.push(path);
-                true
-            }
-        };
-        self.shell.replace_protections(paths.clone());
-        self.clean.set_protected_paths(paths);
-        // Persist through the existing protections store when one is
-        // available; otherwise the edit stays active for this session only.
-        self.protection_session_only = self.save_protections().is_err();
-        now_protected
+        self.refresh_clean_row_ids();
     }
 
     /// The focused Clean row id, if any cursor exists.
@@ -5142,6 +5124,7 @@ impl Session {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn save_protections(&mut self) -> Result<(), StoreError> {
         let Some(files) = self.files.clone() else {
             return Err(StoreError::Unavailable);
@@ -8507,23 +8490,52 @@ mod tests {
         );
     }
 
+    fn isolated_support(test: &str) -> Option<PathBuf> {
+        const KEY: &str = "DEVSWEEP_SUPPORT_CHILD";
+        if let Some(root) = env::var_os(KEY).map(PathBuf::from) {
+            assert_eq!(env::current_dir().unwrap(), root);
+            assert!(
+                root.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("devsweep-support-")
+            );
+            assert_eq!(env::var_os("APPDATA").unwrap(), root.join("Roaming"));
+            assert_eq!(env::var_os("LOCALAPPDATA").unwrap(), root.join("Local"));
+            return Some(root);
+        }
+        let root = env::temp_dir().join(format!("devsweep-support-{test}-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("Temp")).unwrap();
+        let result = std::process::Command::new(env::current_exe().unwrap())
+            .args([test, "--nocapture"])
+            .env(KEY, &root)
+            .env("APPDATA", root.join("Roaming"))
+            .env("XDG_CONFIG_HOME", root.join("Roaming"))
+            .env("LOCALAPPDATA", root.join("Local"))
+            .env("TEMP", root.join("Temp"))
+            .env("TMP", root.join("Temp"))
+            .env("TMPDIR", root.join("Temp"))
+            .env("USERPROFILE", &root)
+            .env("HOME", &root)
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(result.success());
+        None
+    }
+
     #[test]
     fn protection_toggle_persists_through_the_existing_store() {
-        let root = env::temp_dir().join(format!(
-            "devsweep-gpui-c11-{}-protect-session",
-            std::process::id()
-        ));
-        assert!(
-            root.file_name()
-                .and_then(|value| value.to_str())
-                .is_some_and(|value| value.starts_with("devsweep-gpui-c11-")),
-            "refusing a protection session outside the temp prefix"
-        );
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("settings")).unwrap();
-        let protection_path = root.join("protect").join("protected-paths.json");
-        let files = PreferenceFiles::new(root.join("settings"), protection_path.clone());
+        let Some(root) = isolated_support("protection_toggle_persists_through_the_existing_store")
+        else {
+            return;
+        };
+        let files = PreferenceFiles::from_env().unwrap();
+        let protection_path = files.protection_path.clone();
         let mut session = Session::launch(files);
+        session.enable_background_jobs();
         let project = isolated_multi_cache_project();
         session.set_scan_roots(vec![project.display().to_string()]);
         assert!(session.request_project_rows());
@@ -8545,7 +8557,16 @@ mod tests {
 
         assert!(session.clean_click_row(&row_id));
         assert!(session.clean_workbench().is_selected(&row_id));
+        assert!(session.clean_preview_selection());
         assert!(session.clean_toggle_row_protection(&row_id));
+        assert!(
+            !protection_path.exists(),
+            "protection changes must not write on the UI thread"
+        );
+        assert!(!session.clean_workbench().preview_matches_current());
+        assert_eq!(session.request_window_close(false), WindowClose::Wait);
+        assert!(!session.clean_toggle_row_protection(&row_id));
+        assert!(!session.clean_preview_selection());
         assert!(session.clean_workbench().is_protected(&row_id));
         assert!(
             !session.clean_workbench().is_selected(&row_id),
@@ -8559,7 +8580,20 @@ mod tests {
             session.clean_workbench().row(&row_id).is_some(),
             "a protected row stays visible"
         );
+        let audit = root.join("Local/DevSweep/audit");
+        fs::create_dir_all(audit.parent().unwrap()).unwrap();
+        fs::write(&audit, "blocked").unwrap();
+        session.dispatch_queued();
+        session.finish_workers();
+        assert!(session.protection_session_only());
+        assert!(!protection_path.exists());
+        fs::remove_file(&audit).unwrap();
+        session.open_menu_item(1);
+        assert!(session.retry_protection());
+        session.dispatch_queued();
+        session.finish_workers();
         assert!(!session.protection_session_only());
+        assert!(session.clean_workbench().is_protected(&row_id));
         let stored = fs::read(&protection_path).expect("protection store written");
         // The JSON store escapes `\` on Windows, so compare the decoded
         // document instead of the raw text.
@@ -8568,10 +8602,23 @@ mod tests {
         assert_eq!(document["version"], 1, "{document}");
         let paths = document["paths"].as_array().expect("stored paths array");
         assert_eq!(paths.len(), 1, "{document}");
-        assert_eq!(paths[0].as_str(), Some(row_path.as_str()), "{document}");
+        use devsweep_core::execution::canonical_protection_identity;
+        assert_eq!(
+            canonical_protection_identity(Path::new(paths[0].as_str().unwrap())),
+            canonical_protection_identity(Path::new(&row_path)),
+            "{document}"
+        );
 
         // Toggling again removes the exact entry from the same store.
+        session.apply_key(NavKey::Escape);
         assert!(!session.clean_toggle_row_protection(&row_id));
+        let mut external = devsweep_core::execution::UserProtectionList::load().unwrap();
+        let unrelated = root.join("other-project");
+        fs::create_dir(&unrelated).unwrap();
+        external.add(&unrelated).unwrap();
+        session.dispatch_queued();
+        session.finish_workers();
+        assert_eq!(session.shell().protections().len(), 1);
         assert!(!session.clean_workbench().is_protected(&row_id));
         assert!(
             session.clean_toggle_focused_row(),
@@ -8579,8 +8626,10 @@ mod tests {
         );
         let stored = fs::read(&protection_path).expect("protection store updated");
         assert!(!String::from_utf8(stored).unwrap().contains("pytest_cache"));
+        let journal = fs::read_to_string(audit.join("v1/clean.jsonl")).unwrap();
+        assert_eq!(journal.matches("\"committed\"").count(), 3);
+        assert!(!journal.contains("pytest_cache"));
         workbench_cleanup(&project);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

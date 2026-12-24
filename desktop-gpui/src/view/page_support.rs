@@ -896,6 +896,62 @@ impl ShellView {
         sheet_frame(bar, body, None)
     }
 
+    pub(super) fn protection_feedback(
+        &self,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let message = self.session.protection_message()?;
+        let retry = self.session.can_retry_protection();
+        Some(ui::any(
+            div()
+                .flex()
+                .flex_col()
+                .gap(ui::SPACE_1)
+                .child(
+                    ui::banner(
+                        t,
+                        if self.session.protection_pending() {
+                            Tone::Info
+                        } else {
+                            Tone::Warning
+                        },
+                        message.clone(),
+                    )
+                    .id("protection-status")
+                    .accessibility_id("protection-status")
+                    .role(gpui::Role::Status)
+                    .aria_label(message),
+                )
+                .when(retry, |panel| {
+                    panel.child(
+                        ui::button(
+                            t,
+                            "retry-protection",
+                            copy::pick(
+                                self.session.locale(),
+                                "Retry protection change",
+                                "重试保护更改",
+                            ),
+                            ButtonKind::Secondary,
+                        )
+                        .accessibility_id("retry-protection")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.session.retry_protection();
+                            cx.notify();
+                        }))
+                        .on_a11y_action(
+                            gpui::AccessibleAction::Click,
+                            on_view_a11y(cx, |this, cx| {
+                                this.session.retry_protection();
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                }),
+        ))
+    }
+
     pub(super) fn protection_page(
         &mut self,
         t: &Theme,
@@ -915,7 +971,7 @@ impl ShellView {
             )
             .into(),
             "lock",
-            None,
+            self.protection_feedback(t, cx),
             cx,
         )
     }

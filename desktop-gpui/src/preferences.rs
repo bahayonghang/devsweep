@@ -454,6 +454,7 @@ fn root_strings(roots: Vec<PathBuf>) -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
 pub fn save_protections(
     files: &PreferenceFiles,
     paths: &[String],
@@ -538,6 +539,7 @@ fn read_protections(files: &PreferenceFiles) -> Result<Vec<String>, StoreError> 
     }
 }
 
+#[cfg(test)]
 fn validate_protection_paths(paths: &[String]) -> Result<Vec<String>, StoreError> {
     let mut accepted = Vec::new();
     for path in paths {

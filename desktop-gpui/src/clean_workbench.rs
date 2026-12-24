@@ -1665,8 +1665,28 @@ impl CleanWorkbench {
 
 /// True when one absolute protection entry covers a row ownership path.
 fn path_covers(protected: &str, path: &str) -> bool {
-    let protected = Path::new(protected);
-    protected.is_absolute() && Path::new(path).starts_with(protected)
+    if !Path::new(protected).is_absolute() || !Path::new(path).is_absolute() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        // Core persists canonical names. Scan rows can still use verbatim
+        // device prefixes. Compare complete components, not a string prefix.
+        fn parts(path: &str) -> impl Iterator<Item = &str> {
+            path.strip_prefix(r"\\?\UNC\")
+                .or_else(|| path.strip_prefix(r"\\?\"))
+                .unwrap_or(path)
+                .split(['\\', '/'])
+                .filter(|part| !part.is_empty())
+        }
+        let mut row = parts(path);
+        parts(protected).all(|part| {
+            row.next()
+                .is_some_and(|next| next.eq_ignore_ascii_case(part))
+        })
+    }
+    #[cfg(not(windows))]
+    Path::new(path).starts_with(protected)
 }
 
 impl Default for CleanWorkbench {

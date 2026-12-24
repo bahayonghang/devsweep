@@ -128,7 +128,7 @@ impl ShellView {
             page = page.child(self.clean_scope_tabs(t, cx));
         }
         page = page.children(self.shared_notices(t));
-        page = page.children(self.clean_context_banners(t));
+        page = page.children(self.clean_context_banners(t, cx));
         let body = match phase {
             CleanPhase::Landing => unreachable!("setup has its own scroll frame"),
             CleanPhase::Scanning | CleanPhase::Cleaning => self.clean_progress(t, cx),
@@ -158,7 +158,7 @@ impl ShellView {
     }
 
     /// Root, protection, outcome and failure banners for the Clean workflow.
-    fn clean_context_banners(&self, t: &Theme) -> Vec<gpui::AnyElement> {
+    fn clean_context_banners(&self, t: &Theme, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let locale = self.session.locale();
         let workbench = self.session.clean_workbench();
         let mut banners = Vec::new();
@@ -189,13 +189,7 @@ impl ShellView {
                 copy::clean_root_session_only(locale),
             )));
         }
-        if self.session.protection_session_only() {
-            banners.push(ui::any(ui::notice(
-                t,
-                Tone::Info,
-                copy::clean_protection_session_only(locale),
-            )));
-        }
+        banners.extend(self.protection_feedback(t, cx));
         banners
     }
 
@@ -296,13 +290,7 @@ impl ShellView {
         {
             setup = setup.child(self.clean_root_picker(t, cx));
         }
-        if self.session.protection_session_only() {
-            setup = setup.child(ui::banner(
-                t,
-                Tone::Info,
-                copy::clean_protection_session_only(locale),
-            ));
-        }
+        setup = setup.children(self.protection_feedback(t, cx));
         if workbench.native_fixture().is_some() {
             setup = setup.child(ui::banner(
                 t,
@@ -1442,6 +1430,9 @@ impl ShellView {
         if let Some(cursor) = self.session.clean_focused_row_id() {
             let protected = workbench.is_protected(&cursor);
             let protect_id = cursor.clone();
+            let accessible_id = cursor.clone();
+            let can_edit =
+                !self.session.protection_pending() && !self.session.protection_session_only();
             focused_actions.push(ui::any(
                 ui::icon_button(
                     t,
@@ -1452,12 +1443,27 @@ impl ShellView {
                     } else {
                         copy::clean_protect_action(locale)
                     },
-                    ButtonKind::Ghost,
+                    if can_edit {
+                        ButtonKind::Ghost
+                    } else {
+                        ButtonKind::Disabled
+                    },
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.session.clean_toggle_row_protection(&protect_id);
-                    cx.notify();
-                })),
+                .accessibility_id("clean-protect-row")
+                .when(can_edit, |button| {
+                    button
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.session.clean_toggle_row_protection(&protect_id);
+                            cx.notify();
+                        }))
+                        .on_a11y_action(
+                            gpui::AccessibleAction::Click,
+                            on_view_a11y(cx, move |this, cx| {
+                                this.session.clean_toggle_row_protection(&accessible_id);
+                                cx.notify();
+                            }),
+                        )
+                }),
             ));
             let ignored = workbench.is_ignored(&cursor);
             let ignore_id = cursor.clone();
@@ -1514,9 +1520,19 @@ impl ShellView {
                             "clean-preview",
                             "eye",
                             copy::clean_preview_action(locale),
-                            ButtonKind::Secondary,
+                            if self.session.protection_pending() {
+                                ButtonKind::Disabled
+                            } else {
+                                ButtonKind::Secondary
+                            },
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.clean_preview(cx))),
+                        .when(
+                            !self.session.protection_pending(),
+                            |button| {
+                                button
+                                    .on_click(cx.listener(|this, _, _, cx| this.clean_preview(cx)))
+                            },
+                        ),
                     )
                     .child(self.confirmation_button(
                         t,

@@ -17,6 +17,7 @@ pub(super) enum Kind {
     AiRestore,
     Doctor,
     Save,
+    Protect,
     Awake,
     HostPreview,
     HostExecute,
@@ -39,6 +40,7 @@ impl Kind {
                 | Self::HostExecute
                 | Self::BatchExecute
                 | Self::Save
+                | Self::Protect
         )
     }
 }
@@ -59,6 +61,7 @@ impl TaskId {
             CleanRoots => session.root_check,
             Doctor => session.diagnostics_job,
             Save => session.saves.generation(),
+            Protect => session.protection.generation,
             Awake => session.awake_poll_job,
             HostPreview | HostExecute => session.host_job.as_ref().map(|job| job.0),
             BatchPreview | BatchExecute => return session.batch_generation() == self.generation,
@@ -80,6 +83,7 @@ impl BackgroundJob {
             Self::CleanRoots { generation, .. } => (CleanRoots, generation),
             Self::Doctor { generation, .. } => (Doctor, generation),
             Self::Save { generation, .. } => (Save, generation),
+            Self::Protect { generation, .. } => (Protect, generation),
             Self::AwakeStatus { generation, .. } => (Awake, generation),
             Self::HostPreview { generation, .. } => (HostPreview, generation),
             Self::HostExecute { generation, .. } => (HostExecute, generation),
@@ -384,6 +388,10 @@ impl Session {
             CleanRoots => JobResult::CleanRoots {
                 generation,
                 result: Err(fault.code().into()),
+            },
+            Protect => JobResult::Protected {
+                generation,
+                result: Err(fault.code()),
             },
             Save => JobResult::Saved {
                 generation,
