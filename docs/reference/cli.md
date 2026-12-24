@@ -56,6 +56,8 @@ yet, a conflict with a known file or required directory stops the action at
 preflight (`output_open_failed` on stderr, exit 6). Argument errors still
 take precedence. For example, passing the same new path to `--backup` and
 `--output` is a usage error (exit 2).
+On macOS, a new backup and result name that differ only in Unicode
+composition (such as `é` versus `e` plus a combining accent) also conflict.
 
 `software leftovers execute` reads both the plan and `--inventory` first.
 A missing or malformed inventory still exits 6 if the stdout reader has closed.

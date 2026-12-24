@@ -40,6 +40,7 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 请在已有目录中选一个新文件名。修改主机或保存的设置前，DevSweep 会检查 `--output`，但不会预先创建文件。目标已存在（`output_exists`）、父目录无效或无法检查（`output_open_failed`）时，命令退出 6，不执行操作。指定 `--output` 后，标准输出管道关闭不影响执行。
 
 结果文件要避开本次操作所需的审计日志、锁文件、备份和 AI 恢复目标。即使路径尚不存在，只要预检发现它与已知文件或必需目录冲突，命令就会向标准错误写入 `output_open_failed`，退出 6，不执行操作。参数错误仍优先处理。比如，给 `--backup` 和 `--output` 指定同一个新路径属于用法错误，退出 2。
+在 macOS 上，新备份与结果文件名仅有 Unicode 组合方式的区别（如 `é` 与 `e` 加组合重音符）也会冲突。
 
 `software leftovers execute` 会先读取计划和 `--inventory` 清单。清单缺失或格式错误时，即使标准输出的读取方已经退出，命令仍退出 6。
 

@@ -514,6 +514,15 @@ fn registry_result_cannot_take_the_offline_backup() {
         .args(["--format", "json"]),
         Path::new("RÉSUMÉ.JSON"),
     );
+    #[cfg(target_os = "macos")]
+    refuses_action_file(
+        unconfirmed_digest_action(
+            home,
+            "software leftovers registry-execute --key DevSweepResidue --backup café.json",
+        )
+        .args(["--format", "json"]),
+        Path::new("cafe\u{301}.json"),
+    );
     assert_eq!(fs::read(key).unwrap(), b"before");
 }
 

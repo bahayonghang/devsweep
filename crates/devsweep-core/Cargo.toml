@@ -21,6 +21,7 @@ sha2 = "0.11.1"
 siphasher = "1"
 trash = "5.2.9"
 tracing = "0.1.44"
+unicode-normalization = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 roxmltree = "0.21.1"

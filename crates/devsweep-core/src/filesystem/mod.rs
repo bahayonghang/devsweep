@@ -69,11 +69,17 @@ impl ProposedFile {
         let mut names = destination.iter();
         self.0.iter().all(|proposed| {
             names.next().is_some_and(|name| {
-                #[cfg(windows)]
-                if os == "windows" {
-                    return Self::windows_name_eq(proposed, name);
+                if os == "macos" {
+                    return Self::macos_name_eq(proposed, name);
                 }
-                Self::macos_name_eq(proposed, name)
+                #[cfg(windows)]
+                {
+                    Self::windows_name_eq(proposed, name)
+                }
+                #[cfg(not(windows))]
+                {
+                    proposed.eq_ignore_ascii_case(name)
+                }
             })
         })
     }
@@ -104,10 +110,15 @@ impl ProposedFile {
     }
 
     fn macos_name_eq(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {
+        use unicode_normalization::UnicodeNormalization;
+
         fn folded(name: &str) -> impl Iterator<Item = char> {
-            name.chars()
+            // Canonically equivalent spellings must enter case mapping in the
+            // same order. Normalize again if a case mapping introduces marks.
+            name.nfd()
                 .flat_map(char::to_lowercase)
                 .flat_map(char::to_uppercase)
+                .nfd()
         }
 
         if left.eq_ignore_ascii_case(right) {
@@ -181,6 +192,18 @@ mod proposed_file_tests {
         assert!(report.conflicts_on(reserved, "macos"));
         assert!(!report.conflicts_on(Path::new("sessions/resume.json"), "macos"));
         assert!(!report.conflicts_on(reserved, "linux"));
+    }
+
+    #[test]
+    fn canonical_unicode_aliases_conflict_only_on_macos() {
+        let output = ProposedFile("session/cafe\u{301}.json".into());
+        let backup = Path::new("session/café.json");
+        assert!(output.conflicts_on(backup, "macos"));
+        assert!(output.conflicts_on(Path::new("session/CAFÉ.json/manifest"), "macos"));
+        assert!(!output.conflicts_on(Path::new("session/cafe.json"), "macos"));
+        assert!(!output.conflicts_on(Path::new("session/café.json.bak"), "macos"));
+        assert!(!output.conflicts_on(backup, "windows"));
+        assert!(!output.conflicts_on(backup, "linux"));
     }
 
     #[test]
