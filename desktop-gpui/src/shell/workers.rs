@@ -195,7 +195,17 @@ impl Session {
                 self.start_worker(task, cancel, move |_| software_tests::deliver(job));
                 continue;
             }
-            self.start_worker(task, cancel, move |cancel| job.run_with_cancel(&cancel));
+            #[cfg(all(test, windows))]
+            let pause = self.recycle_pause.clone();
+            self.start_worker(task, cancel, move |cancel| {
+                #[cfg(all(test, windows))]
+                if let Some(pause) = pause
+                    && task.kind == Kind::AnalyzePreview
+                {
+                    pause(&cancel);
+                }
+                job.run_with_cancel(&cancel)
+            });
         }
     }
 
@@ -311,6 +321,7 @@ impl Session {
     fn poll_workers(&mut self, now: Instant) -> Poll {
         let mut applied = usize::from(self.sync_clean_progress());
         applied += usize::from(self.sync_software_progress());
+        applied += usize::from(self.expire_analyze_review(now));
         for index in (0..self.workers.running.len()).rev() {
             let worker = &self.workers.running[index];
             if worker.handle.is_finished() {

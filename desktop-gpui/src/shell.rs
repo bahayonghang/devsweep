@@ -2083,6 +2083,28 @@ impl Session {
 
     pub fn apply_key(&mut self, key: NavKey) {
         #[cfg(test)]
+        if self.analyze_display_only
+            && !matches!(
+                key,
+                NavKey::RowDown
+                    | NavKey::RowUp
+                    | NavKey::RowFirst
+                    | NavKey::RowLast
+                    | NavKey::Enter
+            )
+        {
+            return;
+        }
+        #[cfg(all(windows, test))]
+        if self.review_fixture
+            && matches!(
+                key,
+                NavKey::Left | NavKey::Right | NavKey::Up | NavKey::Down
+            )
+        {
+            return;
+        }
+        #[cfg(test)]
         if self.software_fixture
             && matches!(
                 key,
@@ -2091,7 +2113,7 @@ impl Session {
         {
             return;
         }
-        if self.clean.native_fixture().is_some()
+        if self.navigation_isolated()
             && (self.shell.menu_open()
                 || matches!(
                     key,
@@ -2619,10 +2641,15 @@ impl Session {
         if mode == Mode::Software && !self.shell.focus_visible_row(mode, &id) {
             return;
         }
-        self.select_mode_row(mode, id);
-        if mode == Mode::Analyze {
-            self.sync_analyze_board_selection();
+        if mode == Mode::Analyze
+            && let Ok(node) = id.parse()
+        {
+            if !self.analyze_drill(node) {
+                self.analyze_select(node);
+            }
+            return;
         }
+        self.select_mode_row(mode, id);
         self.activate_mode_enter();
     }
 
@@ -4121,7 +4148,19 @@ impl Session {
         if self.software_fixture && mode != Mode::Software {
             return;
         }
-        if self.clean.native_fixture().is_some() && mode != Mode::Clean {
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
+        #[cfg(test)]
+        if self.analyze_display_only {
+            if mode != Mode::Clean {
+                return;
+            }
+            assert!(self.clean.install_native_fixture("landing"));
+            self.analyze_display_only = false;
+        }
+        if self.navigation_isolated() && mode != Mode::Clean {
             return;
         }
         if mode != self.shell.mode() {
@@ -4137,10 +4176,14 @@ impl Session {
 
     pub fn toggle_menu(&mut self) {
         #[cfg(test)]
-        if self.software_fixture {
+        if self.software_fixture || self.analyze_display_only {
             return;
         }
-        if self.clean.native_fixture().is_some() {
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
+        if self.navigation_isolated() {
             return;
         }
         self.cancel_uninstall_review();
@@ -4197,10 +4240,14 @@ impl Session {
 
     pub fn open_settings(&mut self) {
         #[cfg(test)]
-        if self.software_fixture {
+        if self.software_fixture || self.analyze_display_only {
             return;
         }
-        if self.clean.native_fixture().is_some() {
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
+        if self.navigation_isolated() {
             return;
         }
         self.cancel_uninstall_review();
