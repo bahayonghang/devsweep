@@ -16,6 +16,7 @@ pub(super) enum Kind {
     AiRecovery,
     AiRestore,
     Doctor,
+    History,
     Save,
     Protect,
     Awake,
@@ -60,6 +61,7 @@ impl TaskId {
             }
             CleanRoots => session.root_check,
             Doctor => session.diagnostics_job,
+            History => session.history_job,
             Save => session.saves.generation(),
             Protect => session.protection.generation,
             Awake => session.awake_poll_job,
@@ -82,6 +84,7 @@ impl BackgroundJob {
         let (kind, generation) = match self {
             Self::CleanRoots { generation, .. } => (CleanRoots, generation),
             Self::Doctor { generation, .. } => (Doctor, generation),
+            Self::History { generation } => (History, generation),
             Self::Save { generation, .. } => (Save, generation),
             Self::Protect { generation, .. } => (Protect, generation),
             Self::AwakeStatus { generation, .. } => (Awake, generation),
@@ -388,6 +391,10 @@ impl Session {
             CleanRoots => JobResult::CleanRoots {
                 generation,
                 result: Err(fault.code().into()),
+            },
+            History => JobResult::History {
+                generation,
+                result: Err(fault),
             },
             Protect => JobResult::Protected {
                 generation,

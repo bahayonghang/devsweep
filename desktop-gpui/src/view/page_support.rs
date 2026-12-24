@@ -883,7 +883,38 @@ impl ShellView {
                     })),
             )
         };
-        let bar = self.page_title(t, title, vec![self.surface_back_button(t, cx)]);
+        let mut actions = vec![self.surface_back_button(t, cx)];
+        if self.session.shell().surface() == Surface::History {
+            let reading =
+                self.session.shell().history_store() == crate::shell::HistoryStoreView::Loading;
+            actions.push(ui::any(
+                ui::button(
+                    t,
+                    "history-refresh",
+                    copy::pick(self.session.locale(), "Refresh", "刷新"),
+                    if reading {
+                        ButtonKind::Disabled
+                    } else {
+                        ButtonKind::Secondary
+                    },
+                )
+                .accessibility_id("history-refresh")
+                .when(!reading, |b| {
+                    b.on_click(cx.listener(|this, _, _, cx| {
+                        this.session.refresh_history_from_store();
+                        cx.notify();
+                    }))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, |this, cx| {
+                            this.session.refresh_history_from_store();
+                            cx.notify();
+                        }),
+                    )
+                }),
+            ));
+        }
+        let bar = self.page_title(t, title, actions);
         let body = div()
             .flex()
             .flex_col()

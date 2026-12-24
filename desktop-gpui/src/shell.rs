@@ -5,6 +5,7 @@
 //! and has not been canceled.
 
 mod confirmation;
+mod history;
 mod optimize_batch;
 mod protection;
 mod settings;
@@ -134,6 +135,8 @@ pub const MENU: [Surface; 4] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HistoryStoreView {
     NotLoaded,
+    Loading,
+    Partial,
     Empty,
     Unavailable,
     Ready,
@@ -602,7 +605,8 @@ pub struct ShellState {
     menu_index: usize,
     memories: [ModeMemory; 5],
     history: Vec<Vec<String>>,
-    audit_rows: Vec<String>,
+    audit: Option<history::Evidence>,
+    history_error: Option<Fault>,
     history_store: HistoryStoreView,
     history_selection: Option<String>,
     rules: Vec<String>,
@@ -640,7 +644,8 @@ impl ShellState {
             menu_index: 0,
             memories: Default::default(),
             history: Vec::new(),
-            audit_rows: Vec::new(),
+            audit: None,
+            history_error: None,
             history_store: HistoryStoreView::NotLoaded,
             history_selection: None,
             rules: Vec::new(),
@@ -694,37 +699,6 @@ impl ShellState {
 
     pub(crate) fn history_store(&self) -> HistoryStoreView {
         self.history_store
-    }
-
-    pub(crate) fn set_history_store(&mut self, view: HistoryStoreView, lines: Vec<String>) {
-        self.audit_rows = lines;
-        self.history_store = view;
-    }
-
-    pub(crate) fn history_rows(&self) -> Vec<String> {
-        let session_rows: usize = self.history.iter().map(Vec::len).sum();
-        let mut rows = Vec::with_capacity(session_rows + self.audit_rows.len());
-        let prefix = crate::copy::pick(self.locale, "This session", "本次会话");
-        rows.extend(
-            self.history()
-                .iter()
-                .rev()
-                .flatten()
-                .map(|line| format!("{prefix}: {line}")),
-        );
-        if !rows.is_empty() {
-            match self.history_store() {
-                HistoryStoreView::Unavailable => {
-                    rows.push(crate::copy::history_unavailable(self.locale).into())
-                }
-                HistoryStoreView::Empty => {
-                    rows.push(crate::copy::history_empty(self.locale).into())
-                }
-                _ => {}
-            }
-        }
-        rows.extend(self.audit_rows.iter().cloned());
-        rows
     }
 
     pub fn rules(&self) -> &[String] {
@@ -1312,6 +1286,7 @@ pub struct Session {
     clean_observations: Option<Arc<Mutex<Option<crate::clean_workbench::CleanScanProgress>>>>,
     clean_progress_seen: usize,
     protection: protection::Protection,
+    history_job: Option<u64>,
     /// When true (the running window), slow read-only work is queued as
     /// [`BackgroundJob`]s instead of running inline on the UI thread. Tests and
     /// `Session::unbacked` keep the synchronous behavior.
@@ -1343,6 +1318,9 @@ impl Drop for Session {
 /// One slow operation run on a worker. Host dispatch holds an immutable
 /// reviewed plan. Preference writes carry only explicit settings changes.
 pub enum BackgroundJob {
+    History {
+        generation: u64,
+    },
     Protect {
         generation: u64,
         change: protection::Change,
@@ -1407,6 +1385,10 @@ pub enum BackgroundJob {
 
 /// The finished result of one [`BackgroundJob`].
 pub enum JobResult {
+    History {
+        generation: u64,
+        result: Result<history::Evidence, Fault>,
+    },
     Protected {
         generation: u64,
         result: Result<Vec<String>, &'static str>,
@@ -1478,6 +1460,10 @@ impl BackgroundJob {
 
     fn run_with_cancel(self, flag: &Arc<FlagCancelObserver>) -> JobResult {
         match self {
+            Self::History { generation } => JobResult::History {
+                generation,
+                result: history::Evidence::read(flag),
+            },
             Self::Protect { generation, change } => JobResult::Protected {
                 generation,
                 result: change.write().map_err(|error| error.code()),
@@ -1733,6 +1719,7 @@ impl Session {
             clean_observations: None,
             clean_progress_seen: 0,
             protection: protection::Protection::default(),
+            history_job: None,
             diagnostics: None,
             diagnostics_job: None,
             diagnostics_copied: false,
@@ -1797,6 +1784,7 @@ impl Session {
             || self.optimize_batch.previewing()
             || self.overview_job.is_some()
             || self.diagnostics_job.is_some()
+            || self.history_job.is_some()
             || self.saves.generation().is_some()
             || self.protection_pending()
             || self.software_related_job.is_some()
@@ -1832,6 +1820,7 @@ impl Session {
             JobResult::Protected { generation, result } => {
                 self.finish_protection(generation, result)
             }
+            JobResult::History { generation, result } => self.finish_history(generation, result),
             JobResult::Saved { generation, result } => self.finish_save(generation, result),
             JobResult::Clean(event) => self.apply_clean_mail(event),
             JobResult::CleanRoots { generation, result } => {
@@ -3956,56 +3945,6 @@ impl Session {
         }
     }
 
-    /// Replaces the History page with the fixed V1 audit list. Read-only.
-    pub fn refresh_history_from_store(&mut self) {
-        let listed =
-            devsweep_core::history::list_history(devsweep_core::history::HistoryListOptions {
-                domain: None,
-                limit: 20,
-            });
-        self.apply_history_list(listed.ok());
-    }
-
-    /// `None` means the store could not be read. An empty list is an empty store.
-    pub(crate) fn apply_history_list(
-        &mut self,
-        listed: Option<devsweep_core::history::HistoryListV1>,
-    ) {
-        let Some(listed) = listed else {
-            self.shell
-                .set_history_store(HistoryStoreView::Unavailable, Vec::new());
-            return;
-        };
-        let store_failed = listed.stores.iter().any(|store| {
-            matches!(
-                store.state,
-                devsweep_core::history::HistoryStoreState::Unavailable
-                    | devsweep_core::history::HistoryStoreState::Unsupported
-            )
-        });
-        if listed.operations.is_empty() {
-            let view = if store_failed {
-                HistoryStoreView::Unavailable
-            } else {
-                HistoryStoreView::Empty
-            };
-            self.shell.set_history_store(view, Vec::new());
-            return;
-        }
-        let lines = listed
-            .operations
-            .iter()
-            .map(|operation| {
-                crate::copy::history_operation_line(
-                    operation.domain.as_str(),
-                    &operation.operation_id,
-                    &operation.outcome_code,
-                )
-            })
-            .collect();
-        self.shell.set_history_store(HistoryStoreView::Ready, lines);
-    }
-
     pub fn set_row_ids(&mut self, mode: Mode, ids: Vec<String>) {
         self.shell.set_row_ids(mode, ids);
     }
@@ -5822,6 +5761,81 @@ mod tests {
         assert!(session.shell().menu_open());
         assert_eq!(session.shell().menu_index(), 3);
         assert_eq!(MENU[3], Surface::History);
+    }
+
+    fn drain_support(session: &mut Session) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        session.dispatch_queued();
+        while session.workers_pending() {
+            assert!(Instant::now() < deadline, "support job failed to stop");
+            session.drain_mail();
+            session.dispatch_queued();
+            thread::yield_now();
+        }
+        assert!(!session.begin_worker_poll());
+        assert_eq!(session.drain_mail().applied, 0);
+    }
+
+    fn support_audit(root: &Path) -> PathBuf {
+        let audit = root.join("Local/DevSweep/audit/v1");
+        fs::create_dir_all(&audit).unwrap();
+        fs::write(audit.join("clean.jsonl"), concat!(
+            "{\"record_kind\":\"execution_transition\",\"schema_version\":1,\"domain\":\"clean\",\"operation_id\":\"incomplete-42\",\"timestamp_epoch_ms\":1,\"transition\":1,\"outcome_code\":\"started\",\"error_code\":null,\"evidence\":{\"target_identity_sha256\":\"ab\",\"action_kind\":\"move_to_trash\",\"irreversible\":false,\"capacity_class\":\"verified\",\"duration_ms\":null}}\n",
+            "{\"record_kind\":\"execution_transition\",\"schema_version\":1,\"domain\":\"clean\",\"operation_id\":\"moved-43\",\"timestamp_epoch_ms\":2,\"transition\":2,\"outcome_code\":\"succeeded\",\"error_code\":null,\"evidence\":{\"target_identity_sha256\":\"ac\",\"action_kind\":\"move_to_trash\",\"irreversible\":false,\"capacity_class\":\"verified\",\"duration_ms\":3,\"estimated_bytes\":24}}\n",
+            "broken\n"
+        )).unwrap();
+        fs::create_dir(audit.join("status.jsonl")).unwrap();
+        audit
+    }
+
+    #[test]
+    fn support_history_retains_partial_evidence_and_rejects_older_reads() {
+        let Some(root) =
+            isolated_support("support_history_retains_partial_evidence_and_rejects_older_reads")
+        else {
+            return;
+        };
+        let mut session = Session::launch(PreferenceFiles::from_env().unwrap());
+        session.enable_background_jobs();
+        session.open_menu_item(3);
+        let mut jobs = session.take_jobs();
+        assert_eq!(jobs.len(), 1, "opening History queues the read");
+        let older = jobs.pop().unwrap().run();
+        session.open_settings();
+        session.set_text_scale(125);
+        session.save_settings().unwrap();
+        let save = session.take_jobs().pop().unwrap();
+        let audit = support_audit(&root);
+        session.open_menu_item(3);
+        let newer = session.take_jobs().pop().unwrap().run();
+        assert!(session.apply_job(newer));
+        assert!(!session.apply_job(older));
+        assert!(session.apply_job(save.run()));
+        assert_eq!(session.text_scale(), 125);
+        let report = session.shell().history_rows().join("\n");
+        for expected in [
+            "incomplete-42 | unknown",
+            "moved-43",
+            "corrupt_record",
+            "status",
+            "At least 24 B",
+            "Partial",
+        ] {
+            assert!(report.contains(expected), "{expected}: {report}");
+        }
+        assert!(!report.contains("No audit operations"));
+        fs::remove_dir(audit.join("status.jsonl")).unwrap();
+        fs::remove_file(audit.join("clean.jsonl")).unwrap();
+        session.refresh_history_from_store();
+        drain_support(&mut session);
+        assert!(
+            session
+                .shell()
+                .history_rows()
+                .join(" ")
+                .contains("No audit operations")
+        );
+        assert!(!session.background_busy());
     }
 
     #[test]
