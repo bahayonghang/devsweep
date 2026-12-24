@@ -1,9 +1,6 @@
 //! Bilingual Clean human renderer over typed outcomes.
 #![allow(dead_code)]
-use devsweep_core::{
-    execution::ExecutionReport,
-    model::{ScanCompleteness, ScanReport},
-};
+use devsweep_core::{execution::ExecutionReport, model::ScanReport};
 
 use super::render;
 use crate::i18n::{CatalogueError, Locale, format_binary_bytes};
@@ -11,31 +8,33 @@ use crate::i18n::{CatalogueError, Locale, format_binary_bytes};
 #[cfg(test)]
 pub(super) struct Route;
 
-pub(super) fn scan_report(locale: Locale, report: &ScanReport) -> Result<String, CatalogueError> {
+pub(in crate::application) fn scan_report(
+    locale: Locale,
+    report: &ScanReport,
+) -> Result<String, CatalogueError> {
+    if !report.health.is_complete() {
+        return render(locale, "clean.v1.scan.partial", &[], None);
+    }
     if report.plan.targets.is_empty() {
         return render(locale, "clean.v1.scan.empty", &[], None);
     }
-    let count = report.plan.targets.len().to_string();
-    let mut lines = vec![render(
+    render(
         locale,
         "clean.v1.scan.complete",
-        &[("count", &count)],
+        &[("count", &report.plan.targets.len().to_string())],
         None,
-    )?];
-    if !matches!(report.health.completeness, ScanCompleteness::Complete) {
-        lines.push(render(locale, "clean.v1.scan.partial", &[], None)?);
-    }
-    Ok(lines.join("\n"))
+    )
 }
 
-pub(super) fn preview(
+pub(in crate::application) fn preview(
     locale: Locale,
     report: &ExecutionReport,
     digest: &str,
 ) -> Result<String, CatalogueError> {
     let count = report.selected.to_string();
-    let bytes = format_capacity(report);
+    let totals = &report.estimated_recoverable;
     Ok([
+        render(locale, "clean.v1.preview.title", &[], None)?,
         render(
             locale,
             "clean.v1.preview.selected",
@@ -45,7 +44,14 @@ pub(super) fn preview(
         render(
             locale,
             "clean.v1.preview.estimated",
-            &[("bytes", &bytes)],
+            &[
+                ("verified", &format_binary_bytes(totals.verified_bytes)),
+                (
+                    "partial",
+                    &format_binary_bytes(totals.partial_lower_bound_bytes),
+                ),
+                ("unknown", &totals.unknown_target_count.to_string()),
+            ],
             None,
         )?,
         render(
@@ -82,17 +88,6 @@ pub(super) fn execution(
         lines.push(render(locale, "clean.v1.trash.moved", &[], None)?);
     }
     Ok(lines.join("\n"))
-}
-
-fn format_capacity(report: &ExecutionReport) -> String {
-    let totals = &report.estimated_recoverable;
-    if totals.verified_bytes > 0 {
-        format_binary_bytes(totals.verified_bytes)
-    } else if totals.partial_lower_bound_bytes > 0 {
-        format_binary_bytes(totals.partial_lower_bound_bytes)
-    } else {
-        "0 B".to_string()
-    }
 }
 
 #[cfg(test)]

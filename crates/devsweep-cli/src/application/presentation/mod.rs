@@ -6,7 +6,7 @@
 use crate::i18n::{CatalogueError, Locale, catalogue};
 
 pub(super) mod analyze;
-mod clean;
+pub(super) mod clean;
 pub(super) mod history;
 pub(super) mod optimize;
 pub(super) mod protect;

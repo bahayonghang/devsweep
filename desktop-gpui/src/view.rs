@@ -9,11 +9,7 @@
 //! from `icon.rs`. The Clean landing shows the packaged licensed Earth still.
 //! Render does not request an animation frame and never starts a scan.
 
-use std::{
-    borrow::Cow,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::{borrow::Cow, path::PathBuf, time::Duration};
 
 use gpui::{
     Action, App, AssetSource, Bounds, Context, ElementId, Entity, FocusHandle, Focusable,
@@ -39,6 +35,7 @@ use crate::{
     ui::{self, ButtonKind, KeyboardFocus, Theme, Tone},
 };
 
+mod confirmation;
 mod host_review;
 #[cfg(all(windows, test))]
 pub(crate) use host_review::receipt::{
@@ -529,11 +526,6 @@ impl ShellView {
         cx.notify();
     }
 
-    fn clean_confirm_execute(&mut self, cx: &mut Context<Self>) {
-        let started = self.session.clean_confirm_execute();
-        self.after_clean_action(started, cx);
-    }
-
     fn clean_sort(&mut self, cx: &mut Context<Self>) {
         if self.session.clean_cycle_sort() {
             self.paging.request_focus = true;
@@ -581,11 +573,6 @@ impl ShellView {
         cx.notify();
     }
 
-    fn clean_ai_confirm_execute(&mut self, cx: &mut Context<Self>) {
-        let started = self.session.clean_ai_confirm_execute();
-        self.after_clean_action(started, cx);
-    }
-
     fn clean_ai_clear_selection(&mut self, cx: &mut Context<Self>) {
         self.session.clean_ai_clear_selected();
         cx.notify();
@@ -613,25 +600,36 @@ impl ShellView {
 
     fn start_clean_poll(&mut self, cx: &mut Context<Self>) {
         cx.notify();
-        let started = Instant::now();
+        self.start_worker_poll(cx);
+    }
+
+    fn start_worker_poll(&mut self, cx: &mut Context<Self>) {
+        if !self.session.begin_worker_poll() {
+            return;
+        }
         cx.spawn(async move |this, cx| {
+            let mut last_progress = (None, None);
             loop {
-                let stop = this
+                cx.background_executor()
+                    .timer(Duration::from_millis(40))
+                    .await;
+                let pending = this
                     .update(cx, |this, cx| {
                         let poll = this.session.drain_mail();
-                        if poll.applied > 0 {
+                        let progress = (
+                            this.session.batch().current(),
+                            this.session.host_review().msi_wait.elapsed(),
+                        );
+                        if poll.applied > 0 || progress != last_progress {
+                            last_progress = progress;
                             cx.notify();
                         }
-                        this.session.shell().activity() == Activity::Idle
-                            || started.elapsed() >= Duration::from_secs(30 * 60)
+                        this.session.workers_pending()
                     })
-                    .unwrap_or(true);
-                if stop {
+                    .unwrap_or(false);
+                if !pending {
                     break;
                 }
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
             }
         })
         .detach();
@@ -684,6 +682,17 @@ impl Render for ShellView {
         // Mode tabs keep their text from 720 logical px at every text scale.
         let tab_labels = window.viewport_size().width >= ui::TAB_LABEL_MIN_WIDTH;
         self.sync_inputs(&t, cx);
+        #[cfg(all(windows, test))]
+        if let Some(release) = self.session.activation_release.clone() {
+            self.dispatch_jobs(cx);
+            return host_review::receipt::activation_controls(
+                self,
+                &t,
+                release,
+                window.is_maximized(),
+                cx,
+            );
+        }
         // The beaver PNG and the Earth still are single frames. Do not request
         // a decorative animation frame.
         let _ = self.session.shell().decorative_deadline();
@@ -824,6 +833,15 @@ impl Render for ShellView {
             // else paints over it.
             .child(ui::field(&t))
             .child(top_bar)
+            .children(self.close_notice(&t))
+            .when_some(self.session.worker_wait_message(), |root, message| {
+                root.child(
+                    ui::notice(&t, Tone::Warning, message)
+                        .id("worker-wait")
+                        .role(gpui::Role::Status)
+                        .aria_label(message),
+                )
+            })
             .child(
                 div()
                     .relative()
@@ -895,8 +913,9 @@ impl ShellView {
                             if !this.session.awake_poll_current() {
                                 return false;
                             }
-                            this.session.queue_awake_poll();
-                            cx.notify();
+                            if this.session.queue_awake_poll() {
+                                cx.notify();
+                            }
                             true
                         })
                         .unwrap_or(false);
@@ -907,71 +926,8 @@ impl ShellView {
             })
             .detach();
         }
-        for job in self.session.take_jobs() {
-            let msi_progress = matches!(&job, crate::shell::BackgroundJob::HostExecute { .. });
-            let batch_progress = matches!(&job, crate::shell::BackgroundJob::OptimizeBatch(_));
-            let spawn_failure = job.spawn_failure();
-            let panic_result = job.panic_result();
-            let slot: std::sync::Arc<std::sync::Mutex<Option<crate::shell::JobResult>>> =
-                std::sync::Arc::default();
-            let writer = slot.clone();
-            let spawned = std::thread::Builder::new()
-                .name("devsweep-gpui-job".to_string())
-                .spawn(move || {
-                    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                        || job.run(),
-                    )) {
-                        Ok(result) => Some(result),
-                        Err(_) => panic_result,
-                    };
-                    if let Ok(mut guard) = writer.lock() {
-                        *guard = result;
-                    }
-                });
-            if spawned.is_err() {
-                if let Some(result) = spawn_failure {
-                    self.session.apply_job(result);
-                    cx.notify();
-                }
-                continue;
-            }
-            cx.spawn(async move |this, cx| {
-                let mut last_progress = None;
-                let mut last_msi_elapsed = None;
-                loop {
-                    let ready = slot.lock().ok().and_then(|mut guard| guard.take());
-                    if let Some(result) = ready {
-                        let _ = this.update(cx, |this, cx| {
-                            this.session.apply_job(result);
-                            cx.notify();
-                        });
-                        break;
-                    }
-                    if msi_progress {
-                        let _ = this.update(cx, |this, cx| {
-                            let elapsed = this.session.host_review().msi_wait.elapsed();
-                            if elapsed != last_msi_elapsed {
-                                last_msi_elapsed = elapsed;
-                                cx.notify();
-                            }
-                        });
-                    }
-                    if batch_progress {
-                        let _ = this.update(cx, |this, cx| {
-                            let current = this.session.batch().current();
-                            if current != last_progress {
-                                last_progress = current;
-                                cx.notify();
-                            }
-                        });
-                    }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(40))
-                        .await;
-                }
-            })
-            .detach();
-        }
+        self.session.dispatch_queued();
+        self.start_worker_poll(cx);
     }
 
     /// Keeps search on the app scale, locale, and design tokens.
@@ -1992,6 +1948,12 @@ fn clean_outcome_line(locale: copy::Locale, notice: CleanOutcomeNotice) -> &'sta
         CleanOutcomeNotice::Empty => copy::clean_outcome_empty(locale),
         CleanOutcomeNotice::Partial => copy::clean_outcome_partial(locale),
         CleanOutcomeNotice::Failed => copy::clean_outcome_failed(locale),
+        CleanOutcomeNotice::NotStarted => {
+            copy::pick(locale, "The task did not start.", "任务未启动。")
+        }
+        CleanOutcomeNotice::UnknownAfterDispatch => {
+            copy::pick(locale, "Result unknown after dispatch.", "派发后结果未知。")
+        }
         CleanOutcomeNotice::Canceled => copy::clean_outcome_canceled(locale),
         CleanOutcomeNotice::StalePreview => copy::clean_outcome_stale_preview(locale),
         CleanOutcomeNotice::ConfirmationRequired => {
@@ -2174,7 +2136,9 @@ pub(crate) fn panel_entries(session: &Session, save_error: Option<&str>) -> Vec<
                         }
                     }
                     if let Some(notice) = session.analyze_notice() {
-                        entries.push(PanelEntry::Text(notice.to_string()));
+                        entries.push(PanelEntry::Text(crate::analyze_window::localized_error(
+                            locale, notice,
+                        )));
                     }
                 }
             } else if mode == Mode::Status {
@@ -2327,19 +2291,19 @@ pub(crate) fn panel_entries(session: &Session, save_error: Option<&str>) -> Vec<
             entries.push(PanelEntry::Text(
                 copy::history_no_replay(locale).to_string(),
             ));
-            match shell.history_store() {
-                crate::shell::HistoryStoreView::Unavailable => {
-                    entries.push(PanelEntry::Text(
-                        copy::history_unavailable(locale).to_string(),
-                    ));
-                }
-                crate::shell::HistoryStoreView::Ready => {
-                    entries.extend(shell.history().iter().cloned().map(PanelEntry::Text));
-                }
-                crate::shell::HistoryStoreView::NotLoaded
-                | crate::shell::HistoryStoreView::Empty => {
-                    entries.push(PanelEntry::Text(copy::history_empty(locale).to_string()));
-                }
+            let history = shell.history_rows();
+            if history.is_empty() {
+                entries.push(PanelEntry::Text(
+                    match shell.history_store() {
+                        crate::shell::HistoryStoreView::Unavailable => {
+                            copy::history_unavailable(locale)
+                        }
+                        _ => copy::history_empty(locale),
+                    }
+                    .to_string(),
+                ));
+            } else {
+                entries.extend(history.into_iter().map(PanelEntry::Text));
             }
         }
     }
@@ -2680,22 +2644,31 @@ fn should_close_main(
     _window: &mut Window,
     cx: &mut Context<ShellView>,
 ) -> bool {
-    if view.session.host_action_busy() {
-        return false;
-    }
+    use crate::shell::WindowClose;
     #[cfg(windows)]
-    if view.session.close_to_tray()
-        && cx
-            .try_global::<tray_panel::Runtime>()
-            .is_some_and(|r| r.tray.available())
-        && crate::tray::hide(_window)
-    {
-        cx.global::<tray_panel::Runtime>().tray.set_tucked(true);
-        view.session.status_set_main_visible(false);
-        cx.notify();
-        return false;
+    let can_hide = cx
+        .try_global::<tray_panel::Runtime>()
+        .is_some_and(|r| r.tray.available());
+    #[cfg(not(windows))]
+    let can_hide = false;
+    match view.session.request_window_close(can_hide) {
+        WindowClose::Wait => {
+            cx.notify();
+            false
+        }
+        WindowClose::Hide => {
+            #[cfg(windows)]
+            if crate::tray::hide(_window) {
+                cx.global::<tray_panel::Runtime>().tray.set_tucked(true);
+                view.session.status_set_main_visible(false);
+                cx.notify();
+                return false;
+            }
+            // A failed hide must not strand the app without a usable tray.
+            view.session.request_window_close(false) == WindowClose::Exit
+        }
+        WindowClose::Exit => true,
     }
-    true
 }
 
 pub fn run(session: Session) {
@@ -2773,6 +2746,17 @@ pub fn run(session: Session) {
                 }
             };
             let (width, height) = preview_window_size().unwrap_or((1240.0, 820.0));
+            #[cfg(all(windows, test))]
+            let (width, height) = if session.activation_release.is_some() {
+                match std::env::var("DEVSWEEP_CONFIRM_WINDOW").as_deref() {
+                    Ok("720x560") => (720., 560.),
+                    Ok("720x820") => (720., 820.),
+                    Ok("1240x560") => (1240., 560.),
+                    _ => (width, height),
+                }
+            } else {
+                (width, height)
+            };
             let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
             let window = cx
                 .open_window(
@@ -4255,7 +4239,6 @@ mod tests {
         assert!(!group.contains("aria_selected"));
         assert!(!group.contains("aria_active_descendant"));
         assert!(source.contains("page.child(body).into_any_element(),\n            footer,"));
-        assert!(source.contains("clean-header-preview") && source.contains("clean-header-confirm"));
     }
 
     #[test]

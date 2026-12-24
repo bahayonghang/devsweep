@@ -19,8 +19,8 @@ use super::super::super::{
         SoftwareStartupRestorePlanCommand, SoftwareStartupRestorePreviewCommand,
     },
     output::{
-        ApplicationError, ExitClass, OutputSink, ResultFormat, ensure_output_absent,
-        from_domain_code, write_json,
+        ApplicationError, ExitClass, OutputSink, ResultFormat, from_domain_code,
+        preflight_action_output, write_json,
     },
     presentation,
 };
@@ -61,7 +61,7 @@ pub(super) fn run_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    ensure_output_absent(cli.output_path())?;
+    preflight_action_output(cli.output_path())?;
     let report = execute_startup_toggle(&plan, &command.preview_digest, command.confirm)
         .map_err(map_startup)?;
     emit_execute(cli, locale, &report)?;
@@ -110,7 +110,7 @@ pub(super) fn run_hive_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    ensure_output_absent(cli.output_path())?;
+    preflight_action_output(cli.output_path())?;
     let report = execute_startup_hive(
         &command.hive,
         &plan,
@@ -158,7 +158,7 @@ pub(super) fn run_restore_execute(
         ));
     }
     let plan = load_restore_plan(&command.plan)?;
-    ensure_output_absent(cli.output_path())?;
+    preflight_action_output(cli.output_path())?;
     execute_startup_restore(
         &command.hive,
         &plan,
@@ -590,7 +590,10 @@ mod tests {
         };
         let error = emit_list(&cli, Locale::En, &list).expect_err("partial");
         assert_eq!(error.exit, ExitClass::Partial);
-        assert!(error.output_already_emitted);
+        assert_eq!(
+            error.delivery,
+            crate::application::output::ErrorDelivery::AlreadyEmitted
+        );
         let document: serde_json::Value =
             serde_json::from_slice(&fs::read(&output).unwrap()).unwrap();
         assert_eq!(document["outcome"], "partial");

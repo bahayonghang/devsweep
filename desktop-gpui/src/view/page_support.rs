@@ -424,16 +424,37 @@ impl ShellView {
             }
             ui::any(rows)
         } else {
-            let message = if self.session.diagnostics_job.is_some() {
-                copy::pick(locale, "Reading local evidence…", "正在读取本地信息…")
+            let message = if let Some(message) = self.session.diagnostics_failure() {
+                actions.push(ui::any(
+                    ui::button(
+                        t,
+                        "doctor-retry",
+                        copy::pick(locale, "Retry diagnostics", "重新诊断"),
+                        ButtonKind::Secondary,
+                    )
+                    .accessibility_id("doctor-retry")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.session.open_diagnostics();
+                        cx.notify();
+                    }))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, |this, cx| {
+                            this.session.open_diagnostics();
+                            cx.notify();
+                        }),
+                    ),
+                ));
+                message
             } else {
-                copy::pick(
-                    locale,
-                    "Diagnostic worker unavailable. Reopen Diagnostics to retry.",
-                    "诊断任务不可用。请重新打开环境诊断以重试。",
-                )
+                copy::pick(locale, "Reading local evidence…", "正在读取本地信息…")
             };
-            ui::any(ui::muted(t, message))
+            ui::any(
+                ui::muted(t, message)
+                    .id("doctor-status")
+                    .role(gpui::Role::Status)
+                    .aria_label(message),
+            )
         };
         let bar = self.page_title(t, surface_title(locale, Surface::Diagnostics), actions);
         sheet_frame(bar, body, None)
@@ -897,17 +918,10 @@ impl ShellView {
 
     pub(super) fn history_page(&mut self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let locale = self.session.locale();
-        let (rows, empty) = match self.session.shell().history_store() {
-            crate::shell::HistoryStoreView::Unavailable => {
-                (Vec::new(), copy::history_unavailable(locale))
-            }
-            crate::shell::HistoryStoreView::Ready => (
-                self.session.shell().history().to_vec(),
-                copy::history_empty(locale),
-            ),
-            crate::shell::HistoryStoreView::NotLoaded | crate::shell::HistoryStoreView::Empty => {
-                (Vec::new(), copy::history_empty(locale))
-            }
+        let rows = self.session.shell().history_rows();
+        let empty = match self.session.shell().history_store() {
+            crate::shell::HistoryStoreView::Unavailable => copy::history_unavailable(locale),
+            _ => copy::history_empty(locale),
         };
         self.simple_list_page(
             t,

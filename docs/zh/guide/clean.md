@@ -8,11 +8,12 @@ Clean 使用冻结的授权链：
 
 ```powershell
 devsweep clean scan --root . --scope all --format json --output observation.json
+devsweep clean review --observation observation.json
 devsweep clean plan --observation observation.json --select TARGET_ID --output plan.json
 devsweep clean preview --plan plan.json
 ```
 
-从观察信封中的 `data.plan.targets[].id` 读取 `TARGET_ID`。仅在取得实时摘要后再
+从[离线审阅页](/zh/guide/scan#离线审阅已保存的报告)或扫描信封的 `data.plan.targets[].id` 复制 `TARGET_ID`。`clean plan` 读取原扫描文件，不接受审阅页。仅在取得实时摘要后再
 执行。使用前用 `--help` 核对契约：
 
 ```powershell
@@ -25,14 +26,16 @@ devsweep clean execute --plan plan.json --preview-digest sha256:DIGEST --confirm
 ## 安全
 
 - 扫描完成前结果不可选。
-- 预览始终是演练，不会运行命令或移入回收站。
+- 预览只核对已选目标，不会执行清理命令或将目标移入回收站。确认前，逐项检查 ID、完整路径、规则、风险和操作。
 - 执行必须同时提供已保存计划、该次预览的 `sha256:` 摘要和 `--confirm`。
 - 永久删除保持关闭。Docker 不在范围内。Cargo home 仅为检查。
 - 命令清理保持 program 与 argv 分离。没有 `--audit-log` 参数。
 
 ## 容量
 
-容量标签区分已验证、部分下限和未知证据。不完整合计不会显示为精确值。回收站成功表示目标已移入回收站；清空回收站后容量才会可用。
+同一项目中，清理动作相同的重复路径会合并证据。父目录已计入容量时，不再重复计算其中的子目录。不同目录下的同名缓存仍分别列出。如果扫描发现多个 Cargo 工作区共用目标目录，每个工作区都会列出该目录，但只能查看，不能选中清理。
+
+预览同时列出已选目标的三类估算。例如，`已核实：100 B | 部分测量下界：50 B | 未知：1 项` 表示完整测量的目标占用 100 B，部分测量的目标至少占用 50 B，另有 1 项大小未知。这些数字不代表已释放的空间。移入回收站后，仍需清空回收站才能释放空间。
 
 ## 保护与规则
 

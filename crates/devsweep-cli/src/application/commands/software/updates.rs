@@ -14,8 +14,8 @@ use super::super::super::{
         SoftwareUpdatesPlanCommand, SoftwareUpdatesPreviewCommand,
     },
     output::{
-        ApplicationError, ExitClass, OutputSink, ResultFormat, ensure_output_absent,
-        from_domain_code, write_json,
+        ApplicationError, ExitClass, OutputSink, ResultFormat, from_domain_code,
+        preflight_action_output, write_json,
     },
     presentation,
 };
@@ -131,7 +131,7 @@ pub(super) fn run_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    ensure_output_absent(cli.output_path())?;
+    preflight_action_output(cli.output_path())?;
     let plan = match plan {
         SavedPlan::Single(p) => p,
         SavedPlan::Batch(p) => return run_batch(command, cli, locale, &p),
@@ -481,11 +481,39 @@ mod tests {
             .unwrap();
             let error = emit_batch_report(&cli, Locale::En, &report).unwrap_err();
             assert_eq!(error.exit.code(), expected);
-            assert!(error.output_already_emitted);
+            assert_eq!(
+                error.delivery,
+                crate::application::output::ErrorDelivery::AlreadyEmitted
+            );
             let json: serde_json::Value =
                 serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
             assert_eq!(json["command"], "software.updates.execute");
-            assert_eq!(json["data"], serde_json::to_value(report).unwrap());
+            assert_eq!(json["data"], serde_json::to_value(&report).unwrap());
+            use crate::application::output::test_channel::{self, Fault};
+            for format in ["human", "json"] {
+                let cli = parse(&[
+                    "devsweep",
+                    "software",
+                    "updates",
+                    "execute",
+                    "--plan",
+                    "batch.json",
+                    "--confirm",
+                    "--preview-digest",
+                    &format!("sha256:{}", "0".repeat(64)),
+                    "--format",
+                    format,
+                ]);
+                let error = test_channel::with(Fault::ClosedOnWrite, || {
+                    emit_batch_report(&cli, Locale::En, &report)
+                })
+                .unwrap_err();
+                assert_eq!(error.exit.code(), expected, "{state} {format}");
+                assert_eq!(
+                    error.delivery,
+                    crate::application::output::ErrorDelivery::AlreadyEmitted
+                );
+            }
         }
     }
 

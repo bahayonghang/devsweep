@@ -24,12 +24,19 @@ impl ExitClass {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ErrorDelivery {
+    CommandFormat,
+    Stderr,
+    AlreadyEmitted,
+}
+
 #[derive(Debug)]
 pub(super) struct ApplicationError {
     pub(super) exit: ExitClass,
     pub(super) code: &'static str,
     pub(super) message: String,
-    pub(super) output_already_emitted: bool,
+    pub(super) delivery: ErrorDelivery,
 }
 
 impl ApplicationError {
@@ -38,7 +45,7 @@ impl ApplicationError {
             exit,
             code,
             message: message.into(),
-            output_already_emitted: false,
+            delivery: ErrorDelivery::CommandFormat,
         }
     }
 
@@ -51,7 +58,15 @@ impl ApplicationError {
             exit,
             code,
             message: message.into(),
-            output_already_emitted: true,
+            delivery: ErrorDelivery::AlreadyEmitted,
+        }
+    }
+
+    // Never try to send a second document through a failed result channel.
+    fn sink(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            delivery: ErrorDelivery::Stderr,
+            ..Self::failed(code, message)
         }
     }
 
@@ -116,34 +131,103 @@ pub(super) fn from_domain_code(code: &'static str, message: impl Into<String>) -
     ApplicationError::new(exit, code, message)
 }
 
-pub(super) fn ensure_output_absent(path: Option<&Path>) -> Result<(), ApplicationError> {
-    let Some(path) = path else {
-        return Ok(());
-    };
-    match path.try_exists() {
-        Ok(true) => Err(ApplicationError::failed(
-            "output_exists",
-            format!("output already exists: {}", path.display()),
-        )),
-        Ok(false) => Ok(()),
-        Err(error) => Err(ApplicationError::failed(
-            "output_open_failed",
-            format!("failed to inspect output {}: {error}", path.display()),
-        )),
+/// Scope faults to the calling test thread. Native pipe tests use the binary
+/// unchanged; this also exercises failures that are not portable to induce.
+#[cfg(test)]
+pub(super) mod test_channel {
+    use std::{cell::Cell, io};
+
+    #[derive(Clone, Copy, PartialEq)]
+    pub(crate) enum Fault {
+        ClosedBeforeDispatch,
+        ClosedOnWrite,
+        Write,
+        Sync,
+    }
+
+    thread_local! {
+        static FAULT: Cell<Option<Fault>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn with<T>(fault: Fault, run: impl FnOnce() -> T) -> T {
+        struct Scope(Option<Fault>);
+        impl Drop for Scope {
+            fn drop(&mut self) {
+                FAULT.set(self.0);
+            }
+        }
+        let _scope = Scope(FAULT.replace(Some(fault)));
+        run()
+    }
+
+    pub(super) fn closed() -> bool {
+        FAULT.get() == Some(Fault::ClosedBeforeDispatch)
+    }
+
+    pub(super) fn check(stage: Fault) -> io::Result<()> {
+        match FAULT.get() {
+            Some(Fault::ClosedOnWrite) if stage == Fault::Write => {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            Some(fault) if fault == stage => Err(io::Error::other("fixture media failure")),
+            _ => Ok(()),
+        }
     }
 }
 
-/// Refuses a stdout result when the pipe's read end is already closed.
-/// A console or file fails the probe for another reason and stays writable.
-pub(super) fn refuse_closed_stdout(path: Option<&Path>) -> Result<(), ApplicationError> {
-    if path.is_some() || !stdout_pipe_is_closed() {
-        return Ok(());
+/// Check the selected channel without reserving a file or emitting bytes.
+/// The eventual create_new is still authoritative if the destination changes.
+pub(super) fn preflight_action_output(path: Option<&Path>) -> Result<(), ApplicationError> {
+    let Some(path) = path else {
+        let closed = stdout_pipe_is_closed();
+        #[cfg(test)]
+        let closed = closed || test_channel::closed();
+        return if closed {
+            Err(ApplicationError {
+                exit: ExitClass::Success,
+                ..ApplicationError::sink("broken_pipe", "output pipe closed")
+            })
+        } else {
+            Ok(())
+        };
+    };
+    let inspection_error = |error: io::Error| {
+        ApplicationError::sink(
+            "output_open_failed",
+            format!("failed to inspect output {}: {error}", path.display()),
+        )
+    };
+    // create_new rejects even a dangling symlink at the destination.
+    match path.symlink_metadata() {
+        Ok(_) => return Err(output_exists(path)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(inspection_error(error)),
     }
-    Err(ApplicationError::new(
-        ExitClass::Success,
-        "broken_pipe",
-        "output pipe closed",
-    ))
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    // Path::file_name normalizes away trailing separators and "/.".
+    if path.file_name().is_none_or(|name| {
+        !path
+            .as_os_str()
+            .as_encoded_bytes()
+            .ends_with(name.as_encoded_bytes())
+    }) || !parent.metadata().map_err(inspection_error)?.is_dir()
+    {
+        return Err(ApplicationError::sink(
+            "output_open_failed",
+            format!("invalid output path: {}", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+fn output_exists(path: &Path) -> ApplicationError {
+    ApplicationError::sink(
+        "output_exists",
+        format!("output already exists: {}", path.display()),
+    )
 }
 
 #[cfg(windows)]
@@ -269,12 +353,9 @@ impl OutputSink {
                     .open(path)
                     .map_err(|error| {
                         if error.kind() == io::ErrorKind::AlreadyExists {
-                            ApplicationError::failed(
-                                "output_exists",
-                                format!("output already exists: {}", path.display()),
-                            )
+                            output_exists(path)
                         } else {
-                            ApplicationError::failed(
+                            ApplicationError::sink(
                                 "output_open_failed",
                                 format!("failed to create output {}: {error}", path.display()),
                             )
@@ -289,6 +370,22 @@ impl OutputSink {
     }
 
     pub(super) fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        // A snapshot has no more output to produce. Let its command finish
+        // classifying the action, including partial, canceled and unknown.
+        match self.write_stream_chunk(bytes) {
+            Err(error)
+                if matches!(self, Self::Stdout(_)) && error.kind() == io::ErrorKind::BrokenPipe =>
+            {
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    /// Live producers need the raw pipe failure to cancel and join.
+    pub(super) fn write_stream_chunk(&mut self, bytes: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        test_channel::check(test_channel::Fault::Write)?;
         match self {
             Self::Stdout(stdout) => {
                 let mut lock = stdout.lock();
@@ -298,6 +395,8 @@ impl OutputSink {
             Self::CreateNew { file, .. } => {
                 file.write_all(bytes)?;
                 file.flush()?;
+                #[cfg(test)]
+                test_channel::check(test_channel::Fault::Sync)?;
                 file.sync_all()
             }
         }
@@ -336,7 +435,12 @@ pub(super) fn write_json(
         )
     })?;
     bytes.push(b'\n');
-    sink.write_all(&bytes).map_err(classify_write_error)
+    sink.write_all(&bytes).map_err(|error| {
+        ApplicationError::sink(
+            "output_write_failed",
+            format!("failed to write output: {error}"),
+        )
+    })
 }
 
 pub(super) fn classify_write_error(error: io::Error) -> ApplicationError {

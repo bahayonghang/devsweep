@@ -18,8 +18,8 @@ use super::super::{
         PlanPresentationCommand,
     },
     output::{
-        ApplicationError, ExitClass, OutputSink, ResultFormat, ensure_output_absent,
-        from_domain_code, refuse_closed_stdout, write_json,
+        ApplicationError, ExitClass, OutputSink, ResultFormat, from_domain_code,
+        preflight_action_output, write_json,
     },
     presentation,
 };
@@ -300,7 +300,7 @@ fn run_reveal(
     cli: &Cli,
 ) -> Result<(), ApplicationError> {
     let snapshot = load_snapshot(&command.snapshot)?;
-    ensure_output_absent(cli.output_path())?;
+    preflight_action_output(cli.output_path())?;
     reveal_saved_analyze_node(&snapshot, command.node).map_err(map_saved)?;
     match cli.result_format() {
         ResultFormat::Human => {
@@ -351,8 +351,7 @@ fn run_trash_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    ensure_output_absent(cli.output_path())?;
-    refuse_closed_stdout(cli.output_path())?;
+    preflight_action_output(cli.output_path())?;
     let report = execute_analyze_trash_plan(&plan, &command.preview_digest, command.confirm, None)
         .map_err(map_saved)?;
     emit_execute(cli, locale, &report)?;

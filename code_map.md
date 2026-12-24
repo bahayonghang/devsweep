@@ -69,11 +69,15 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-core/src/scan/mod.rs` - `Sweeper` merge/progress/report interface and sole
   production ranking call site.
 - `crates/devsweep-core/src/scan/downloads.rs` - opt-in Windows Downloads review and live MSI, age, identity and occupancy checks.
-- `crates/devsweep-core/src/scan/ranking.rs` - pure ordering and conservative default selection.
+- `crates/devsweep-core/src/scan/ranking.rs` - capacity ordering, conservative
+  default selection and order-only repositioning after a reviewed measurement.
+- `crates/devsweep-core/src/scan/tests/reviewed.rs` - live scope, sizing,
+  cancellation, ordering and sibling-preservation scenarios.
 - `crates/devsweep-core/src/scan/project/mod.rs` - marker-first traversal, diagnostics, and reviewed
   target rescan.
 - `crates/devsweep-core/src/scan/project/cargo.rs` - scan-lifetime Cargo workspace cache.
-- `crates/devsweep-core/src/scan/project/dedupe.rs` - scan-root and target-footprint deduplication.
+- `crates/devsweep-core/src/scan/project/dedupe.rs` - owner/action grouping,
+  component-ordered footprint reduction and shared Cargo restrictions.
 - `crates/devsweep-core/src/scan/global/mod.rs` - global provider target construction.
 - `crates/devsweep-core/src/scan/global/probe.rs` - bounded read-only provider command probes.
 - `crates/devsweep-core/src/scan/global/mbx.rs` - public mbx version/shared-location coverage without storage traversal or cleanup authority.
@@ -151,10 +155,13 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
   routing, and typed dispatch. Shipped roots: `clean`, `software`, `optimize`, `analyze`,
   `status`, `history`, `completion`, `doctor`.
 - `crates/devsweep-cli/src/application/cli.rs` - private Clap definitions and command-surface tests.
-- `crates/devsweep-cli/src/application/output.rs` - V1 JSON/NDJSON envelopes, create-new sinks, and
-  exit classes.
+- `crates/devsweep-cli/src/application/output.rs` - pre-dispatch action output checks, V1 JSON/NDJSON
+  envelopes, exclusive creation, stdout pipe handling and error delivery.
+- `crates/devsweep-cli/tests/action_output.rs` - isolated action output matrix and real pipe,
+  late file conflict and audit checks with a recording Status session.
 - `crates/devsweep-cli/src/application/commands/mod.rs` - compiler-registered dispatch tree.
-- `crates/devsweep-cli/src/application/commands/clean.rs` - `clean {scan,plan,preview,execute}`.
+- `crates/devsweep-cli/src/application/commands/clean.rs` - `clean {scan,review,plan,preview,execute}`. `load_scan_report` is the shared read-only decoder for review and plan.
+- `crates/devsweep-cli/src/application/commands/clean_review.rs` - human scan summaries and offline `clean.review` project matching, pagination and evidence projection.
 - `crates/devsweep-cli/src/application/commands/software/mod.rs` - `software {inventory,plan,preview,uninstall}`.
 - `crates/devsweep-cli/src/application/commands/optimize.rs` - `optimize {list,plan,preview,run}`.
 - `crates/devsweep-cli/src/application/commands/analyze.rs` - Analyze scan, saved-snapshot queries, and reviewed recycle plans.
@@ -165,8 +172,14 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-cli/src/application/commands/rules.rs` - `clean rules {list,show}`.
 - `crates/devsweep-cli/src/application/presentation/mod.rs` - bilingual human renderers over typed
   outcomes.
+- `crates/devsweep-cli/src/application/presentation/clean.rs` - Clean dry-run count, capacity estimates and live digest. The Clean command joins ordered outcomes to plan details.
+- `crates/devsweep-cli/tests/project_occupancy.rs` - isolated selection, bilingual preview parity, stale confirmation and Windows occupancy refusals.
 - `crates/devsweep-cli/tests/cli_contract.rs` - exhaustive parser/help contract.
 - `crates/devsweep-cli/tests/five_mode_contract.rs` - shipped-mode reachability and fail-closed roots.
+- `crates/devsweep-cli/tests/clean_plan.rs` - saved Scan Report compatibility,
+  ordered selection and rejection through CLI processes and large in-process argv.
+- `crates/devsweep-cli/tests/clean_review.rs` - bilingual scan decisions, moved
+  projects, report rejection, shell completions and 10,000-row offline paging.
 - `crates/devsweep-cli/src/bin/process_fixture.rs` - child/grandchild process-tree test fixture.
 - `crates/devsweep-cli/src/tui/mod.rs` - crate-private TUI composition entrypoint (bare `devsweep`).
 - `crates/devsweep-cli/src/tui/shell/mod.rs` - five-mode shell navigation and presentation settings.
@@ -193,8 +206,10 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `desktop-gpui/src/view.rs` - `ShellView`: actions, key bindings, top bar, fallback focus and background-job dispatch; `panel_entries` is a test-only text projection.
 - `desktop-gpui/src/fonts.rs` - cached local font catalogue, bounded searchable choices and missing-family detection; Settings owns enumeration and selection.
 - `desktop-gpui/src/view/page_*.rs` - Clean, Software/Optimize, Analyze, Status, and Settings/support pages.
-- `desktop-gpui/src/view/paging.rs` - shared page range, accessible controls, native row focus and scroll reveal for the shell's ID windows.
-- `desktop-gpui/src/shell.rs` - `Session` state machine and the generation-guarded `BackgroundJob` queue.
+- `desktop-gpui/src/shell.rs` - `Session` state machine, shared close decision and generation-guarded `BackgroundJob` queue.
+- `desktop-gpui/src/shell/confirmation.rs`, `desktop-gpui/src/view/confirmation.rs` - current review identity, explicit keyboard, pointer and UIA activation, and blocked-close feedback.
+- `desktop-gpui/src/host_action_tests/native_receipt.rs`, `desktop-gpui/src/view/host_receipt_window.rs` - Windows debug receipts, including the paused `Atlas.Editor` counting executor.
+- `desktop-gpui/src/shell/workers.rs` - owned worker terminals, cancellation and deadline handling for queued jobs and Clean/AI; `shell/workers/tests.rs` drives controlled failures, retries and late delivery.
 - `desktop-gpui/src/clean_workbench.rs` - Clean requested/effective scope, cached
   grouped recycle-only selection, preview authority and per-target completion.
 - `desktop-gpui/src/clean_ai.rs`, `clean_map.rs` - Clean AI subview and

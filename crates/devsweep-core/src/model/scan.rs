@@ -470,17 +470,22 @@ impl ScanTotals {
     pub(crate) fn from_sizes(sizes: impl IntoIterator<Item = (u64, bool)>) -> Self {
         let mut totals = Self::default();
         for (estimated_bytes, size_complete) in sizes {
-            if size_complete {
-                totals.verified_bytes = totals.verified_bytes.saturating_add(estimated_bytes);
-            } else if estimated_bytes == 0 {
-                totals.unknown_target_count = totals.unknown_target_count.saturating_add(1);
-            } else {
-                totals.partial_lower_bound_bytes = totals
-                    .partial_lower_bound_bytes
-                    .saturating_add(estimated_bytes);
-            }
+            totals.record_size(estimated_bytes, size_complete);
         }
         totals
+    }
+
+    /// Adds one observed size without treating an incomplete zero as verified.
+    pub fn record_size(&mut self, estimated_bytes: u64, size_complete: bool) {
+        if size_complete {
+            self.verified_bytes = self.verified_bytes.saturating_add(estimated_bytes);
+        } else if estimated_bytes == 0 {
+            self.unknown_target_count = self.unknown_target_count.saturating_add(1);
+        } else {
+            self.partial_lower_bound_bytes = self
+                .partial_lower_bound_bytes
+                .saturating_add(estimated_bytes);
+        }
     }
 }
 

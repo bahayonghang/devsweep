@@ -79,23 +79,12 @@ impl ShellView {
                 }),
             )
         } else if batch.review.is_some() {
-            ui::button(
+            self.confirmation_button(
                 t,
                 "optimize-batch-confirm",
                 pick("Confirm maintenance", "确认维护"),
                 ButtonKind::Primary,
-            )
-            .accessibility_id("optimize-batch-confirm")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.session.confirm_batch(generation);
-                cx.notify();
-            }))
-            .on_a11y_action(
-                gpui::AccessibleAction::Click,
-                on_view_a11y(cx, move |this, cx| {
-                    this.session.confirm_batch(generation);
-                    cx.notify();
-                }),
+                cx,
             )
         } else {
             ui::button(

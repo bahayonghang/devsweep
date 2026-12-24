@@ -544,6 +544,13 @@ this file and `palette style:airy-glass --palette mint --format json`
 
 ### Product extensions
 
+- Background work uses the owning page's status, notice or empty state. Name
+  the task and distinguish a start failure, a cancellation request, a stopped
+  read and an unknown execution outcome. A long-running change stays locked
+  until its receipt arrives. Offer read retries in place, never a timed retry
+  of a change. Keep icon failures secondary to readable Software rows.
+  Announce changed states without decorative redraws.
+
 - Risk tones. `warning` (`#805413` light, `#EDC37E` dark) and `danger`
   (`#9F3B45`, `#FFA6A9`) mark risk, failure and destructive confirmation only,
   always with an icon or a word. A risk tag or banner sits on its own tone at
@@ -567,6 +574,17 @@ this file and `palette style:airy-glass --palette mint --format json`
 - Keyboard focus is two rings: a 1px `{colors.on-input}` border and a 3px
   inset `{colors.input}` ring. A 2px `{colors.input}` ring alone cannot be seen
   on the primary button, whose fill is `{colors.input}`.
+
+### Explicit confirmation and close feedback
+
+- Preview and confirmation are separate tab stops with different identities.
+  A preview never focuses its successor. Keep the labelled confirmation in
+  the review actions, not in the row or the page heading. Use the action name
+  for the visible label and UI Automation name. Keep `Danger` for destructive
+  confirmations and `Primary` for the other confirmed actions.
+- A blocked close keeps the window and task controls available. Show the reason
+  as a bilingual status below the title bar on an opaque surface, using the
+  existing body text and inset spacing. Do not cover the review or steal focus.
 
 ### Type
 

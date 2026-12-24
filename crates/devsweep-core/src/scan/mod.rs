@@ -2,7 +2,7 @@ use std::{
     collections::HashSet,
     path::PathBuf,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Result, bail};
@@ -28,7 +28,7 @@ use crate::plan::untrusted_plan_from_scan;
 use crate::process::{CancelObserver, FlagCancelObserver};
 
 use project::rescan_target_size;
-use ranking::rank_cleanup_plan;
+use ranking::{DEFAULT_FRESHNESS_FLOOR, rank_cleanup_plan_at, reposition_target};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Project scan plan and associated health observations.
@@ -305,7 +305,7 @@ impl ScanPublisher<'_> {
         // starts when that snapshot finishes, so a slow canonicalize cannot
         // schedule another one on the next target.
         let mut snapshot = plan.clone();
-        merge_and_rank_targets(&mut snapshot, []);
+        merge_and_rank_targets(&mut snapshot, [], SystemTime::now);
         let count = snapshot.targets.len();
         let message = match phase {
             ScanPhase::Projects => format!("Discovered {count} project {}", target_noun(count)),
@@ -325,6 +325,9 @@ pub struct Sweeper<P = ProjectScanner, G = GlobalProviderScanner> {
     projects: P,
     global: G,
     progress_policy: ScanProgressPolicy,
+    clock: fn() -> SystemTime,
+    #[cfg(test)]
+    review_probe: Option<Arc<dyn crate::filesystem::PathReparseProbe>>,
 }
 
 impl Default for Sweeper<ProjectScanner, GlobalProviderScanner> {
@@ -340,6 +343,9 @@ impl<P, G> Sweeper<P, G> {
             projects,
             global,
             progress_policy: ScanProgressPolicy::Interactive,
+            clock: SystemTime::now,
+            #[cfg(test)]
+            review_probe: None,
         }
     }
 
@@ -426,7 +432,8 @@ impl<P: ProjectScan, G: GlobalScan> Sweeper<P, G> {
         self.full_scan_report_rescanning_target_with_cancel(options, target_id, progress, None)
     }
 
-    /// Re-estimates one discovered target while observing cancellation.
+    /// Re-estimates one discovered target. Cancellation in either discovery
+    /// or review returns an error rather than a completed report.
     pub fn full_scan_report_rescanning_target_with_cancel(
         &self,
         options: &ScanOptions,
@@ -435,7 +442,17 @@ impl<P: ProjectScan, G: GlobalScan> Sweeper<P, G> {
         cancel: Option<&Arc<FlagCancelObserver>>,
     ) -> Result<ScanReport> {
         let mut outcome = self.full_scan_outcome(options, progress, cancel)?;
-        rescan_target_size(&mut outcome.plan, target_id, cancel)?;
+        if outcome.canceled || cancel.is_some_and(|flag| flag.is_cancel_requested()) {
+            bail!("scan canceled before target size review");
+        }
+        let probe = &crate::filesystem::SystemPathReparseProbe;
+        #[cfg(test)]
+        let probe = self.review_probe.as_deref().unwrap_or(probe);
+        let measured = rescan_target_size(&mut outcome.plan, target_id, cancel, probe);
+        if cancel.is_some_and(|flag| flag.is_cancel_requested()) {
+            bail!("target size review canceled");
+        }
+        reposition_target(&mut outcome.plan.targets, measured?, (self.clock)());
         let plan = untrusted_plan_from_scan(&outcome.plan)?;
 
         Ok(ScanReport::new(plan, outcome.health))
@@ -472,7 +489,7 @@ impl<P: ProjectScan, G: GlobalScan> Sweeper<P, G> {
                 },
             )?;
             let count = project_outcome.plan.targets.len();
-            merge_and_rank_targets(&mut plan, project_outcome.plan.targets);
+            merge_and_rank_targets(&mut plan, project_outcome.plan.targets, self.clock);
             health.merge(project_outcome.health);
             publisher.publish(
                 ScanPhase::Projects,
@@ -520,7 +537,7 @@ impl<P: ProjectScan, G: GlobalScan> Sweeper<P, G> {
                     }
                 });
             let count = global_outcome.plan.targets.len();
-            merge_and_rank_targets(&mut plan, global_outcome.plan.targets);
+            merge_and_rank_targets(&mut plan, global_outcome.plan.targets, self.clock);
             health.merge(global_outcome.health);
 
             if cancel.is_some_and(|flag| flag.is_cancel_requested()) {
@@ -552,25 +569,25 @@ impl<P: ProjectScan, G: GlobalScan> Sweeper<P, G> {
     }
 }
 
-/// Sole production call site for ranking: the pipeline owns "ranked exactly
-/// once" as an invariant, re-applying it to the cumulative set per phase.
-fn rank_merged_plan(plan: &mut CleanupPlan) {
-    rank_cleanup_plan(plan);
-}
-
 fn target_noun(count: usize) -> &'static str {
     if count == 1 { "target" } else { "targets" }
 }
 
-fn merge_and_rank_targets(plan: &mut CleanupPlan, targets: impl IntoIterator<Item = CleanTarget>) {
+fn merge_and_rank_targets(
+    plan: &mut CleanupPlan,
+    targets: impl IntoIterator<Item = CleanTarget>,
+    clock: fn() -> SystemTime,
+) {
     let mut merged = std::mem::take(&mut plan.targets);
     merged.extend(targets);
     plan.targets = project::dedupe::dedupe_targets(merged);
-    rank_merged_plan(plan);
+    rank_cleanup_plan_at(plan, clock(), DEFAULT_FRESHNESS_FLOOR);
 }
 
 #[cfg(test)]
 mod tests {
+    mod reviewed;
+
     use std::time::{Duration, SystemTime};
 
     use super::*;
@@ -657,6 +674,63 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_root_aliases_preserve_ranked_report_and_preview_boundaries() {
+        let fixture = crate::test_support::tempdir().unwrap();
+        let app = fixture.path().join("app");
+        let other = fixture.path().join("app-extra");
+        for (root, data) in [(&app, "ab"), (&other, "payload")] {
+            std::fs::create_dir_all(root.join("pkg/__pycache__")).unwrap();
+            std::fs::write(root.join("pyproject.toml"), "[project]").unwrap();
+            std::fs::write(root.join("pkg/__pycache__/entry"), data).unwrap();
+        }
+        let mut options = ScanOptions {
+            roots: vec![
+                app.join("pkg"),
+                app.join("pkg/.."),
+                other.clone(),
+                app.clone(),
+                app.clone(),
+            ],
+            include_projects: true,
+            include_global: false,
+        };
+        let mut snapshots = Vec::new();
+        let report = Sweeper::default()
+            .full_scan_report(&options, &mut |event| {
+                if let Some(plan) = event.partial {
+                    snapshots.push(plan);
+                }
+            })
+            .unwrap();
+        options.roots.reverse();
+        let terminal = Sweeper::default()
+            .with_progress_policy(ScanProgressPolicy::TerminalOnly)
+            .full_scan_report(&options, &mut |_| panic!("unexpected preview"))
+            .unwrap();
+        assert_eq!(terminal, report);
+        assert_eq!(report.health.coverage.len(), 2);
+        assert!(report.health.coverage.iter().all(|c| c.target_count == 1));
+        assert_eq!(report.health.totals.verified_bytes, 9);
+        assert_eq!(report.plan.targets.len(), 2);
+        assert_eq!(snapshots.first().unwrap().targets.len(), 1);
+        let last = snapshots.last().unwrap();
+        assert_eq!(untrusted_plan_from_scan(last).unwrap(), report.plan);
+        for (row, root) in report.plan.targets.iter().zip([other, app]) {
+            let root = root.canonicalize().unwrap();
+            let path = root.join("pkg").join("__pycache__");
+            assert_eq!(
+                row.id.as_str(),
+                format!("{}:{}", row.rule_id, path.display())
+            );
+            assert_eq!(row.path.as_ref(), Some(&path));
+            assert!(row.evidence.contains(&Evidence::MarkerFile {
+                path: root.join("pyproject.toml"),
+            }));
+            assert!(!row.selected_by_default);
+        }
+    }
+
+    #[test]
     fn discovery_publication_does_not_latch_freshness_before_final_ranking() {
         let now = SystemTime::now();
         let mut candidate = target("ages-during-scan", 100, Some(now), true);
@@ -715,7 +789,7 @@ mod tests {
         assert_eq!(events[0].partial.as_ref().unwrap().targets.len(), 1);
         assert_eq!(events[1].partial.as_ref().unwrap().targets.len(), 100);
         assert_eq!(target_ids(&plan)[0], "target-0");
-        merge_and_rank_targets(&mut plan, []);
+        merge_and_rank_targets(&mut plan, [], SystemTime::now);
         assert_eq!(events[1].partial.as_ref().unwrap(), &plan);
         assert_eq!(target_ids(&plan)[0], "target-99");
     }

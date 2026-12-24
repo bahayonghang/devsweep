@@ -1,8 +1,10 @@
 # Scan
 
-`clean scan` discovers supported cleanup candidates and emits either a concise
-text summary or a structured observation. The observation is not an executable
-plan.
+`clean scan` shows the requested scope, actual coverage, target counts by
+action, size estimates and any gaps before listing every target and its ID.
+An empty partial scan calls for checking the gaps and scanning again.
+A complete empty scan needs no plan. If all targets are Inspect Only, none
+can be selected. Use `--format json` to save a structured observation.
 
 ```powershell
 devsweep clean scan --root PATH --scope <projects|global|all>
@@ -88,18 +90,39 @@ and unknown-size totals.
 That file is suitable as `--observation` for [`clean plan`](/guide/clean). It is
 **not** a runnable plan. Do not pass it to `clean preview` or `clean execute`.
 
+## Review a saved report offline
+
+Read the first 100 rows, then narrow the list to a project and page through
+its targets. Use the **project root** printed in the report, not the cache
+path or just the folder name.
+
+```powershell
+devsweep clean review --observation observation.json
+devsweep clean review --observation observation.json --project C:\code\app --limit 25
+devsweep clean review --observation observation.json --project C:\code\app --offset 25 --limit 25
+```
+
+The project can be offline or moved. Review does not check paths, run
+providers or change the report. Compare the whole report with the matched
+totals before looking at the page. `--offset` skips matching rows, not
+unfiltered rows. A partial report still exits 5 when no rows match.
+Use `--format json` for a [machine-readable page](/reference/plan-and-report#offline-review-page).
+
 ## Re-estimate one target
 
-If a scan reports an incomplete size estimate, request a higher-budget
-re-estimation for a target from that live scan. Rescan requires exactly one
-`--root` and a scope that includes projects:
+If a target has an incomplete estimate, copy its exact ID from the report.
+Use one root and choose `projects` or `all`. DevSweep scans the selected
+scope again, including global providers if you choose `all`. Only the target
+with that ID gets a second measurement with a larger budget:
 
 ```powershell
 devsweep clean scan --root C:\code --scope projects --rescan-target "python.__pycache__:C:/code/app/__pycache__"
 ```
 
-The target ID must be present in the current scan. This option is not a way to
-ask DevSweep to inspect an arbitrary path.
+The current scan must find the ID and a measurable path. A saved path alone
+is not enough. Both human and JSON reports use the new estimate for ranking
+and totals. Remeasurement does not select an item or make an Inspect Only
+target eligible for cleanup. Other incomplete observations remain visible.
 
 ## Read the result conservatively
 

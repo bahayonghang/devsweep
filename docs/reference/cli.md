@@ -40,6 +40,28 @@ folder has its own failed coverage row. An explicit `--root` conflicts with
   resolve against the process working directory. Input and output must differ.
 - `--help` prints help and `--version` prints the DevSweep version.
 
+### Saving action results
+
+Choose a new filename in an existing directory. Before changing the host or
+saved settings, DevSweep checks `--output` without creating the file. An
+existing destination (`output_exists`) or an invalid or inaccessible parent
+(`output_open_failed`) stops the action with exit 6. With `--output`, a closed
+stdout pipe does not block the action.
+
+Without `--output`, Windows checks whether the stdout reader has already
+closed the pipe. If detected, DevSweep reports `broken_pipe` on stderr and
+exits 0 without starting the action. Other platforms detect a closed pipe
+only when writing. If the reader disconnects after dispatch, both human and
+JSON output preserve the action's exit code: 0 for success, 5 for partial
+completion, 6 for failure or an unknown result, 130 for cancellation before
+dispatch. **Exit 0 alone does not prove whether the action ran.**
+
+The check cannot reserve a filename or guarantee that storage stays writable.
+If another writer takes the name, DevSweep leaves that file intact. A late
+file conflict, write error or sync failure exits 6. DevSweep does not undo or
+repeat the action. Check the resulting state and any available `history`
+records before deciding whether to run it again.
+
 ## Shell completion
 
 `devsweep completion <powershell|bash|zsh|fish>` writes the selected shell's script to stdout. Redirect it to a file your shell loads. The [installation guide](../guide/getting-started.md#shell-completion) gives the commands and profile locations for all four shells.
@@ -48,7 +70,8 @@ folder has its own failed coverage row. An explicit `--root` conflicts with
 
 | Command | Options and defaults |
 | --- | --- |
-| `clean scan` | Repeat `--root <PATH>` (default `.`); `--scope <projects|global|all|downloads>` (default `all`); optional `--rescan-target <TARGET_ID>`; `--format <human|json>`; optional `--output`. A rescan requires one root and a project-containing scope. |
+| `clean scan` | Repeat `--root <PATH>` (default `.`); `--scope <projects\|global\|all\|downloads>` (default `all`); optional `--rescan-target <TARGET_ID>`; `--format <human\|json>`; optional `--output`. With one root and `projects` or `all`, a rescan first scans that scope, then gives only the matching live ID a larger sizing budget. Both formats rank targets by the updated estimates. |
+| `clean review` | Required `--observation <FILE>`. Optional `--project <PATH>` (absolute project root), `--offset <N>` (default `0`), `--limit <N>` (`1..1000`, default `100`), `--format <human\|json>` (default `human`) and create-new `--output <FILE>` distinct from the input. |
 | `clean plan` | Required `--observation <FILE>`, one or more `--select <TARGET_ID>`, and create-new `--output <FILE>`. Emits only a versioned plan. |
 | `clean preview` | Required `--plan <FILE>`; `--format <human|json>`; optional `--output`. |
 | `clean execute` | Required `--plan <FILE>`, `--preview-digest sha256:<64-lowercase-hex>`, and `--confirm`; `--format <human|json>`; optional `--output`. |
@@ -56,6 +79,46 @@ folder has its own failed coverage row. An explicit `--root` conflicts with
 | `clean protect add` / `clean protect remove` | Required `--path <PATH>` and `--confirm`; `--format <human|json>`; optional `--output`. |
 | `clean rules list` | `--format <human|json>`; optional `--output`. |
 | `clean rules show` | Required `--id <RULE_ID>`; `--format <human|json>`; optional `--output`. |
+
+### Choosing targets from a scan
+
+`clean review` and `clean plan` accept the same `--observation`: a saved
+`clean.scan` V1 JSON envelope or its bare Scan Report V1, both with a V2
+Cleanup Plan. Partial reports and older reports without coverage are supported.
+A Scan Preview is not a report.
+
+`clean review` reads the file offline. `--project` matches the entire recorded
+project root using platform path rules, without resolving links. Relative
+paths and paths that climb above the filesystem root are invalid. The filter
+excludes global targets, similarly named projects and nested projects. It
+runs before paging in report order. An offset past the end returns an empty
+page. Even then, a partial report exits 5 and a complete report exits 0.
+Use `--language` only with human output. See the
+[page format](/reference/plan-and-report#offline-review-page).
+
+```powershell
+devsweep clean review --observation scan.json --project C:\code\app --offset 100 --limit 50
+devsweep clean review --observation scan.json --format json --output page.json
+```
+
+Use `scan.json`, not `page.json`, as the observation for `clean plan`.
+
+Repeat `--select` in the order you want the targets saved. Only those IDs go
+into the new V2 plan. Unknown IDs, repeated selections and Inspect Only targets
+are refused. If the report contains two rows with the same ID, rescan rather
+than choosing between them. DevSweep validates the selected actions and paths
+before creating the file and never replaces an existing plan.
+
+`clean preview` lists only selected targets in plan order. Each row is marked
+`Skipped (dry run)`: no cleanup command ran, no path moved and no execution
+audit was written. A valid plan with nothing selected still returns a live
+digest and exits 0. Compare the human output with `data.report.outcomes`,
+`data.report.estimated_recoverable` and `data.digest` in JSON:
+
+```powershell
+devsweep --language en clean preview --plan plan.json
+devsweep clean preview --plan plan.json --format json
+```
 
 ## AI tool versions
 
@@ -159,7 +222,7 @@ progress and diagnostics use stderr.
 
 | Exit | Meaning |
 | ---: | --- |
-| 0 | Success, including a gracefully joined broken pipe. |
+| 0 | Success or graceful stdout pipe closure (see [Saving action results](#saving-action-results)). |
 | 2 | Usage, TTY, or option conflict. |
 | 3 | Stale or invalid authority. |
 | 4 | Unavailable, unsupported, or permission denied. |
@@ -178,8 +241,9 @@ language references. Do not edit it independently.
 <!-- cli-contract-manifest:start -->
 ```text
 devsweep|subcommands=analyze,clean,completion,doctor,history,optimize,software,status|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--version[action=version;names=-;required=false;default=-;values=-;range=-]|constraints=bare_stdin_stdout_tty,language_session_only
-devsweep clean|subcommands=ai,execute,plan,preview,protect,roots,rules,scan|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-]|constraints=language_human,create_new
+devsweep clean|subcommands=ai,execute,plan,preview,protect,review,roots,rules,scan|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-]|constraints=language_human,create_new
 devsweep clean scan|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--rescan-target[action=set;names=TARGET_ID;required=false;default=-;values=-;range=-];--root[action=append;names=PATH;required=false;default=.;values=-;range=-];--saved-roots[action=set_true;names=-;required=false;default=-;values=-;range=-];--scope[action=set;names=SCOPE;required=false;default=all;values=projects,global,all,downloads;range=-]|constraints=language_human,create_new,rescan_single_project_root,root_saved_roots_conflict,downloads_known_folder
+devsweep clean review|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--limit[action=set;names=N;required=false;default=100;values=-;range=1..1000];--observation[action=set;names=FILE;required=true;default=-;values=-;range=-];--offset[action=set;names=N;required=false;default=0;values=-;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--project[action=set;names=PATH;required=false;default=-;values=-;range=-]|constraints=language_human,create_new,input_output_distinct,exact_absolute_project,filter_before_paging
 devsweep clean plan|subcommands=-|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--observation[action=set;names=FILE;required=true;default=-;values=-;range=-];--output[action=set;names=FILE;required=true;default=-;values=-;range=-];--select[action=append;names=TARGET_ID;required=true;default=-;values=-;range=-]|constraints=plan_only,no_language,no_format,create_new,input_output_distinct
 devsweep clean preview|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--plan[action=set;names=FILE;required=true;default=-;values=-;range=-]|constraints=language_human,create_new,input_output_distinct
 devsweep clean execute|subcommands=-|options=--confirm[action=set_true;names=-;required=true;default=-;values=-;range=-];--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--plan[action=set;names=FILE;required=true;default=-;values=-;range=-];--preview-digest[action=set;names=DIGEST;required=true;default=-;values=-;range=-]|constraints=language_human,create_new,input_output_distinct,digest_confirm,no_prompt
