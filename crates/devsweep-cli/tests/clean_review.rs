@@ -182,9 +182,22 @@ fn human_review_explains_scope_evidence_and_warnings_without_command_text() {
     let fixture = TempDir::new().unwrap();
     let root = fixture.path();
     let mut report = mixed_report(root);
-    report["plan"]["targets"][6]["sizing_warnings"][0]["detail"] =
-        json!("missing metadata\u{1b}[31m");
+    report["plan"]["targets"][6]["sizing_warnings"] = json!([
+        {"kind":"metadata_unavailable","detail":"missing metadata\u{1b}[31m"},
+        {"kind":"entry_budget_exhausted","detail":"1000 entries"},
+        {"kind":"max_depth_reached","detail":"depth 32"},
+        {"kind":"directory_read_failed","detail":"folder A"},
+        {"kind":"directory_entry_read_failed","detail":"item B"},
+        {"kind":"reparse_safety_unverified","detail":"link C"},
+        {"kind":"path_unresolved","detail":"path D"},
+        {"kind":"canceled","detail":"scan stopped"}
+    ]);
     fs::write(root.join("scan.json"), report.to_string()).unwrap();
+    let page = review(root, &["--offset", "6"], 5);
+    assert_eq!(
+        page["data"]["rows"][0]["sizing_warnings"],
+        report["plan"]["targets"][6]["sizing_warnings"]
+    );
     let project = root.join("A/示例");
     for (language, labels) in [
         (
@@ -197,7 +210,14 @@ fn human_review_explains_scope_evidence_and_warnings_without_command_text() {
                 "partial evidence",
                 "Unknown",
                 "Marker",
-                "Sizing warning",
+                "Sizing warning (metadata unavailable): missing metadata\\u{1b}[31m",
+                "entry limit reached): 1000 entries",
+                "depth limit reached): depth 32",
+                "cannot read directory): folder A",
+                "cannot read directory entry): item B",
+                "link or reparse point safety unverified): link C",
+                "cannot resolve path safely): path D",
+                "canceled): scan stopped",
             ],
         ),
         (
@@ -210,7 +230,14 @@ fn human_review_explains_scope_evidence_and_warnings_without_command_text() {
                 "证据不完整",
                 "未知",
                 "标记文件",
-                "测量警告",
+                "测量警告（无法读取元数据）：missing metadata\\u{1b}[31m",
+                "已达条目数量上限）：1000 entries",
+                "已达目录深度上限）：depth 32",
+                "无法读取目录）：folder A",
+                "无法读取目录项）：item B",
+                "无法确认链接或重解析点是否安全）：link C",
+                "无法安全解析路径）：path D",
+                "已取消）：scan stopped",
             ],
         ),
     ] {
@@ -236,14 +263,21 @@ fn human_review_explains_scope_evidence_and_warnings_without_command_text() {
         for expected in labels.into_iter().chain([
             "cache-6",
             "observed",
-            "missing metadata",
             "marker.toml",
             project.to_str().unwrap(),
             project.join("cache-6").to_str().unwrap(),
         ]) {
             assert!(text.contains(expected), "{expected}: {text}");
         }
-        for forbidden in ["cache-1", "cache-3", "private command", "\u{1b}", "sha256:"] {
+        for forbidden in [
+            "cache-1",
+            "cache-3",
+            "private command",
+            "\u{1b}",
+            "sha256:",
+            "MetadataUnavailable",
+            "EntryBudgetExhausted",
+        ] {
             assert!(!text.contains(forbidden), "{forbidden}: {text}");
         }
     }

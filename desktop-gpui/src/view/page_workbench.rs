@@ -33,6 +33,75 @@ pub(super) fn software_status(session: &Session, loading: bool) -> String {
     }
 }
 
+fn software_source_feedback(
+    review: &crate::software_review::SoftwareReview,
+    any_row: bool,
+    locale: copy::Locale,
+) -> (Option<&'static str>, &[String]) {
+    // Only a genuinely empty inventory puts the source details in the empty state.
+    if review.item_count() == 0 {
+        return (None, &[]);
+    }
+    let warning = review.incomplete().then(|| {
+        if any_row {
+            copy::pick(
+                locale,
+                "Some sources are incomplete. You can inspect the rows already listed.",
+                "部分来源不完整，可先查看已列出的条目。",
+            )
+        } else {
+            copy::pick(
+                locale,
+                "Some sources are incomplete. Matches may be missing.",
+                "部分来源不完整，可能遗漏匹配项目。",
+            )
+        }
+    });
+    let details = if !review.loading() && (any_row || warning.is_some()) {
+        review.lines()
+    } else {
+        &[]
+    };
+    (warning, details)
+}
+
+#[test]
+fn software_source_failure_survives_a_search_with_no_matches() {
+    use crate::software_review::{SoftwareHostLoad, SoftwareReview};
+
+    for locale in [copy::Locale::En, copy::Locale::ZhCn] {
+        let mut review = SoftwareReview::new();
+        review.begin_host_load(SoftwareSegment::Uninstall, locale);
+        review.apply_host_load(
+            SoftwareHostLoad::Inventory(Err("MSI: access_denied".into())),
+            locale,
+        );
+        // With no inventory the empty state already includes the failure.
+        let (warning, details) = software_source_feedback(&review, false, locale);
+        assert!(warning.is_none() && details.is_empty());
+
+        let rows = serde_json::from_str(include_str!(
+            "../../../crates/devsweep-core/tests/fixtures/software/inventory-evidence.json"
+        ))
+        .unwrap();
+        review.apply_host_load(SoftwareHostLoad::Inventory(Ok(rows)), locale);
+        for query in ["Fixture", "missing-from-104-apps"] {
+            review.set_query(query);
+            let any_row = !review.filtered_ids().is_empty();
+            assert_eq!(any_row, query == "Fixture");
+            let (warning, details) = software_source_feedback(&review, any_row, locale);
+            assert!(warning.is_some(), "{query}");
+            let count = details
+                .iter()
+                .filter(|line| {
+                    copy::software_review_line(locale, line).contains("MSI: access_denied")
+                })
+                .count();
+            assert_eq!(count, 1, "{query}");
+        }
+    }
+}
+
 fn software_empty_state(
     t: &Theme,
     icon: &'static str,
@@ -590,6 +659,7 @@ impl ShellView {
                     .first()
                     .map(String::as_str)
             });
+        let (warning, details) = software_source_feedback(review, any_row, locale);
         let list = div()
             .flex()
             .flex_col()
@@ -673,12 +743,7 @@ impl ShellView {
                         ),
                 )
             })
-            .when(review.incomplete() && any_row, |page| {
-                let warning = copy::pick(
-                    locale,
-                    "Some sources are incomplete. You can inspect the rows already listed.",
-                    "部分来源不完整，可先查看已列出的条目。",
-                );
+            .when_some(warning, |page, warning| {
                 page.child(
                     ui::notice(t, Tone::Warning, warning)
                         .id("software-source-warning")
@@ -697,9 +762,9 @@ impl ShellView {
                         columns.child(self.software_detail(t, id, wide, row_height, cx))
                     }),
             )
-            .when(any_row && !review.loading(), |page| {
+            .when(!details.is_empty(), |page| {
                 page.child(div().flex().flex_col().gap(ui::SPACE_1).children(
-                    review.lines().iter().enumerate().map(|(index, line)| {
+                    details.iter().enumerate().map(|(index, line)| {
                         let text = SharedString::from(copy::software_review_line(locale, line));
                         let id = SharedString::from(format!("software-source-detail-{index}"));
                         ui::muted(t, text.clone())

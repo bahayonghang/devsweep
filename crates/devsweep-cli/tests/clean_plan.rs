@@ -179,6 +179,36 @@ fn require_partial_health(root: &Path, report: Value) {
 }
 
 #[test]
+fn plan_and_review_preserve_nonblank_ids_and_reject_blank_unselected_ids() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    let mut envelope = scan(root);
+    let id = " cache-0 ";
+    envelope["data"]["plan"]["targets"][2]["id"] = json!(id);
+    let planned = plan(root, &serde_json::to_vec(&envelope).unwrap(), &[id]);
+    assert_eq!(planned.status.code(), Some(0), "{planned:?}");
+    let path = root.join("plan.json");
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["targets"][0]["id"], id);
+    fs::remove_file(path).unwrap();
+
+    let reviewed = devsweep(root)
+        .args(["clean", "review", "--observation", "scan.json"])
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(reviewed.status.code(), Some(0), "{reviewed:?}");
+    let page: Value = serde_json::from_slice(&reviewed.stdout).unwrap();
+    assert_eq!(page["data"]["rows"][2]["id"], id);
+
+    for blank in ["", "   ", "\t\u{3000}\n"] {
+        envelope["data"]["plan"]["targets"][2]["id"] = json!(blank);
+        reject_observation(root, &envelope["data"]);
+        reject_observation(root, &envelope);
+    }
+}
+
+#[test]
 fn plan_and_review_reject_complete_health_with_an_incomplete_unselected_target() {
     let fixture = TempDir::new().unwrap();
     let root = fixture.path();
