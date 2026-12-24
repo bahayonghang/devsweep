@@ -145,6 +145,89 @@ fn refresh_retires_the_missing_identity_and_reports_failure_instead_of_an_empty_
 }
 
 #[test]
+fn software_inventory_keeps_arrived_rows_when_another_source_fails() {
+    use crate::{software_review::SoftwareHostLoad, workbench::SoftwareSegment};
+    let mut review = SoftwareReview::new();
+    review.begin_host_load(SoftwareSegment::Uninstall, Locale::En);
+    let rows = inventory(2);
+    let id = rows.entries[1].id.clone();
+    review.apply_host_load(SoftwareHostLoad::Inventory(Ok(rows)), Locale::En);
+    review.apply_host_load(
+        SoftwareHostLoad::Inventory(Err("MSI unavailable".into())),
+        Locale::En,
+    );
+    assert_eq!(review.item(&id).unwrap().name, "Editor 00001");
+    assert!(review.lines().join(" ").contains("MSI unavailable"));
+    assert!(
+        !review
+            .lines()
+            .join(" ")
+            .contains(crate::copy::software_empty_title(Locale::En))
+    );
+    assert!(review.begin_related(&id, Locale::En).is_some());
+}
+
+#[test]
+fn review_starts_before_the_last_provider_and_uses_the_matching_snapshot() {
+    use crate::{software_review::SoftwareHostLoad, workbench::SoftwareSegment};
+    let mut session = Session::unbacked();
+    session.enable_background_jobs();
+    session.show_mode(Mode::Software);
+    let BackgroundJob::SoftwareHost {
+        generation,
+        progress,
+        ..
+    } = session.take_jobs().pop().unwrap()
+    else {
+        panic!("expected inventory");
+    };
+    let first = inventory(1);
+    let first_id = first.entries[0].id.clone();
+    progress
+        .send(SoftwareHostLoad::Inventory(Ok(first)))
+        .unwrap();
+    assert_eq!(session.drain_mail().applied, 1);
+    assert!(session.software_review().loading());
+    assert_eq!(session.shell().visible_row_ids(Mode::Software), [first_id]);
+    let mut second = inventory(2);
+    second.entries.remove(0);
+    seal_inventory(&mut second).unwrap();
+    let id = second.entries[0].id.clone();
+    let fingerprint = second.fingerprint.clone();
+    progress
+        .send(SoftwareHostLoad::Inventory(Ok(second)))
+        .unwrap();
+    assert!(session.apply_job(JobResult::SoftwareHost {
+        generation,
+        load: Some(SoftwareHostLoad::InventoryFinished),
+    }));
+    assert_eq!(session.software_review().item_count(), 2);
+    session.select_mode_row(Mode::Software, &id);
+    session.software_preview_related(&id);
+    let BackgroundJob::SoftwareRelated {
+        inventory: source, ..
+    } = session.take_jobs().pop().unwrap()
+    else {
+        panic!("expected related read");
+    };
+    assert_eq!(source.fingerprint, fingerprint);
+    session.software_refresh();
+    let BackgroundJob::SoftwareHost { progress, .. } = session.take_jobs().pop().unwrap() else {
+        panic!("expected refresh");
+    };
+    session.software_open_segment(SoftwareSegment::Updates);
+    assert!(
+        progress
+            .send(SoftwareHostLoad::Inventory(Ok(inventory(1))))
+            .is_err()
+    );
+    assert_eq!(
+        session.software_review().segment(),
+        Some(SoftwareSegment::Updates)
+    );
+}
+
+#[test]
 #[ignore = "Release Software projection measurement on synthetic evidence"]
 fn measure_software_projection() {
     use std::{hint::black_box, time::Instant};

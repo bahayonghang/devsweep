@@ -1321,6 +1321,7 @@ pub struct Session {
     jobs: Vec<BackgroundJob>,
     job_generation: u64,
     software_job: Option<u64>,
+    software_progress: Option<std::sync::mpsc::Receiver<crate::software_review::SoftwareHostLoad>>,
     software_icons: SoftwareIcons,
     software_icon_job: Option<u64>,
     software_related_job: Option<(u64, Arc<FlagCancelObserver>)>,
@@ -1378,13 +1379,14 @@ pub enum BackgroundJob {
     },
     SoftwareRelated {
         generation: u64,
-        inventory: Box<devsweep_core::software::SoftwareInventoryV1>,
+        inventory: Arc<devsweep_core::software::SoftwareInventoryV1>,
         id: String,
         cancel: Arc<FlagCancelObserver>,
     },
     SoftwareHost {
         generation: u64,
         segment: crate::workbench::SoftwareSegment,
+        progress: std::sync::mpsc::Sender<crate::software_review::SoftwareHostLoad>,
     },
     StatusSnapshot {
         generation: u64,
@@ -1549,9 +1551,10 @@ impl BackgroundJob {
             Self::SoftwareHost {
                 generation,
                 segment,
+                progress,
             } => JobResult::SoftwareHost {
                 generation,
-                load: crate::software_review::load_host(segment, flag),
+                load: crate::software_review::load_host(segment, flag, progress),
             },
             Self::StatusSnapshot { generation } => JobResult::StatusSnapshot {
                 generation,
@@ -1715,6 +1718,7 @@ impl Session {
             jobs: Vec::new(),
             job_generation: 0,
             software_job: None,
+            software_progress: None,
             software_icons: SoftwareIcons::default(),
             software_icon_job: None,
             software_related_job: None,
@@ -1931,11 +1935,17 @@ impl Session {
                 if self.software_job != Some(generation) {
                     return false;
                 }
+                self.sync_software_progress();
+                self.software_progress = None;
                 self.software_job = None;
                 if let Some(load) = load {
                     let locale = self.locale();
+                    let streamed = matches!(
+                        load,
+                        crate::software_review::SoftwareHostLoad::InventoryFinished
+                    );
                     self.software_review.apply_host_load(load, locale);
-                    self.finish_software_refresh();
+                    self.finish_software_refresh(!streamed);
                 } else {
                     self.software_review.host_load_failed(crate::copy::pick(
                         self.locale(),
@@ -2330,9 +2340,14 @@ impl Session {
         self.sync_software_rows();
         let generation = self.next_generation();
         self.software_job = Some(generation);
+        // Replacing the receiver retires every prior source delivery,
+        // including an already-queued batch from a previous visit.
+        let (progress, updates) = std::sync::mpsc::channel();
+        self.software_progress = Some(updates);
         self.jobs.push(BackgroundJob::SoftwareHost {
             generation,
             segment,
+            progress,
         });
     }
 
@@ -2366,7 +2381,38 @@ impl Session {
         false
     }
 
-    fn finish_software_refresh(&mut self) {
+    fn sync_software_progress(&mut self) -> bool {
+        let Some(updates) = &self.software_progress else {
+            return false;
+        };
+        let locale = self.locale();
+        let mut changed = false;
+        let previous = self.software_review.item_count();
+        while let Ok(crate::software_review::SoftwareHostLoad::Inventory(result)) =
+            updates.try_recv()
+        {
+            self.software_review.append_inventory(result, locale);
+            changed = true;
+        }
+        if previous != self.software_review.item_count() {
+            let memory = &mut self.shell.memories[Mode::Software.index()];
+            // A refresh can have its anchor in a later source. Never choose
+            // a similarly positioned row from the first provider instead.
+            let waiting = memory.suspended_cursor.take_if(|(id, _)| {
+                memory.cursor.is_none() && self.software_review.item(id).is_none()
+            });
+            self.sync_software_rows();
+            if let Some(anchor) = waiting {
+                let memory = &mut self.shell.memories[Mode::Software.index()];
+                memory.cursor = None;
+                memory.row_window_start = 0;
+                memory.suspended_cursor = Some(anchor);
+            }
+        }
+        changed
+    }
+
+    fn finish_software_refresh(&mut self, install: bool) {
         let memory = &mut self.shell.memories[Mode::Software.index()];
         let missing = |id: &str| self.software_review.item(id).is_none();
         let lost_selection = memory.selection.as_deref().is_some_and(missing);
@@ -2384,7 +2430,9 @@ impl Session {
         if lost_selection || lost_cursor {
             self.software_review.note_missing_identity(self.locale());
         }
-        self.sync_software_rows();
+        if install {
+            self.sync_software_rows();
+        }
     }
 
     fn sync_software_rows(&mut self) {
@@ -2583,6 +2631,7 @@ impl Session {
             self.software_close_related();
         }
         self.software_job = None;
+        self.software_progress = None;
         self.jobs
             .retain(|job| !matches!(job, BackgroundJob::SoftwareHost { .. }));
         self.workbench_review = WorkbenchReview::new();
@@ -3345,15 +3394,10 @@ impl Session {
         if generation != self.host_review.generation || !self.can_review_leftovers() {
             return false;
         }
-        let Some(inventory) = self.software_review.inventory() else {
-            return false;
-        };
-        let Some(context) = self
-            .host_review
-            .results
-            .iter()
-            .find_map(|result| host_review::Leftovers::after(result, inventory))
-        else {
+        let Some(context) = self.host_review.results.iter().find_map(|result| {
+            let inventory = self.software_review.inventory_for(result.intent.id())?;
+            host_review::Leftovers::after(result, inventory)
+        }) else {
             return false;
         };
         self.host_preview(vec![HostIntent::Leftovers(context)])
@@ -3510,7 +3554,7 @@ impl Session {
         self.software_related_job = Some((generation, cancel.clone()));
         self.jobs.push(BackgroundJob::SoftwareRelated {
             generation,
-            inventory: Box::new(inventory),
+            inventory,
             id: id.to_string(),
             cancel,
         });
@@ -3549,7 +3593,7 @@ impl Session {
             self.software_icons.invalidate();
         }
         self.software_review.refresh(locale);
-        self.finish_software_refresh();
+        self.finish_software_refresh(true);
     }
 
     pub fn optimize_board(&self) -> &OptimizeBoard {
@@ -5740,6 +5784,7 @@ mod tests {
         let BackgroundJob::SoftwareHost {
             generation: old_generation,
             segment,
+            ..
         } = &jobs[0]
         else {
             panic!("expected initial inventory");
@@ -5761,6 +5806,7 @@ mod tests {
         let BackgroundJob::SoftwareHost {
             generation,
             segment,
+            ..
         } = &jobs[0]
         else {
             panic!("startup job");
@@ -5862,6 +5908,7 @@ mod tests {
         let Some(BackgroundJob::SoftwareHost {
             generation,
             segment,
+            ..
         }) = jobs.into_iter().next()
         else {
             panic!("expected a software job");

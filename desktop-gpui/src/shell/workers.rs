@@ -305,6 +305,7 @@ impl Session {
 
     fn poll_workers(&mut self, now: Instant) -> Poll {
         let mut applied = usize::from(self.sync_clean_progress());
+        applied += usize::from(self.sync_software_progress());
         for index in (0..self.workers.running.len()).rev() {
             let worker = &self.workers.running[index];
             if worker.handle.is_finished() {
@@ -412,8 +413,11 @@ impl Session {
                 result: Err(BatchError::Worker(fault)),
             },
             SoftwareHost => {
+                self.sync_software_progress();
+                self.software_progress = None;
                 self.software_job = None;
                 self.software_review.host_load_failed(message);
+                self.finish_software_refresh(false);
                 return;
             }
             Icons(cache) => {
