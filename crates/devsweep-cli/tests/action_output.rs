@@ -717,7 +717,10 @@ fn leftover_preflight_follows_confirmation_plan_and_inventory_decoding() {
                 .unwrap();
             assert_eq!(out.status.code(), Some(6), "{format}: {out:?}");
             if format == "human" {
-                assert!(String::from_utf8_lossy(&out.stderr).contains(code), "{out:?}");
+                assert!(
+                    String::from_utf8_lossy(&out.stderr).contains(code),
+                    "{out:?}"
+                );
             }
         }
     }

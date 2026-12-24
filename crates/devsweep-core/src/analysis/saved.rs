@@ -87,9 +87,9 @@ impl AnalyzeTrashPlanV1 {
             return false;
         }
         self.validated_index().is_ok_and(|index| {
-            self.selected_node_ids.iter().any(|&id| {
-                id != 0 && index.path(id).is_ok_and(|path| output.is_within(&path))
-            })
+            self.selected_node_ids
+                .iter()
+                .any(|&id| id != 0 && index.path(id).is_ok_and(|path| output.is_within(&path)))
         })
     }
 
