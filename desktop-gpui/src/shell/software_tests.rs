@@ -228,6 +228,46 @@ fn review_starts_before_the_last_provider_and_uses_the_matching_snapshot() {
 }
 
 #[test]
+fn same_name_evidence_is_distinguishable_and_ambiguous_updates_never_join_a_batch() {
+    use devsweep_core::software::SoftwareUpdateRowV1;
+    let mut rows = inventory(2);
+    rows.entries[1].display_name = rows.entries[0].display_name.clone();
+    seal_inventory(&mut rows).unwrap();
+    let mut session = installed(rows);
+    let ids = session.shell().visible_row_ids(Mode::Software);
+    for locale in [Locale::En, Locale::ZhCn] {
+        let label = |id: &str| {
+            session
+                .software_review()
+                .accessible_row(id, locale)
+                .unwrap()
+        };
+        assert_ne!(label(&ids[0]), label(&ids[1]));
+        assert!(!label(&ids[0]).contains("software:v1:"));
+    }
+    let updates = ["winget", "other"].map(|source| SoftwareUpdateRowV1 {
+        id: "Atlas.Editor".into(),
+        source: source.into(),
+        name: "Atlas".into(),
+        installed_version: "1".into(),
+        available_version: "2".into(),
+        name_truncated: false,
+        matched_software_ids: vec![],
+    });
+    session
+        .software_review
+        .open_updates(updates.to_vec(), Locale::En);
+    session.sync_software_rows();
+    let ids = session.shell().visible_row_ids(Mode::Software).to_vec();
+    assert_ne!(ids[0], ids[1]);
+    for id in ids {
+        assert!(!session.toggle_software_update(&id));
+    }
+    assert!(!session.preview_selected_updates());
+    assert!(session.take_jobs().is_empty());
+}
+
+#[test]
 #[ignore = "Release Software projection measurement on synthetic evidence"]
 fn measure_software_projection() {
     use std::{hint::black_box, time::Instant};

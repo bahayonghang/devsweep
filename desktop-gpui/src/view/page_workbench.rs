@@ -8,6 +8,12 @@ use crate::workbench::SoftwareSegment;
 pub(super) fn software_status(session: &Session, loading: bool) -> String {
     let locale = session.locale();
     let review = session.software_review();
+    if review.loading() && review.item_count() > 0 {
+        return match locale {
+            copy::Locale::En => format!("{} apps · Reading more sources…", review.item_count()),
+            copy::Locale::ZhCn => format!("{} 个应用 · 正在读取其他来源…", review.item_count()),
+        };
+    }
     if loading || (review.item_count() == 0 && !review.lines().is_empty()) {
         review
             .lines()
@@ -134,11 +140,9 @@ impl ShellView {
                 workbench_notice_line(locale, notice),
             ));
         }
-        let row_height =
-            (window.viewport_size().height - window.rem_size() * 23.0).max(window.rem_size() * 8.0);
         scrollable_frame(
             bar,
-            page.child(self.software_review_card(t, row_height, cx))
+            page.child(self.software_review_card(t, window, cx))
                 .into_any_element(),
             self.host_review_bar(t, cx),
             Some(&self.paging.page),
@@ -148,10 +152,13 @@ impl ShellView {
     fn software_review_card(
         &self,
         t: &Theme,
-        row_height: gpui::Pixels,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let locale = self.session.locale();
+        let wide = window.viewport_size().width >= window.rem_size() * 60.0;
+        let row_height = (window.viewport_size().height - window.rem_size() * 22.0)
+            .max(window.rem_size() * 10.0);
         let review = self.session.software_review();
         let updates = review.segment() == Some(SoftwareSegment::Updates);
         let selected = review.selected_updates();
@@ -163,20 +170,6 @@ impl ShellView {
             SoftwareSort::Size => copy::pick(locale, "Sort: size", "排序：大小"),
             SoftwareSort::InstalledOn => {
                 copy::pick(locale, "Sort: installed / serviced", "排序：安装/维护日期")
-            }
-        };
-        let count_label = match locale {
-            copy::Locale::En => format!(
-                "{} of {}",
-                self.session.shell().window_row_count(Mode::Software),
-                review.item_count()
-            ),
-            copy::Locale::ZhCn => {
-                format!(
-                    "{} / {} 项",
-                    self.session.shell().window_row_count(Mode::Software),
-                    review.item_count()
-                )
             }
         };
         let filter_label = match review.filter() {
@@ -237,9 +230,6 @@ impl ShellView {
                     .child(div().flex_1().min_w_0().child(self.search.clone())),
             )
             .child(div().flex_1())
-            .when(review.item_count() > 0, |bar| {
-                bar.child(ui::badge(t, count_label, Tone::Neutral))
-            })
             .child(
                 ui::icon_button(t, "software-sort", "sort", sort_label, ButtonKind::Ghost)
                     .accessibility_id("software-sort")
@@ -280,36 +270,34 @@ impl ShellView {
                     )
                 },
             )
-            .child(
-                ui::icon_button(
-                    t,
-                    "software-filter",
-                    "rules",
-                    filter_label,
-                    ButtonKind::Ghost,
-                )
-                .accessibility_id("software-filter")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.software_cycle_filter();
-                    cx.notify();
-                }))
-                .on_a11y_action(
-                    gpui::AccessibleAction::Click,
-                    on_view_a11y(cx, |this, cx| {
-                        this.session.software_cycle_filter();
-                        cx.notify();
-                    }),
-                ),
+            .when(
+                review.segment() == Some(SoftwareSegment::Uninstall),
+                |bar| {
+                    bar.child(
+                        ui::icon_button(
+                            t,
+                            "software-filter",
+                            "rules",
+                            filter_label,
+                            ButtonKind::Ghost,
+                        )
+                        .accessibility_id("software-filter")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.session.software_cycle_filter();
+                            cx.notify();
+                        }))
+                        .on_a11y_action(
+                            gpui::AccessibleAction::Click,
+                            on_view_a11y(cx, |this, cx| {
+                                this.session.software_cycle_filter();
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                },
             );
-        let has_items = review.item_count() > 0;
-        let summary = review
-            .lines()
-            .iter()
-            .filter(|_| has_items)
-            .map(|line| ui::muted(t, copy::software_review_line(locale, line)));
         let shell = self.session.shell();
         let cursor = shell.focused_row(Mode::Software);
-        let pending = review.pending_id();
         let mut rows = div()
             .id("software-rows")
             .track_scroll(&self.paging.rows)
@@ -398,17 +386,6 @@ impl ShellView {
             let element_id = SharedString::from(format!("software-row-{id}"));
             let select_id = id.clone();
             let select_access_id = id.clone();
-            let review_id = id.clone();
-            let review_access_id = id.clone();
-            let related_id = id.clone();
-            let related_access_id = id.clone();
-            let settings_only = review.needs_settings_handoff(id);
-            let cli_guidance = review.administrator_cli(id);
-            let preview_only = (pending == Some(id.as_str()) && review.host_backed())
-                || self.session.host_action_busy()
-                || (review.segment() == Some(SoftwareSegment::Startup)
-                    && item.permission != "allowed")
-                || (review.segment() == Some(SoftwareSegment::Updates) && item.source != "winget");
             let initial = item
                 .name
                 .chars()
@@ -436,187 +413,93 @@ impl ShellView {
                     .into_any_element()
             };
             let checked = updates && selected.contains(id);
-            let enabled_update = updates
-                && !self.session.host_action_busy()
-                && matches!(review.host_intent(id),Ok(Some(crate::host_review::Intent::Update{row})) if row.source=="winget");
-            let item_row = ui::list_row(t, ElementId::Name(element_id.clone()), if updates{checked}else{active},focused)
-                    .flex_wrap()
-                    .accessibility_id(element_id)
-                    .aria_label(SharedString::from(text))
-                    .when(updates,|row|row.role(gpui::Role::CheckBox).aria_toggled(if checked{gpui::Toggled::True}else{gpui::Toggled::False})
-                        .when(!enabled_update,|row|row.a11y_synthetic_children(|tree|tree.parent_node().set_disabled())))
-                    .on_click(cx.listener(move|this,_,_,cx|{
-                        if !updates{this.session.select_mode_row(Mode::Software,select_id.clone());}else if enabled_update{this.session.toggle_software_update(&select_id);}cx.notify();
-                    }))
-                    .on_a11y_action(gpui::AccessibleAction::Click,on_view_a11y(cx,move|this,cx|{
-                        if !updates{this.session.select_mode_row(Mode::Software,select_access_id.clone());}else if enabled_update{this.session.toggle_software_update(&select_access_id);}cx.notify();
-                    }))
-                    .when(updates,|row|row.child(ui::checkbox(t,checked,enabled_update)))
-                    .child(avatar)
-                    .child(ui::two_line(t, item.name.clone(), subtitle))
+            let enabled_update = review.can_check_update(item) && !self.session.host_action_busy();
+            let status = if updates && !review.can_check_update(item) {
+                copy::pick(locale, "Review only", "仅供查看")
+            } else {
+                status
+            };
+            let item_row = ui::list_row(
+                t,
+                ElementId::Name(element_id.clone()),
+                if updates { checked } else { active },
+                focused,
+            )
+            .flex_shrink_0()
+            .accessibility_id(element_id)
+            .aria_label(SharedString::from(format!("{text} · {status}")))
+            .when(enabled_update, |row| {
+                row.role(gpui::Role::CheckBox).aria_toggled(if checked {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.inspect_software_row(&select_id, enabled_update, cx);
+            }))
+            .on_a11y_action(
+                gpui::AccessibleAction::Click,
+                on_view_a11y(cx, move |this, cx| {
+                    this.inspect_software_row(&select_access_id, enabled_update, cx);
+                }),
+            )
+            .when(updates, |row| {
+                row.child(ui::checkbox(t, checked, enabled_update))
+            })
+            .child(avatar)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(ui::SPACE_1)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(ui::SPACE_1)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(rems(8.0))
+                                    .text_size(ui::TYPE_BODY)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(item.name.clone()),
+                            )
+                            .child(ui::badge(t, status, tone)),
+                    )
+                    .child(ui::muted(t, subtitle))
                     .when(
                         review.segment() == Some(SoftwareSegment::Uninstall),
                         |row| {
+                            let date = item.installed_on.as_deref().unwrap_or(copy::pick(
+                                locale,
+                                "Date unknown",
+                                "日期未知",
+                            ));
+                            let size = item
+                                .size
+                                .map(|size| size.description(locale))
+                                .unwrap_or_else(|| {
+                                    copy::pick(locale, "Size unknown", "容量未知").to_string()
+                                });
                             row.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_end()
-                                    .flex_shrink_0()
-                                    .text_size(ui::TYPE_META)
-                                    .text_color(rgb(t.muted))
-                                    .child(item.installed_on.clone().unwrap_or_else(|| {
-                                        copy::pick(locale, "Date unknown", "日期未知").to_string()
-                                    }))
-                                    .child(if item.source == "msix_current_user" {
-                                        copy::pick(
-                                            locale,
-                                            "Installed / updated (UTC)",
-                                            "安装/更新（UTC）",
-                                        )
-                                    } else {
-                                        copy::pick(locale, "Installed / serviced", "安装/维护日期")
-                                    }),
+                                ui::muted(t, format!("{date} · {size}"))
+                                    .font_features(ui::tabular_numerals())
+                                    .text_size(ui::TYPE_META),
                             )
                         },
                     )
-                    .when_some(item.size, |row, size| {
-                        // The qualifier always travels with the number.
-                        let (prefix, note) = match size {
-                            SoftwareSize::Estimate(_) => {
-                                ("~", copy::pick(locale, "reported", "安装程序报告"))
-                            }
-                            SoftwareSize::Measured(_) => {
-                                ("", copy::pick(locale, "measured", "实测"))
-                            }
-                            SoftwareSize::AtLeast(_) => {
-                                ("≥ ", copy::pick(locale, "partial", "部分"))
-                            }
-                        };
-                        row.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_end()
-                                .flex_shrink_0()
-                                .child(
-                                    div()
-                                        .text_size(ui::TYPE_BODY)
-                                        .font_features(ui::tabular_numerals())
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(format!("{prefix}{}", ui::bytes(size.bytes()))),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(ui::TYPE_META)
-                                        .text_color(rgb(t.muted))
-                                        .child(note),
-                                ),
-                        )
-                    })
-                    .when(
-                        item.size.is_none() && review.segment() == Some(SoftwareSegment::Uninstall),
-                        |row| {
-                            row.child(ui::muted(t, copy::pick(locale, "Size unknown", "容量未知")))
-                        },
-                    )
-                    .when(updates && item.last!=copy::workbench_not_run(locale),|row|row.child(ui::muted(t,item.last.clone())))
-                    .when(!updates || item.last==copy::workbench_not_run(locale),|row|row.child(ui::badge(t,status,tone)))
-                    .when(active && !updates, |row| {
-                        row.child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .justify_end()
-                                .gap(ui::SPACE_1)
-                                .when(
-                                    review.segment() == Some(SoftwareSegment::Uninstall),
-                                    |row| {
-                                        row.child(
-                                            ui::button(
-                                                t,
-                                                "software-related",
-                                                copy::pick(
-                                                    locale,
-                                                    "Related directories",
-                                                    "相关目录",
-                                                ),
-                                                ButtonKind::Secondary,
-                                            )
-                                            .accessibility_id("software-related")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.session.software_preview_related(&related_id);
-                                                cx.notify();
-                                            }))
-                                            .on_a11y_action(
-                                                gpui::AccessibleAction::Click,
-                                                on_view_a11y(cx, move |this, cx| {
-                                                    this.session.software_preview_related(
-                                                        &related_access_id,
-                                                    );
-                                                    cx.notify();
-                                                }),
-                                            ),
-                                        )
-                                    },
-                                )
-                                .when(settings_only, |row| {
-                                    row.child(ui::muted(t, copy::pick(locale, "Registry entry. Manage this app in Windows Settings.", "这是注册表条目，请在 Windows 设置中管理。")))
-                                        .child(ui::button(t, "software-installed-apps", copy::pick(locale, "Open Windows Installed apps", "打开 Windows 已安装的应用"), ButtonKind::Secondary)
-                                            .accessibility_id("software-installed-apps")
-                                            .on_click(cx.listener(|_, _, _, cx| cx.open_url(crate::software_review::INSTALLED_APPS_URI)))
-                                            .on_a11y_action(gpui::AccessibleAction::Click, on_view_a11y(cx, |_, cx| cx.open_url(crate::software_review::INSTALLED_APPS_URI))))
-                                })
-                                .when_some(cli_guidance, |row, command| {
-                                    let accessible_command = command.clone();
-                                    row.child(ui::muted(t, copy::pick(locale, "Administrator access required. The CLI applies the same checks.", "需要管理员权限。CLI 会进行相同的资格检查。")))
-                                        .child(ui::button(t, "software-copy-cli", copy::pick(locale, "Copy equivalent CLI command", "复制等价 CLI 命令"), ButtonKind::Secondary)
-                                            .accessibility_id("software-copy-cli")
-                                            .on_click(cx.listener(move |_, _, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()))))
-                                            .on_a11y_action(gpui::AccessibleAction::Click, on_view_a11y(cx, move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(accessible_command.clone())))))
-                                })
-                                .when(!settings_only, |row| row.child(
-                                    ui::button(
-                                        t,
-                                        "software-row-review",
-                                        if preview_only {
-                                            copy::pick(locale, "Preview only", "仅预览")
-                                        } else {
-                                            copy::pick(locale, "Review", "审阅")
-                                        },
-                                        if preview_only {
-                                            ButtonKind::Disabled
-                                        } else {
-                                            ButtonKind::Secondary
-                                        },
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !preview_only {
-                                            this.session.activate_mode_row(
-                                                Mode::Software,
-                                                review_id.clone(),
-                                            );
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .on_a11y_action(
-                                        gpui::AccessibleAction::Click,
-                                        on_view_a11y(cx, move |this, cx| {
-                                            if !preview_only {
-                                                this.session.activate_mode_row(
-                                                    Mode::Software,
-                                                    review_access_id.clone(),
-                                                );
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ),
-                                )),
-                        )
-                    });
+                    .when(item.last != copy::workbench_not_run(locale), |row| {
+                        row.child(ui::muted(t, item.last.clone()))
+                    }),
+            );
             rows = rows.child(self.paged_row(item_row, id, true, cx));
         }
-        if review.loading() {
+        if review.loading() && !any_row {
             // The page bar already says what is being read.
             rows = rows.child(div().py(ui::SPACE_4).child(ui::progress_track(t)));
         } else if !any_row && review.item_count() > 0 {
@@ -659,40 +542,373 @@ impl ShellView {
             };
             rows = rows.child(ui::empty_state(t, "software", title, body));
         }
-        ui::card(t)
+        let detail = shell
+            .selection(Mode::Software)
+            .filter(|id| {
+                shell
+                    .visible_row_ids(Mode::Software)
+                    .iter()
+                    .any(|value| value == id)
+            })
+            .or(cursor)
+            .or_else(|| {
+                shell
+                    .visible_row_ids(Mode::Software)
+                    .first()
+                    .map(String::as_str)
+            });
+        let list = div()
+            .flex()
+            .flex_col()
+            .gap(ui::SPACE_1)
+            .min_w_0()
+            .when(wide, |list| list.flex_1())
+            .child(rows.max_h(row_height).overflow_y_scroll())
+            .when(any_row || !review.loading(), |list| {
+                list.child(self.pager(t, "software-page-up", "software-page-down", cx))
+            });
+        div()
+            .flex()
+            .flex_col()
             .gap(ui::SPACE_3)
             .child(toolbar)
             .when(self.session.software_sort_open(), |card| {
-                card.child(div().id("software-sort-options").role(gpui::Role::Group)
-                    .aria_label(copy::pick(locale, "Sort software", "软件排序"))
-                    .flex().flex_wrap().gap(ui::SPACE_1)
-                    .children([
-                        (SoftwareSort::Name, "name", copy::pick(locale, "Name", "名称")),
-                        (SoftwareSort::Size, "size", copy::pick(locale, "Size", "容量")),
-                        (SoftwareSort::InstalledOn, "installed", copy::pick(locale, "Installed / serviced", "安装/维护日期")),
-                    ].into_iter().map(|(sort, id, label)| {
-                        let id = SharedString::from(format!("software-sort-{id}"));
-                        ui::button(t, ElementId::Name(id.clone()), label,
-                            if review.sort() == sort { ButtonKind::Primary } else { ButtonKind::Secondary })
-                            .accessibility_id(id)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.session.software_set_sort(sort); this.paging.request_focus = true; cx.notify();
-                            }))
-                            .on_a11y_action(gpui::AccessibleAction::Click, on_view_a11y(cx, move |this, cx| {
-                                this.session.software_set_sort(sort); this.paging.request_focus = true; cx.notify();
-                            }))
-                    })))
+                card.child(
+                    div()
+                        .id("software-sort-options")
+                        .role(gpui::Role::Group)
+                        .aria_label(copy::pick(locale, "Sort software", "软件排序"))
+                        .flex()
+                        .flex_wrap()
+                        .gap(ui::SPACE_1)
+                        .children(
+                            [
+                                (
+                                    SoftwareSort::Name,
+                                    "name",
+                                    copy::pick(locale, "Name", "名称"),
+                                ),
+                                (
+                                    SoftwareSort::Source,
+                                    "source",
+                                    copy::pick(locale, "Source", "来源"),
+                                ),
+                                (
+                                    SoftwareSort::Version,
+                                    "version",
+                                    copy::pick(locale, "Version", "版本"),
+                                ),
+                                (
+                                    SoftwareSort::Size,
+                                    "size",
+                                    copy::pick(locale, "Size", "容量"),
+                                ),
+                                (
+                                    SoftwareSort::InstalledOn,
+                                    "installed",
+                                    copy::pick(locale, "Installed / serviced", "安装/维护日期"),
+                                ),
+                            ]
+                            .into_iter()
+                            .map(|(sort, id, label)| {
+                                let id = SharedString::from(format!("software-sort-{id}"));
+                                ui::button(
+                                    t,
+                                    ElementId::Name(id.clone()),
+                                    label,
+                                    if review.sort() == sort {
+                                        ButtonKind::Secondary
+                                    } else {
+                                        ButtonKind::Ghost
+                                    },
+                                )
+                                .accessibility_id(id)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.session.software_set_sort(sort);
+                                    this.paging.request_focus = true;
+                                    cx.notify();
+                                }))
+                                .on_a11y_action(
+                                    gpui::AccessibleAction::Click,
+                                    on_view_a11y(cx, move |this, cx| {
+                                        this.session.software_set_sort(sort);
+                                        this.paging.request_focus = true;
+                                        cx.notify();
+                                    }),
+                                )
+                            }),
+                        ),
+                )
             })
-            .child(ui::muted(t, match review.segment() {
-                Some(SoftwareSegment::Updates) => copy::pick(locale, "Select apps in the order to update, then review.", "按更新顺序选择应用，再审阅所选项目。"),
-                Some(SoftwareSegment::Startup) => copy::pick(locale, "Review the startup change and confirm to apply it.", "审阅启动项更改并确认后即可应用。"),
-                _ => copy::pick(locale, "Eligible current-user MSIX and MSI apps can be uninstalled after review and confirmation.", "符合条件的当前用户 MSIX 和 MSI 应用可在审阅并确认后卸载。"),
+            .when(review.incomplete() && any_row, |page| {
+                page.child(ui::notice(
+                    t,
+                    Tone::Warning,
+                    copy::pick(
+                        locale,
+                        "Some sources are incomplete. You can inspect the rows already listed.",
+                        "部分来源不完整，可先查看已列出的条目。",
+                    ),
+                ))
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap(ui::SPACE_3)
+                    .when(!wide, |columns| columns.flex_col())
+                    .child(list)
+                    .when_some(detail, |columns, id| {
+                        columns.child(self.software_detail(t, id, wide, row_height, cx))
+                    }),
+            )
+            .when(any_row && !review.loading(), |page| {
+                page.child(
+                    div().flex().flex_col().gap(ui::SPACE_1).children(
+                        review
+                            .lines()
+                            .iter()
+                            .map(|line| ui::muted(t, copy::software_review_line(locale, line))),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn inspect_software_row(&mut self, id: &str, check: bool, cx: &mut Context<Self>) {
+        if self.session.focus_visible_row(id) {
+            self.session.select_mode_row(Mode::Software, id);
+            if check {
+                self.session.toggle_software_update(id);
+            }
+            cx.notify();
+        }
+    }
+
+    fn software_detail(
+        &self,
+        t: &Theme,
+        id: &str,
+        wide: bool,
+        height: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let review = self.session.software_review();
+        let locale = self.session.locale();
+        let Some(item) = review.item(id) else {
+            return div().into_any_element();
+        };
+        let selected = self.session.shell().selection(Mode::Software) == Some(id);
+        let uninstall = review.segment() == Some(SoftwareSegment::Uninstall);
+        let updates = review.segment() == Some(SoftwareSegment::Updates);
+        let settings_only = review.needs_settings_handoff(id);
+        let cli_guidance = review.administrator_cli(id);
+        let busy = self.session.host_action_busy();
+        let (action, allowed) = if updates {
+            (
+                copy::pick(
+                    locale,
+                    "Select updates in order, then review the batch.",
+                    "按顺序勾选更新，再审阅整个批次。",
+                ),
+                false,
+            )
+        } else if uninstall {
+            if item.selectable && item.source.starts_with("arp:") {
+                (
+                    copy::pick(locale, "Review Steam handoff", "审阅 Steam 转交"),
+                    true,
+                )
+            } else if item.selectable {
+                (copy::pick(locale, "Review uninstall", "审阅卸载"), true)
+            } else {
+                (copy::pick(locale, "Review only", "仅供查看"), false)
+            }
+        } else {
+            (
+                match item.version.as_str() {
+                    "enabled" => copy::pick(locale, "Review disabling", "审阅禁用"),
+                    "disabled" => copy::pick(locale, "Review enabling", "审阅启用"),
+                    _ => copy::pick(locale, "State unknown", "状态未知"),
+                },
+                item.permission == "allowed"
+                    && matches!(item.version.as_str(), "enabled" | "disabled"),
+            )
+        };
+        let evidence = review.accessible_row(id, locale).unwrap_or_default();
+        let review_id = item.id.clone();
+        let review_access_id = review_id.clone();
+        let related_id = review_id.clone();
+        let related_access_id = review_id.clone();
+        let mut detail = ui::card(t)
+            .id("software-detail")
+            .role(gpui::Role::Group)
+            .aria_label(SharedString::from(evidence.clone()))
+            .gap(ui::SPACE_2)
+            .min_w_0()
+            .when(wide, |detail| detail.w(rems(22.0)).flex_shrink_0())
+            .child(
+                div()
+                    .text_size(ui::TYPE_TITLE)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(copy::pick(locale, "Details", "条目详情")),
+            )
+            .child(
+                div()
+                    .id(ElementId::Name(format!("software-evidence-{id}").into()))
+                    .max_h(height * 0.55)
+                    .overflow_y_scroll()
+                    .text_size(ui::TYPE_BODY)
+                    .child(evidence),
+            );
+        if updates {
+            let message = if item.permission == "ambiguous_package" {
+                copy::pick(
+                    locale,
+                    "Multiple packages match this ID. No update can be selected.",
+                    "此标识匹配多个软件包，不能选择更新。",
+                )
+            } else if !review.can_check_update(item) {
+                copy::pick(
+                    locale,
+                    "This source is for inspection only.",
+                    "此来源仅供查看。",
+                )
+            } else {
+                action
+            };
+            return detail.child(ui::muted(t, message)).into_any_element();
+        }
+        if !selected {
+            return detail
+                .child(ui::muted(
+                    t,
+                    copy::pick(
+                        locale,
+                        "Select this row to see its actions.",
+                        "选择此行查看可用操作。",
+                    ),
+                ))
+                .into_any_element();
+        }
+        let mut actions = div().flex().flex_wrap().gap(ui::SPACE_1);
+        if uninstall {
+            let related = ui::button(
+                t,
+                "software-related",
+                copy::pick(locale, "Related directories", "相关目录"),
+                ButtonKind::Secondary,
+            )
+            .accessibility_id("software-related")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.session.software_preview_related(&related_id);
+                cx.notify();
             }))
-            .child(div().flex().flex_col().children(summary))
-            .when_some(self.software_related_panel(t, cx), |card, panel| card.child(panel))
-            .child(ui::divider(t))
-            .child(rows.max_h(if review.related().is_some() { row_height * 0.55 } else { row_height }).overflow_y_scroll())
-            .when(!review.loading(), |card| card.child(self.pager(t, "software-page-up", "software-page-down", cx)))
+            .on_a11y_action(
+                gpui::AccessibleAction::Click,
+                on_view_a11y(cx, move |this, cx| {
+                    this.session.software_preview_related(&related_access_id);
+                    cx.notify();
+                }),
+            );
+            actions = actions.child(self.reveal_section(related, cx));
+        }
+        if settings_only {
+            detail = detail.child(ui::muted(
+                t,
+                copy::pick(
+                    locale,
+                    "Manage this registry entry in Windows Settings.",
+                    "请在 Windows 设置中管理此注册表条目。",
+                ),
+            ));
+            let settings = ui::button(
+                t,
+                "software-installed-apps",
+                copy::pick(
+                    locale,
+                    "Open Windows Installed apps",
+                    "打开 Windows 已安装的应用",
+                ),
+                ButtonKind::Secondary,
+            )
+            .accessibility_id("software-installed-apps")
+            .on_click(
+                cx.listener(|_, _, _, cx| cx.open_url(crate::software_review::INSTALLED_APPS_URI)),
+            )
+            .on_a11y_action(
+                gpui::AccessibleAction::Click,
+                on_view_a11y(cx, |_, cx| {
+                    cx.open_url(crate::software_review::INSTALLED_APPS_URI)
+                }),
+            );
+            actions = actions.child(self.reveal_section(settings, cx));
+        } else if let Some(command) = cli_guidance {
+            detail = detail.child(ui::muted(
+                t,
+                copy::pick(
+                    locale,
+                    "Administrator access required. The CLI applies the same checks.",
+                    "需要管理员权限。CLI 会进行相同的资格检查。",
+                ),
+            ));
+            let accessible_command = command.clone();
+            let guidance = ui::button(
+                t,
+                "software-copy-cli",
+                copy::pick(locale, "Copy equivalent CLI command", "复制等价 CLI 命令"),
+                ButtonKind::Secondary,
+            )
+            .accessibility_id("software-copy-cli")
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.clone()))
+            }))
+            .on_a11y_action(
+                gpui::AccessibleAction::Click,
+                on_view_a11y(cx, move |_, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                        accessible_command.clone(),
+                    ))
+                }),
+            );
+            actions = actions.child(self.reveal_section(guidance, cx));
+        } else if allowed {
+            let enabled = !busy && review.pending_id() != Some(id);
+            let button = ui::button(
+                t,
+                "software-row-review",
+                action,
+                if enabled {
+                    ButtonKind::Secondary
+                } else {
+                    ButtonKind::Disabled
+                },
+            )
+            .accessibility_id("software-row-review")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if enabled {
+                    this.session.activate_mode_row(Mode::Software, &review_id);
+                    cx.notify();
+                }
+            }))
+            .on_a11y_action(
+                gpui::AccessibleAction::Click,
+                on_view_a11y(cx, move |this, cx| {
+                    if enabled {
+                        this.session
+                            .activate_mode_row(Mode::Software, &review_access_id);
+                        cx.notify();
+                    }
+                }),
+            );
+            actions = actions.child(self.reveal_section(button, cx));
+        } else {
+            detail = detail.child(ui::muted(t, format!("{action} · {}", item.permission)));
+        }
+        detail
+            .child(actions)
+            .when_some(self.software_related_panel(t, cx), |detail, panel| {
+                detail.child(panel)
+            })
             .into_any_element()
     }
 

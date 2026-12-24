@@ -3776,7 +3776,6 @@ mod tests {
         assert!(page.contains("software-segment-{id}"));
         assert!(page.contains(".accessibility_id(id)"));
         assert!(page.contains("AccessibleAction::Click"));
-        assert!(page.contains("self.software_review_card(t, row_height, cx)"));
     }
 
     #[test]

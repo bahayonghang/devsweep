@@ -627,6 +627,9 @@ impl SoftwareReview {
                 }))
             }
             ReviewSource::Updates { path: Some(_), .. } => Err("fixture_read_only".to_string()),
+            ReviewSource::Updates { .. } if item.permission == "ambiguous_package" => {
+                Err("ambiguous_package".into())
+            }
             ReviewSource::Updates { rows, .. } => Ok(self
                 .positions
                 .get(id)
@@ -818,11 +821,16 @@ impl SoftwareReview {
         &self.selected_updates
     }
 
+    pub(crate) fn can_check_update(&self, item: &SoftwareItem) -> bool {
+        matches!(self.source, ReviewSource::Updates { path: None, .. })
+            && item.source == "winget"
+            && item.permission != "ambiguous_package"
+    }
+
     pub fn toggle_update(&mut self, id: &str) -> bool {
-        if self.segment != Some(SoftwareSegment::Updates) {
-            return false;
-        }
-        if !matches!(self.host_intent(id),Ok(Some(crate::host_review::Intent::Update{row})) if row.source=="winget")
+        if !self
+            .item(id)
+            .is_some_and(|item| self.can_check_update(item))
         {
             return false;
         }
@@ -964,6 +972,8 @@ impl SoftwareReview {
             };
             order.then_with(|| left.id.cmp(&right.id))
         });
+        // Identical duplicate provider records are the same observation.
+        items.dedup_by(|a, b| a.id == b.id);
         items.into_iter().map(|item| item.id.clone()).collect()
     }
 
@@ -994,12 +1004,23 @@ impl SoftwareReview {
         let item = self.item(id)?;
         if self.segment == Some(SoftwareSegment::Updates) {
             return Some(format!(
-                "{}, {} → {}, {}, {}",
+                "{} · {}, {} → {}, {}, {}",
                 item.name,
-                item.installed_version.as_deref().unwrap_or("?"),
+                item.identity,
+                item.installed_version
+                    .as_deref()
+                    .unwrap_or(copy::pick(locale, "Unknown", "未知")),
                 item.version,
                 copy::software_source_label(locale, &item.source),
-                copy::pick(locale, "Update available", "有可用更新")
+                if item.permission == "ambiguous_package" {
+                    copy::pick(
+                        locale,
+                        "Ambiguous package, review only",
+                        "软件包有多个匹配项，仅供查看",
+                    )
+                } else {
+                    copy::pick(locale, "Update available", "有可用更新")
+                }
             ));
         }
         if self.segment == Some(SoftwareSegment::Startup) {
@@ -1015,7 +1036,7 @@ impl SoftwareReview {
             ));
         }
         Some(format!(
-            "{}, {}, {}, {}, {}, {}: {}",
+            "{}, {}, {}, {}, {}, {}: {}, {}",
             item.name,
             copy::software_version_label(locale, &item.version),
             copy::software_source_label(locale, &item.source),
@@ -1034,7 +1055,10 @@ impl SoftwareReview {
             },
             item.installed_on
                 .as_deref()
-                .unwrap_or(copy::pick(locale, "Date unknown", "日期未知"))
+                .unwrap_or(copy::pick(locale, "Date unknown", "日期未知")),
+            item.identity
+                .split_once(':')
+                .map_or(item.identity.as_str(), |(_, name)| name)
         ))
     }
 
@@ -1495,6 +1519,7 @@ impl SoftwareReview {
                 item.name.as_str(),
                 item.source.as_str(),
                 item.version.as_str(),
+                item.installed_version.as_deref().unwrap_or_default(),
                 item.publisher.as_deref().unwrap_or_default(),
             ],
         )
@@ -1555,16 +1580,29 @@ fn inventory_items(
 }
 
 fn update_items(rows: &[SoftwareUpdateRowV1], last: &str) -> Vec<SoftwareItem> {
+    let mut counts = HashMap::with_capacity(rows.len());
+    for row in rows {
+        *counts.entry(&row.id).or_insert(0usize) += 1;
+    }
     rows.iter()
         .map(|row| SoftwareItem {
             inventory_index: None,
-            id: row.id.clone(),
+            id: if counts[&row.id] == 1 {
+                row.id.clone()
+            } else {
+                format!(
+                    "{} | {} | {} → {} | {}",
+                    row.id, row.source, row.installed_version, row.available_version, row.name
+                )
+            },
             name: row.name.clone(),
             identity: row.id.clone(),
             count: row.matched_software_ids.len() as u64,
             source: row.source.clone(),
             version: row.available_version.clone(),
-            permission: if row.name_truncated {
+            permission: if counts[&row.id] > 1 {
+                "ambiguous_package".into()
+            } else if row.name_truncated {
                 "truncated".to_string()
             } else {
                 "review".to_string()
