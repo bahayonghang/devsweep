@@ -1252,6 +1252,7 @@ pub struct Session {
     status_lines: Vec<String>,
     workbench_review: WorkbenchReview,
     software_review: SoftwareReview,
+    software_sort_open: bool,
     hidden_updates: usize,
     host_review: HostReview,
     host_executor: Option<Arc<dyn ActionExecutor>>,
@@ -1649,6 +1650,7 @@ impl Session {
             status_lines: Vec::new(),
             workbench_review: WorkbenchReview::new(),
             software_review: SoftwareReview::new(),
+            software_sort_open: false,
             hidden_updates: 0,
             host_review: HostReview::default(),
             host_executor,
@@ -2058,6 +2060,10 @@ impl Session {
         }
         if self.shell.screen_covered() {
             self.shell.apply_key(key);
+            return;
+        }
+        if key == NavKey::Escape && self.software_sort_open() {
+            self.software_sort_open = false;
             return;
         }
         // Escape from Settings returns to the workbench that opened it.
@@ -2529,6 +2535,7 @@ impl Session {
         if self.software_review.segment() == Some(segment) {
             return;
         }
+        self.software_sort_open = false;
         self.host_cancel();
         self.software_close_related();
         self.software_job = None;
@@ -3330,12 +3337,28 @@ impl Session {
         self.sync_software_rows();
     }
 
+    pub(crate) fn software_sort_open(&self) -> bool {
+        self.software_sort_open
+            && self.shell.mode() == Mode::Software
+            && self.shell.surface() == Surface::Mode
+            && self.software_review.segment() == Some(crate::workbench::SoftwareSegment::Uninstall)
+    }
+
+    pub(crate) fn software_activate_sort(&mut self) {
+        if self.software_review.segment() == Some(crate::workbench::SoftwareSegment::Uninstall) {
+            self.software_sort_open = !self.software_sort_open;
+        } else {
+            self.software_cycle_sort();
+        }
+    }
+
     pub fn software_cycle_sort(&mut self) {
         self.software_review.cycle_sort();
         self.sync_software_rows();
     }
 
     pub fn software_set_sort(&mut self, sort: crate::software_review::SoftwareSort) {
+        self.software_sort_open = false;
         self.software_review.set_sort(sort);
         self.sync_software_rows();
     }

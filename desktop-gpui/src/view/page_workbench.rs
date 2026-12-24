@@ -251,25 +251,13 @@ impl ShellView {
                 ui::icon_button(t, "software-sort", "sort", sort_label, ButtonKind::Ghost)
                     .accessibility_id("software-sort")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if this.session.software_review().segment()
-                            == Some(SoftwareSegment::Uninstall)
-                        {
-                            this.software_sort_open = !this.software_sort_open;
-                        } else {
-                            this.session.software_cycle_sort();
-                        }
+                        this.session.software_activate_sort();
                         cx.notify();
                     }))
                     .on_a11y_action(
                         gpui::AccessibleAction::Click,
                         on_view_a11y(cx, |this, cx| {
-                            if this.session.software_review().segment()
-                                == Some(SoftwareSegment::Uninstall)
-                            {
-                                this.software_sort_open = !this.software_sort_open;
-                            } else {
-                                this.session.software_cycle_sort();
-                            }
+                            this.session.software_activate_sort();
                             cx.notify();
                         }),
                     ),
@@ -681,7 +669,7 @@ impl ShellView {
         ui::card(t)
             .gap(ui::SPACE_3)
             .child(toolbar)
-            .when(self.software_sort_open && review.segment() == Some(SoftwareSegment::Uninstall), |card| {
+            .when(self.session.software_sort_open(), |card| {
                 card.child(div().id("software-sort-options").role(gpui::Role::Group)
                     .aria_label(copy::pick(locale, "Sort software", "软件排序"))
                     .flex().flex_wrap().gap(ui::SPACE_1)
@@ -695,10 +683,10 @@ impl ShellView {
                             if review.sort() == sort { ButtonKind::Primary } else { ButtonKind::Secondary })
                             .accessibility_id(id)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.session.software_set_sort(sort); this.software_sort_open = false; this.paging.request_focus = true; cx.notify();
+                                this.session.software_set_sort(sort); this.paging.request_focus = true; cx.notify();
                             }))
                             .on_a11y_action(gpui::AccessibleAction::Click, on_view_a11y(cx, move |this, cx| {
-                                this.session.software_set_sort(sort); this.software_sort_open = false; this.paging.request_focus = true; cx.notify();
+                                this.session.software_set_sort(sort); this.paging.request_focus = true; cx.notify();
                             }))
                     })))
             })

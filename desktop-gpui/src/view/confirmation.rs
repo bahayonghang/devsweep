@@ -33,9 +33,7 @@ impl ShellView {
                 return;
             }
             let _ = view.update(app, |this, cx| {
-                if (this.session.shell().mode() == Mode::Software && this.software_sort_open)
-                    || (this.session.shell().mode() == Mode::Analyze && this.analyze_menu.is_some())
-                {
+                if this.session.shell().mode() == Mode::Analyze && this.analyze_menu.is_some() {
                     return;
                 }
                 let started = this.session.confirm(ticket);

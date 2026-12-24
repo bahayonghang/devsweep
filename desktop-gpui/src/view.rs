@@ -215,7 +215,6 @@ pub struct ShellView {
     search: Entity<TextInput>,
     font_search: Entity<TextInput>,
     fonts: crate::fonts::FontCatalogue,
-    software_sort_open: bool,
     analyze_menu: Option<page_analyze::NodeMenu>,
     paging: paging::Paging,
 }
@@ -380,11 +379,7 @@ impl ShellView {
             self.close_analyze_menu(host, cx);
             return;
         }
-        if self.software_sort_open && self.session.shell().mode() == Mode::Software {
-            self.software_sort_open = false;
-        } else {
-            self.session.apply_key(crate::shell::NavKey::Escape);
-        }
+        self.session.apply_key(crate::shell::NavKey::Escape);
         cx.notify();
     }
 
@@ -2835,7 +2830,6 @@ pub fn run(session: Session) {
                             fonts: crate::fonts::FontCatalogue::default(),
                             analyze_menu: None,
                             paging: Default::default(),
-                            software_sort_open: false,
                         });
                         let closing_view = view.downgrade();
                         window.on_window_should_close(cx, move |window, cx| {
