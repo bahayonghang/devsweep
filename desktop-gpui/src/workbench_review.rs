@@ -275,10 +275,52 @@ fn open_optimize(id: &str, locale: Locale) -> ReviewEffect {
             pending: None,
         };
     }
-    if matches!(
-        class,
-        Some(MaintenanceActionClass::Guidance | MaintenanceActionClass::Observe)
-    ) {
+    if class == Some(MaintenanceActionClass::Guidance) {
+        let pick = |en, zh| copy::pick(locale, en, zh);
+        let advice = match id {
+            "guidance.drive_optimize" => pick(
+                "Review the drive type and schedule in Windows Optimize Drives.",
+                "在 Windows 的“优化驱动器”中核对介质类型和计划。",
+            ),
+            "guidance.system_integrity" => pick(
+                "Check Windows Security for device health warnings before considering repairs.",
+                "先在 Windows 安全中心检查设备运行状况警告，再决定是否修复。",
+            ),
+            "guidance.filesystem_check" => pick(
+                "Back up your files and review Error checking under drive Properties → Tools.",
+                "先备份文件，再到驱动器“属性 → 工具”检查错误。",
+            ),
+            "guidance.network_reset" => pick(
+                "Save VPN and adapter settings before considering a reset in Advanced network settings.",
+                "先保存 VPN 与适配器配置，再到高级网络设置中考虑是否重置。",
+            ),
+            "maintenance.update_cache" => pick(
+                "Review Windows Update troubleshooting. Removing cached files permanently is not supported.",
+                "查看 Windows 更新疑难解答。不支持永久删除缓存。",
+            ),
+            "maintenance.icon_cache" => pick(
+                "Save your work before signing out to refresh icons. DevSweep does not stop Explorer.",
+                "保存工作后可注销以刷新图标。DevSweep 不会结束资源管理器。",
+            ),
+            "maintenance.search" => pick(
+                "Review the indexed locations in Windows Search before rebuilding the index.",
+                "重建索引前，先在 Windows 搜索中核对索引位置。",
+            ),
+            _ => pick(
+                "Check the winget source list before changing any source.",
+                "修改前请先核对 winget 源列表。",
+            ),
+        };
+        return ReviewEffect {
+            lines: vec![format!(
+                "{} · {advice}",
+                copy::optimize_task_title(locale, id)
+            )],
+            precheck: None,
+            pending: None,
+        };
+    }
+    if class == Some(MaintenanceActionClass::Observe) {
         let line = match plan_operation(id) {
             Ok(_) => copy::workbench_not_run(locale).to_string(),
             Err(error) => domain_line(locale, optimize_code(&error), &error.to_string()),
@@ -644,17 +686,23 @@ mod tests {
     }
 
     #[test]
-    fn guidance_observe_and_host_rows_are_not_scheduled_as_success() {
+    fn guidance_gives_localized_instructions_without_confirmation() {
         let guidance = plan_operation("guidance.drive_optimize").expect_err("guidance");
         assert!(guidance.to_string().contains("never dispatched"));
-        let observe = plan_operation("maintenance.disk_health").expect_err("observe");
-        assert!(observe.to_string().contains("cannot be planned"));
-
         let mut review = WorkbenchReview::new();
         review.activate("guidance.drive_optimize", Locale::En);
         let lines = review.lines().join("\n");
-        assert!(lines.contains("never dispatched"), "{lines}");
+        assert!(lines.contains("Optimize Drives"), "{lines}");
+        review.activate("guidance.network_reset", Locale::ZhCn);
+        assert!(review.lines().join("\n").contains("网络设置"));
         assert!(review.pending_id().is_none(), "guidance has no confirm arm");
+    }
+
+    #[test]
+    fn observe_and_host_rows_are_not_scheduled_as_success() {
+        let observe = plan_operation("maintenance.disk_health").expect_err("observe");
+        assert!(observe.to_string().contains("cannot be planned"));
+        let mut review = WorkbenchReview::new();
 
         review.activate("maintenance.disk_health", Locale::ZhCn);
         let observe_lines = review.lines().join("\n");

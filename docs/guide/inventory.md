@@ -27,3 +27,20 @@ intent and no executable action.
 Use [scan](/guide/scan) (`clean scan`) when you want to discover candidates
 according to DevSweep's cleanup rules. Use Analyze when the goal is observation
 only.
+
+## Desktop: preview a Recycle Bin move
+
+In Analyze, check the items and choose **Preview Recycle Bin move**, or press
+Enter on a file row. With nothing checked, Enter on a file selects that file.
+Enter on a folder opens it. Moving focus leaves the checks alone.
+
+Keep browsing while the background check runs. Review the accepted IDs and
+each refusal before using the separate confirmation button. If every item is
+refused, there is nothing to confirm. Pressing Enter on a row never confirms.
+Changing the selection, replacing the snapshot, leaving the review or waiting
+30 minutes invalidates the preview.
+
+Confirmation checks the paths and Clean ownership again. Only accepted items
+can move. Cancel cannot undo a move already sent to the Recycle Bin. Wait for
+the result before exiting. If the result is unknown, inspect the Recycle Bin
+and rescan before trying again.

@@ -1,12 +1,13 @@
 # 优化目录与维护
 
-优化模式展示封闭的八项 Windows 维护目录。它不会发明新操作、不会请求管理员权限，也不会把打开 Windows 设置当作已完成维护。请以标准用户运行。
+优化页列出一组固定的 Windows 维护任务。请先以标准用户运行。桌面端会标明哪些任务需要管理员权限，并说明任务无法执行的原因。
 
-目录是唯一的渲染来源。每一行都有稳定标识，并使用下列徽章之一：
+目录共 20 项，每项都有固定标识：
 
-- **在此运行** — `dns.flush` 在此执行原生 System32 `ipconfig.exe /flushdns`，最长 10 秒。不会拼接其他命令，也不会在 `PATH` 中搜索。
-- **打开 Windows 设置** — `settings.storage_recommendations`、`settings.search` 与 `settings.energy_recommendations` 打开固定的设置页面。成功启动记录为 **已启动**，绝不是已完成的优化。DevSweep 不会更改该项设置。
-- **仅指引** — `guidance.drive_optimize`、`guidance.system_integrity`、`guidance.filesystem_check` 与 `guidance.network_reset` 仅供显示。它们没有预览或运行操作。
+- **在此运行**：7 项任务可以勾选。例如，`dns.flush` 会运行 System32 下的 `ipconfig.exe /flushdns`，最长 10 秒。
+- **打开 Windows 设置**：`settings.storage_recommendations`、`settings.search` 与 `settings.energy_recommendations` 需要单独审阅。确认后只打开对应的设置页，是否更改由你决定。
+- **仅指引**：8 项只提供操作说明，不能执行。展开“指引与系统设置”即可查看说明或审阅设置入口。
+- **只读**：磁盘健康和本机 Windows 更新状态都不能加入批次。
 
 存储与搜索设置行需要 Windows 内部版本 22000 或更高；能源建议需要 22624 或更高。DevSweep 使用核心的类型化内部版本查询（`RtlGetVersion`）。若查询失败，设置行不可用；DevSweep 不会猜测版本。
 
@@ -27,7 +28,9 @@ devsweep optimize run --plan dns-plan.json --preview-digest sha256:DIGEST --conf
 
 派发前取消、失败、超时以及派发后未知是不同的终态。恢复只读取优化审计日志，不会再次派发。日志只写入 `%LOCALAPPDATA%\DevSweep\audit\v1\optimize.jsonl`。不会使用或导入遗留的 `%APPDATA%\devsweep\audit.jsonl`。
 
-TUI 与桌面端使用相同的阶段性状态：检查、就绪、已选择、预览中、预览就绪、确认中、运行中（仅 DNS）或启动中（仅设置），然后进入终态或未知。底部摘要绝不会把设置启动或指引显示称为已完成的优化。
+桌面端默认不勾选任务。按希望执行的顺序勾选后，点击“审阅计划”。确认前请核对每项的影响、前置条件和实时摘要。用上下方向键或 Page Up、Page Down 翻阅证据。点击“返回列表”会保留勾选，改选后需要重新审阅。
+
+“当前项结束后停止”可以阻止后续任务启动，不会撤销已开始的任务。回执按原顺序显示每项结果和已有的审计标识。只有执行成功的维护任务才计入成功数。若派发后结果未知，请先核对审计记录再重试。
 
 ## 本机 Windows 更新状态
 

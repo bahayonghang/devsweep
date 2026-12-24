@@ -90,6 +90,23 @@ Source and eligibility filters compose with search and sorting. Rows and spoken
 labels use localized source names and qualified size evidence; internal IDs stay
 in identity/automation fields. Unknown size is not zero.
 
+The desktop keeps a bounded workspace per Uninstall, Updates and Startup tab.
+Park observations, match order, range, cursor and checks, never a pending
+confirmation or a running read. A return to an unfinished read starts a new
+generation. A missing focused or selected identity must not fall back to the
+row at the old offset on refresh. Retain update checks only for identical
+package, source and installed/target versions. Conflicting provider matches
+are for inspection only.
+
+Uninstall publishes separate ARP, MSI and current-user MSIX snapshots through
+the active inventory worker. Their identity namespaces are disjoint. Drop a
+superseded worker's progress receiver and consume all pending observations
+before its terminal. Keep successful observations on a sibling failure and
+distinguish partial coverage from a complete empty list. Keep each core
+snapshot intact: directory discovery and receipt matching use the entry's
+original snapshot, not a newly fingerprinted union. Reuse the installed
+projection on navigation, and resolve visible rows through the identity index.
+
 Related-directory discovery is available before uninstall, including for a
 focused manual-review entry. Describe observations as related directories or
 post-uninstall candidates, possibly still in use. This UI path must not call

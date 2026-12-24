@@ -1,10 +1,9 @@
 //! Analyze list and treemap projection for the native window.
 //!
-//! Node ids come from the snapshot the walker stored. Recycle preview calls
-//! the same plan and live digest the CLI uses. The only move is
-//! [`AnalyzeWindow::execute_confirmed`], which hands the plan and the digest
-//! the user saw to the same core executor `analyze trash-execute --confirm`
-//! calls. It never deletes; the executor only moves to the Recycle Bin.
+//! The window owns the snapshot, selection and review. Session workers call
+//! the same strict preview and Recycle Bin executor as the CLI.
+
+pub(crate) mod recycle;
 
 use std::{
     io::Read,
@@ -18,7 +17,7 @@ use devsweep_core::analysis::{
 };
 use devsweep_core::process::FlagCancelObserver;
 
-use crate::analyze::{AnalyzeBoard, TreemapRect, treemap_rects};
+use crate::analyze::{AnalyzeBoard, Projection, TreemapRect};
 #[cfg(test)]
 use crate::analyze::{NodeFace, classify};
 use crate::copy::{self, Locale};
@@ -33,11 +32,9 @@ pub struct AnalyzeWindow {
     pub comparison: Option<Result<devsweep_core::analysis::AnalyzeComparisonV1, &'static str>>,
     board: AnalyzeBoard,
     parent_id: u32,
-    recycle_line: Option<String>,
-    recycle_plan: Option<AnalyzeTrashPlanV1>,
-    /// The `sha256:` digest painted with the preview. Confirm passes this,
-    /// not a fresh one, so a changed file refuses.
-    recycle_digest: Option<String>,
+    folder: Projection,
+    ranked: Projection,
+    recycle: recycle::Recycle,
     stale: bool,
     largest: devsweep_core::analysis::AnalyzeLargestV1,
     largest_active: bool,
@@ -64,7 +61,7 @@ impl AnalyzeWindow {
 
     #[must_use]
     pub fn recycle_line(&self) -> Option<&str> {
-        self.recycle_line.as_deref()
+        self.recycle.line.as_deref()
     }
 
     /// Walks an isolated root. Does not scan when `root` is missing.
@@ -88,7 +85,12 @@ impl AnalyzeWindow {
                 return Err("canceled".into());
             }
         };
-        let board = AnalyzeBoard::new(snapshot.nodes.clone());
+        Self::from_snapshot(snapshot)
+    }
+
+    pub(crate) fn from_snapshot(snapshot: AnalyzeSnapshotV1) -> Result<Self, String> {
+        let snapshot = Arc::new(snapshot);
+        let board = AnalyzeBoard::new(snapshot.clone());
         let parent_id = snapshot.root_node().map(|node| node.id).unwrap_or(0);
         let largest = devsweep_core::analysis::largest_analyze_files(
             &snapshot,
@@ -96,18 +98,25 @@ impl AnalyzeWindow {
             devsweep_core::analysis::ANALYZE_LIST_DEFAULT_LIMIT,
         )
         .map_err(|err| err.code().to_string())?;
+        let folder = Projection::folder(&board, parent_id);
+        let ranked = Projection::new(
+            largest
+                .files
+                .iter()
+                .filter_map(|file| board.node(file.node_id)),
+        );
         Ok(Self {
+            folder,
+            ranked,
             largest,
             largest_active: false,
             explanation: None,
-            snapshot: Arc::new(snapshot),
+            snapshot,
             comparison_generation: 0,
             comparison: None,
             board,
             parent_id,
-            recycle_line: None,
-            recycle_plan: None,
-            recycle_digest: None,
+            recycle: recycle::Recycle::default(),
             stale: false,
         })
     }
@@ -129,6 +138,7 @@ impl AnalyzeWindow {
         result: Result<devsweep_core::analysis::AnalyzeComparisonV1, &'static str>,
     ) {
         if Arc::ptr_eq(&self.snapshot, snapshot) && generation == self.comparison_generation {
+            self.cancel_recycle();
             self.comparison = Some(result);
         }
     }
@@ -162,6 +172,7 @@ impl AnalyzeWindow {
     }
 
     pub fn arm_stale(&mut self) {
+        self.cancel_recycle();
         self.stale = true;
     }
 
@@ -170,147 +181,68 @@ impl AnalyzeWindow {
         self.stale
     }
 
-    /// The digest shown with the current preview, if any.
-    #[must_use]
-    pub fn recycle_digest(&self) -> Option<&str> {
-        self.recycle_digest.as_deref()
-    }
-
-    /// Drops the preview without touching disk.
+    /// Invalidate the request even if the same IDs are reselected immediately.
     pub fn cancel_recycle(&mut self) {
-        self.recycle_line = None;
-        self.recycle_plan = None;
-        self.recycle_digest = None;
+        self.recycle = recycle::Recycle::default();
     }
 
-    /// Moves the previewed node to the Recycle Bin.
-    ///
-    /// Requires a preview plan and the digest painted with it. A stale
-    /// snapshot refuses here; the core executor then rebuilds the live
-    /// digest and refuses on any mismatch before a side effect, exactly as
-    /// the CLI does. A successful move marks the snapshot stale so a second
-    /// confirm cannot reuse it.
-    pub fn execute_confirmed(&mut self, locale: Locale) -> Result<String, String> {
-        self.execute_confirmed_with(locale, |plan, digest| {
-            devsweep_core::analysis::execute_analyze_trash_plan(plan, digest, true, None)
-        })
+    pub(crate) fn snapshot_handle(&self) -> Arc<AnalyzeSnapshotV1> {
+        self.snapshot.clone()
     }
 
-    pub(crate) fn execute_confirmed_with(
-        &mut self,
-        locale: Locale,
-        execute: impl FnOnce(
-            &AnalyzeTrashPlanV1,
-            &str,
-        ) -> Result<
-            devsweep_core::analysis::AnalyzeTrashStrictReportV1,
-            AnalyzeSavedError,
-        >,
-    ) -> Result<String, String> {
-        let (Some(plan), Some(digest)) = (self.recycle_plan.clone(), self.recycle_digest.clone())
-        else {
-            let error = AnalyzeSavedError::EmptySelection;
-            let line = recycle_error_line(locale, &error);
-            self.recycle_line = Some(line.clone());
-            return Err(line);
-        };
-        if self.stale {
-            self.cancel_recycle();
-            let line = recycle_error_line(locale, &AnalyzeSavedError::StaleConfirmation);
-            self.recycle_line = Some(line.clone());
-            return Err(line);
-        }
-        match execute(&plan, &digest) {
-            Ok(report) => {
-                let failed = report.report.as_ref().map_or(0, |item| item.failed);
-                self.stale = true;
-                self.recycle_plan = None;
-                self.recycle_digest = None;
-                let moved = report.moved_node_ids.len();
-                let line = match locale {
-                    Locale::En => format!(
-                        "Moved {moved} item(s) to the Recycle Bin, {failed} failed. Rescan to refresh sizes."
-                    ),
-                    Locale::ZhCn => {
-                        format!("已移到回收站 {moved} 项，失败 {failed} 项。重新扫描以刷新大小。")
-                    }
-                };
-                self.recycle_line = Some(line.clone());
-                if failed > 0 { Err(line) } else { Ok(line) }
-            }
-            Err(error) => {
-                self.cancel_recycle();
-                let line = recycle_error_line(locale, &error);
-                self.recycle_line = Some(line.clone());
-                Err(line)
-            }
-        }
-    }
-
-    /// Moves the list parent when `id` is a directory. File ids stay selected.
+    /// Changing the displayed folder never changes the recycle selection.
     pub fn drill(&mut self, id: u32) -> bool {
-        let kind = self
-            .snapshot
-            .nodes
-            .iter()
-            .find(|node| node.id == id)
-            .map(|node| node.kind);
-        let Some(kind) = kind else {
+        if !self
+            .board
+            .node(id)
+            .is_some_and(|node| node.kind == devsweep_core::analysis::AnalyzeNodeKind::Directory)
+        {
             return false;
-        };
-        self.select(id);
+        }
         self.largest_active = false;
-        if kind == devsweep_core::analysis::AnalyzeNodeKind::Directory {
+        if self.parent_id != id {
             self.parent_id = id;
-            true
-        } else {
-            false
+            self.folder = Projection::folder(&self.board, id);
         }
+        self.board
+            .focus_node(self.folder.ids.first().copied().unwrap_or(id));
+        true
     }
 
     #[must_use]
-    pub fn child_ids(&self) -> Vec<u32> {
+    pub fn projection(&self) -> &Projection {
         if self.largest_active {
-            return self.largest.files.iter().map(|file| file.node_id).collect();
+            &self.ranked
+        } else {
+            &self.folder
         }
-        let mut nodes: Vec<_> = self
-            .snapshot
-            .nodes
-            .iter()
-            .filter(|node| node.parent_id == Some(self.parent_id))
-            .collect();
-        nodes.sort_unstable_by(|a, b| {
-            b.bytes
-                .cmp(&a.bytes)
-                .then(a.name.cmp(&b.name))
-                .then(a.id.cmp(&b.id))
-        });
-        nodes.into_iter().map(|node| node.id).collect()
     }
 
-    #[must_use]
-    pub fn treemap(&self) -> Vec<TreemapRect> {
-        treemap_rects(&self.snapshot.nodes)
+    pub fn child_ids(&self) -> &[u32] {
+        &self.projection().ids
+    }
+
+    pub fn treemap(&self) -> &[TreemapRect] {
+        &self.projection().cells
     }
 
     #[must_use]
     pub fn breadcrumb(&self) -> String {
+        self.display_path(self.parent_id)
+    }
+
+    /// Observation only. Never pass this display string to reveal or recycle.
+    pub fn display_path(&self, id: u32) -> String {
         let mut names = Vec::new();
-        let mut cursor = self.board.list_selection().or(Some(self.parent_id));
-        let mut guard = 0;
-        while let Some(id) = cursor {
-            let Some(node) = self.snapshot.nodes.iter().find(|node| node.id == id) else {
-                break;
-            };
-            names.push(node.name.clone());
-            cursor = node.parent_id;
-            guard += 1;
-            if guard > self.snapshot.nodes.len() {
-                break;
-            }
+        let mut cursor = self.board.node(id);
+        while let Some(node) = cursor {
+            let Some(parent) = node.parent_id else { break };
+            names.push(&node.name);
+            cursor = self.board.node(parent);
         }
-        names.reverse();
-        names.join(" / ")
+        let mut path = PathBuf::from(&self.snapshot.root.normalized);
+        path.extend(names.into_iter().rev());
+        crate::ui::display_path(&path)
     }
 
     #[must_use]
@@ -342,35 +274,8 @@ impl AnalyzeWindow {
         Ok((program, args))
     }
 
-    /// Re-checks the live digest. Missing and stale digests refuse before any move.
-    pub fn confirm_recycle(&mut self, locale: Locale) -> String {
-        let Some(plan) = self.recycle_plan.clone() else {
-            let line = recycle_error_line(locale, &AnalyzeSavedError::EmptySelection);
-            self.recycle_line = Some(line.clone());
-            return line;
-        };
-        let live = match preview_analyze_trash_plan(&plan) {
-            Ok(preview) => preview,
-            Err(error) => {
-                let line = recycle_error_line(locale, &error);
-                self.recycle_line = Some(line.clone());
-                return line;
-            }
-        };
-        let shown = self.recycle_line.clone().unwrap_or_default();
-        if self.stale || !shown.contains(&live.digest) {
-            let line = recycle_error_line(locale, &AnalyzeSavedError::StaleConfirmation);
-            self.recycle_line = Some(line.clone());
-            return line;
-        }
-        self.refuse_unconfirmed(locale)
-    }
-
     pub fn show_largest(&mut self, largest: bool) {
-        if self.largest_active != largest {
-            self.largest_active = largest;
-            self.cancel_recycle();
-        }
+        self.largest_active = largest;
     }
 
     pub fn largest_active(&self) -> bool {
@@ -382,14 +287,25 @@ impl AnalyzeWindow {
     }
 
     pub fn toggle(&mut self, id: u32) {
-        self.board.toggle(id);
-        self.cancel_recycle();
+        if self.board.eligible(id) {
+            self.board.toggle(id);
+            self.cancel_recycle();
+        } else {
+            self.board.focus_node(id);
+        }
     }
 
     pub fn extend_range(&mut self, id: u32) {
-        let order = self.child_ids();
-        self.board.range(id, &order);
-        self.cancel_recycle();
+        let order = if self.largest_active {
+            &self.ranked
+        } else {
+            &self.folder
+        };
+        if !self.board.eligible(id) {
+            self.board.focus_node(id);
+        } else if self.board.range(id, &order.ids) {
+            self.cancel_recycle();
+        }
     }
 
     pub fn explain(&mut self, id: u32) {
@@ -414,16 +330,14 @@ impl AnalyzeWindow {
     }
 
     pub fn select(&mut self, id: u32) {
+        if !self.board.eligible(id)
+            || (self.board.checked_count() == 1 && self.board.is_checked(id))
+        {
+            self.board.focus_node(id);
+            return;
+        }
         self.board.select_from_list(id);
-        self.recycle_line = None;
-        self.recycle_plan = None;
-        self.recycle_digest = None;
-    }
-
-    #[must_use]
-    #[allow(dead_code)]
-    pub fn recycle_plan(&self) -> Option<&AnalyzeTrashPlanV1> {
-        self.recycle_plan.as_ref()
+        self.cancel_recycle();
     }
 
     /// First complete file node. Directory roots are not recycle targets here.
@@ -438,98 +352,6 @@ impl AnalyzeWindow {
             })
             .map(|node| node.id)
     }
-
-    /// Live trash preview for the selected node. Does not move or delete.
-    pub fn preview_selected(&mut self, locale: Locale) -> Result<(), String> {
-        self.cancel_recycle();
-        if self.stale {
-            let line = recycle_error_line(locale, &AnalyzeSavedError::StaleConfirmation);
-            self.recycle_line = Some(line.clone());
-            return Err(line);
-        }
-        let ids = self.board.recycle_ids();
-        if ids.is_empty() {
-            self.recycle_line = Some(recycle_error_line(
-                locale,
-                &AnalyzeSavedError::EmptySelection,
-            ));
-            return Err(AnalyzeSavedError::EmptySelection.to_string());
-        }
-        let plan = match plan_analyze_trash(&self.snapshot, &ids) {
-            Ok(plan) => plan,
-            Err(error) => {
-                self.recycle_line = Some(recycle_error_line(locale, &error));
-                return Err(error.to_string());
-            }
-        };
-        match preview_analyze_trash_plan(&plan) {
-            Ok(preview) => {
-                let refused = preview
-                    .refused
-                    .iter()
-                    .map(|row| {
-                        let rule = row
-                            .rule_id
-                            .as_ref()
-                            .map(|id| format!(" · {id}"))
-                            .unwrap_or_default();
-                        format!(
-                            "{} #{}{rule}",
-                            refusal_label(locale, row.reason_code),
-                            row.node_id
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if preview.items.is_empty() {
-                    let line = format!(
-                        "{} · {refused}",
-                        copy::pick(locale, "Selection refused", "所选项无法移入回收站")
-                    );
-                    self.recycle_line = Some(line.clone());
-                    return Err(line);
-                }
-                let accepted = preview
-                    .items
-                    .iter()
-                    .map(|item| item.node_id.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                self.recycle_plan = Some(plan);
-                self.recycle_digest = Some(preview.digest.clone());
-                let mut line = format!(
-                    "{} {accepted} | {}",
-                    copy::pick(locale, "recycle", "回收节点"),
-                    preview.digest
-                );
-                if !refused.is_empty() {
-                    line.push_str(&format!(" | {refused}"));
-                }
-                self.recycle_line = Some(line);
-                Ok(())
-            }
-            Err(error) => {
-                self.recycle_line = Some(recycle_error_line(locale, &error));
-                Err(error.to_string())
-            }
-        }
-    }
-
-    /// Confirmed=false gate. The file is not moved.
-    pub fn refuse_unconfirmed(&mut self, locale: Locale) -> String {
-        let ids = self.board.recycle_ids();
-        let line = match plan_analyze_trash(&self.snapshot, &ids) {
-            Ok(plan) => {
-                match devsweep_core::analysis::execute_analyze_trash_plan(&plan, "", false, None) {
-                    Err(error) => recycle_error_line(locale, &error),
-                    Ok(_) => recycle_error_line(locale, &AnalyzeSavedError::ConfirmationRequired),
-                }
-            }
-            Err(error) => recycle_error_line(locale, &error),
-        };
-        self.recycle_line = Some(line.clone());
-        line
-    }
 }
 
 /// Lines the window paints. Empty, unreadable, and present stay distinct.
@@ -538,20 +360,13 @@ impl AnalyzeWindow {
 pub fn window_lines(window: &AnalyzeWindow, locale: Locale, visible: &[String]) -> Vec<String> {
     let mut lines = Vec::new();
     let selected = window.board.list_selection();
-    let ids: Vec<u32> = if visible.is_empty() {
-        window.board.list_ids()
-    } else {
-        visible.iter().filter_map(|id| id.parse().ok()).collect()
-    };
-    for id in ids {
+    for id in visible.iter().filter_map(|id| id.parse().ok()) {
         let Some(face) = window.board.face(id) else {
             continue;
         };
         let name = window
-            .snapshot
-            .nodes
-            .iter()
-            .find(|node| node.id == id)
+            .board
+            .node(id)
             .map(|node| node.name.as_str())
             .unwrap_or("");
         let mark = if selected == Some(id) { "> " } else { "" };
@@ -560,7 +375,6 @@ pub fn window_lines(window: &AnalyzeWindow, locale: Locale, visible: &[String]) 
             face.as_str(),
             copy::analyze_face_label(locale, face.as_str())
         ));
-        lines.push(format!("treemap {id} {}", face.as_str()));
     }
     if let Some(line) = window.recycle_line() {
         lines.push(line.to_string());
@@ -573,16 +387,11 @@ pub fn window_lines(window: &AnalyzeWindow, locale: Locale, visible: &[String]) 
         window.breadcrumb(),
         window.parent_id()
     ));
-    if let Some(id) = window.board.list_selection() {
-        lines.push(window.explain_line(id));
-    }
     for rect in window.treemap() {
-        if visible.is_empty() || visible.iter().any(|item| item == &rect.id.to_string()) {
-            lines.push(format!(
-                "treemap-rect {} x={:.1} y={:.1} w={:.1} h={:.1}",
-                rect.id, rect.x, rect.y, rect.width, rect.height
-            ));
-        }
+        lines.push(format!(
+            "treemap-rect {} x={:.1} y={:.1} w={:.1} h={:.1}",
+            rect.id, rect.x, rect.y, rect.width, rect.height
+        ));
     }
     lines
 }
@@ -677,7 +486,7 @@ pub fn localized_error(locale: Locale, reason: &str) -> String {
     .into()
 }
 
-fn recycle_error_line(locale: Locale, error: &AnalyzeSavedError) -> String {
+pub(crate) fn recycle_error_line(locale: Locale, error: &AnalyzeSavedError) -> String {
     match locale {
         Locale::En => format!("{}: {error}", error.code()),
         Locale::ZhCn => localized_error(locale, error.code()),
@@ -701,6 +510,43 @@ pub fn env_root() -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::{fs, process::Stdio};
+
+    #[test]
+    fn map_only_draws_positive_current_children_with_evidence() {
+        use devsweep_core::analysis::AnalyzeEvidence;
+        let root = isolated_root("map");
+        for name in ["zero", "unknown", "partial", "full"] {
+            fs::write(root.join(name), []).unwrap();
+        }
+        let mut snapshot = AnalyzeWindow::scan(&root).unwrap().snapshot().clone();
+        fs::remove_dir_all(&root).unwrap();
+        for node in &mut snapshot.nodes {
+            match node.name.as_str() {
+                "unknown" => {
+                    node.evidence = AnalyzeEvidence::Unknown;
+                    node.bytes = 100;
+                }
+                "partial" => {
+                    node.evidence = AnalyzeEvidence::Incomplete;
+                    node.bytes = 20;
+                }
+                "full" => node.bytes = 80,
+                _ => {}
+            }
+        }
+        let window = AnalyzeWindow::from_snapshot(snapshot).unwrap();
+        let map = window.treemap();
+        assert_eq!(window.child_ids().len(), 4);
+        assert_eq!(map.len(), 2);
+        let area = |name| {
+            let cell = map
+                .iter()
+                .find(|r| window.board().node(r.id).unwrap().name == name)
+                .unwrap();
+            cell.width * cell.height
+        };
+        assert!((area("full") / area("partial") - 4.).abs() < 0.001);
+    }
 
     fn isolated_root(name: &str) -> PathBuf {
         let root =
@@ -731,7 +577,12 @@ mod tests {
             .status();
 
         let mut window = AnalyzeWindow::scan(&root).expect("scan");
-        assert_eq!(window.board().list_ids(), window.board().treemap_ids());
+        assert!(
+            window
+                .treemap()
+                .iter()
+                .all(|cell| window.child_ids().contains(&cell.id))
+        );
         let faces: Vec<(u32, NodeFace, String)> = window
             .snapshot
             .nodes
@@ -768,8 +619,10 @@ mod tests {
         let core = preview_analyze_trash_plan(&plan).expect("core preview");
         assert!(line.contains(&core.digest), "{line} vs {}", core.digest);
 
-        let refused = window.refuse_unconfirmed(Locale::En);
-        assert!(refused.contains("confirmation_required"), "{refused}");
+        let refused =
+            devsweep_core::analysis::execute_analyze_trash_plan(&plan, &core.digest, false, None)
+                .unwrap_err();
+        assert_eq!(refused.code(), "confirmation_required");
         assert!(
             root.join("keep.bin").is_file(),
             "preview must not move the file"
@@ -846,7 +699,7 @@ mod tests {
         window.select(file_id);
         let rects = window.treemap();
         assert!(rects.iter().any(|rect| rect.id == file_id));
-        assert_eq!(window.board().list_ids().len(), rects.len());
+        assert_eq!(rects.len(), 1);
         let crumb = window.breadcrumb();
         assert!(!crumb.is_empty(), "{crumb}");
         let explained = window.explain_line(file_id);
@@ -857,14 +710,14 @@ mod tests {
         assert!(args[1].contains("keep.bin"), "{args:?}");
         assert_ne!(program, args.join(" "));
 
-        let missing_digest = window.confirm_recycle(Locale::En);
+        let missing_digest = window.take_review().unwrap_err().code();
         assert!(
             missing_digest.contains("empty_selection") || missing_digest.contains("selection"),
             "{missing_digest}"
         );
         window.preview_selected(Locale::En).expect("preview");
         window.arm_stale();
-        let stale = window.confirm_recycle(Locale::ZhCn);
+        let stale = recycle_error_line(Locale::ZhCn, &window.take_review().unwrap_err());
         assert!(stale.contains("重新扫描"), "{stale}");
         assert!(!stale.contains("成功"));
         assert!(root.join("keep.bin").is_file());
@@ -881,12 +734,14 @@ mod tests {
         let mut session = crate::shell::Session::unbacked();
         session.show_mode(crate::shell::Mode::Analyze);
         assert!(session.analyze_open_isolated_root(fixture.clone()));
-        let order = session.analyze_window().unwrap().child_ids();
+        let order = session.analyze_window().unwrap().child_ids().to_vec();
         assert_eq!(order.len(), 4);
         for &id in &order[..3] {
             session.analyze_mark(id, false);
         }
         assert!(session.analyze_preview_recycle());
+        let job = session.take_jobs().pop().unwrap();
+        assert!(session.apply_job(job.run()));
         let window = session.analyze_window().unwrap();
         let mut checked = order[..3].to_vec();
         checked.sort();
@@ -903,6 +758,9 @@ mod tests {
         session.apply_key(crate::shell::NavKey::Enter);
         assert_eq!(session.confirmation(), Some(previous));
         assert!(session.analyze_preview_recycle());
+        assert!(session.confirmation().is_none());
+        let job = session.take_jobs().pop().unwrap();
+        assert!(session.apply_job(job.run()));
         assert_ne!(session.confirmation(), Some(previous));
 
         session.analyze_context_focus(order[0]);
@@ -912,18 +770,118 @@ mod tests {
         let window = session.analyze_window().unwrap();
         assert_eq!(window.board().recycle_ids(), vec![order[0]]);
         assert!(window.recycle_digest().is_none());
-        assert!(session.analyze_confirm_recycle().is_err());
+        assert!(!session.confirm(previous));
         session.analyze_mark(order[2], true);
         assert_eq!(
             session.analyze_window().unwrap().board().recycle_ids(),
             checked
         );
         assert!(session.analyze_preview_recycle());
+        let job = session.take_jobs().pop().unwrap();
+        assert!(session.apply_job(job.run()));
         session.analyze_mark(order[1], false);
         assert!(session.analyze_window().unwrap().recycle_digest().is_none());
-        assert!(session.analyze_confirm_recycle().is_err());
+        assert!(!session.confirm(previous));
         assert_eq!(fs::read_dir(&fixture).unwrap().count(), 4);
         fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "release timing on a generated tree in an isolated test process"]
+    fn measure_analyze_review_response() {
+        use crate::shell::{Mode, NavKey, Session};
+        use std::time::{Duration, Instant};
+
+        let root = isolated_root("measure-review");
+        let directory = root.join("files");
+        fs::create_dir(&directory).unwrap();
+        for n in 0..256 {
+            fs::write(directory.join(format!("sample-{n}.bin")), b"sample").unwrap();
+        }
+        fs::write(root.join("sibling.bin"), b"keep").unwrap();
+        let mut session = Session::unbacked();
+        session.show_mode(Mode::Analyze);
+        assert!(session.analyze_open_isolated_root(root.clone()));
+        session.enable_background_jobs();
+        let ids: [u32; 2] = session
+            .analyze_window()
+            .unwrap()
+            .child_ids()
+            .try_into()
+            .unwrap();
+        session.analyze_mark(ids[0], false);
+        for cancel in [false, true] {
+            let start = Instant::now();
+            assert!(session.analyze_preview_recycle());
+            session.dispatch_queued();
+            let feedback = start.elapsed();
+            session.apply_key(NavKey::RowLast);
+            let input = start.elapsed();
+            assert_eq!(
+                session.analyze_window().unwrap().board().list_selection(),
+                Some(ids[1])
+            );
+            if cancel {
+                session.analyze_cancel_recycle(session.analyze_cancel_generation().unwrap());
+            }
+            let wait = Instant::now();
+            while session.workers_pending() {
+                session.drain_mail();
+                assert!(start.elapsed() < Duration::from_secs(30));
+                std::thread::yield_now();
+            }
+            eprintln!(
+                "files=256 selected=1 cancel={cancel} feedback_us={} input_us={} terminal_us={} wait_us={}",
+                feedback.as_micros(),
+                input.as_micros(),
+                start.elapsed().as_micros(),
+                wait.elapsed().as_micros(),
+            );
+            assert_eq!(session.confirmation().is_none(), cancel);
+            if let Some(generation) = session.analyze_cancel_generation() {
+                session.analyze_cancel_recycle(generation);
+            }
+            session.apply_key(NavKey::RowFirst);
+        }
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 256);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn analyze_recycle_preview_waits_for_the_worker_and_ignores_retired_requests() {
+        use crate::shell::{Mode, NavKey, Session};
+
+        let root = isolated_root("preview-worker");
+        fs::write(root.join("sample.bin"), b"unchanged").unwrap();
+        let mut session = Session::unbacked();
+        session.show_mode(Mode::Analyze);
+        assert!(session.analyze_open_isolated_root(root.clone()));
+        let id = session.analyze_window().unwrap().first_file_id().unwrap();
+        session.analyze_select(id);
+        session.enable_background_jobs();
+
+        assert!(session.analyze_preview_recycle());
+        assert!(session.confirmation().is_none());
+        let old = session.take_jobs().pop().unwrap().run();
+        session.analyze_mark(id, false);
+        session.analyze_mark(id, false);
+        session.apply_key(NavKey::Enter);
+        assert!(session.confirmation().is_none());
+        let current = session.take_jobs().pop().unwrap().run();
+        assert!(session.apply_job(current));
+        let ready = session.confirmation().unwrap();
+        assert!(!session.apply_job(old));
+        session.apply_key(NavKey::Enter);
+        assert_eq!(session.confirmation(), Some(ready));
+        assert!(session.take_jobs().is_empty());
+        session.show_mode(Mode::Clean);
+        session.show_mode(Mode::Analyze);
+        assert!(session.confirmation().is_none());
+        assert!(!session.confirm(ready));
+        assert_eq!(fs::read(root.join("sample.bin")).unwrap(), b"unchanged");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -933,9 +891,7 @@ mod tests {
         let mut window = AnalyzeWindow::scan(&root).expect("scan");
         let file_id = window.first_file_id().expect("file");
         window.select(file_id);
-        let refused = window
-            .execute_confirmed(Locale::En)
-            .expect_err("no preview means no move");
+        let refused = window.take_review().unwrap_err().code();
         assert!(refused.contains("empty_selection"), "{refused}");
         assert!(window.recycle_digest().is_none());
         assert!(root.join("keep.bin").is_file());
@@ -944,7 +900,7 @@ mod tests {
         // reuse a digest painted for a different row.
         window.select(window.parent_id());
         assert!(window.recycle_digest().is_none());
-        assert!(window.execute_confirmed(Locale::ZhCn).is_err());
+        assert!(window.take_review().is_err());
         assert!(root.join("keep.bin").is_file());
         let _ = fs::remove_dir_all(&root);
     }
@@ -986,9 +942,10 @@ mod tests {
             .open(&path)
             .and_then(|file| file.set_modified(written + std::time::Duration::from_secs(5)))
             .expect("advance mtime");
-        let refused = window
-            .execute_confirmed(Locale::En)
-            .expect_err("a changed file must refuse");
+        let review = window.take_review().unwrap();
+        let refused = preview_analyze_trash_plan(&review.plan)
+            .expect_err("a changed file must refuse")
+            .code();
         assert!(!refused.contains("Moved"), "{refused}");
         assert!(refused.contains("changed_since_snapshot"), "{refused}");
         assert!(root.join("keep.bin").is_file());
@@ -1002,8 +959,9 @@ mod tests {
         window.preview_selected(Locale::En).expect("preview again");
         window.arm_stale();
         let stale = window
-            .execute_confirmed(Locale::En)
-            .expect_err("stale snapshot refuses");
+            .take_review()
+            .expect_err("stale snapshot refuses")
+            .code();
         assert!(stale.contains("stale_confirmation"), "{stale}");
         assert!(root.join("keep.bin").is_file());
         let _ = fs::remove_dir_all(&root);
@@ -1049,7 +1007,7 @@ mod tests {
         let mut session = Session::unbacked();
         session.show_mode(Mode::Analyze);
         assert!(session.analyze_open_isolated_root(root.clone()));
-        let ids = session.analyze_window().unwrap().child_ids();
+        let ids = session.analyze_window().unwrap().child_ids().to_vec();
         assert_eq!(ids.len(), 100);
         session.analyze_mark(ids[0], false);
         session.analyze_mark(ids[47], false);

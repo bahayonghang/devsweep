@@ -4,6 +4,9 @@
 
 use super::*;
 
+mod review;
+use review::action;
+
 /// Disk map canvas size for the designed review.
 const MAP_WIDTH: f32 = 640.0;
 const MAP_HEIGHT: f32 = 260.0;
@@ -48,6 +51,7 @@ impl ShellView {
             copy::clean_ai_open_action(locale),
             ButtonKind::Ghost,
         )
+        .accessibility_id("clean-ai-open")
         .on_click(cx.listener(|this, _, _, cx| this.clean_ai_open(cx)))
         .on_a11y_action(
             gpui::AccessibleAction::Click,
@@ -58,14 +62,33 @@ impl ShellView {
         }
         // Reserve chrome, scope, toolbar and actions; the row viewport uses the
         // remaining height. Short lists stay compact and long lists scroll.
-        let row_height =
-            (window.viewport_size().height - window.rem_size() * 26.0).max(window.rem_size() * 8.0);
+        let wide = window.viewport_size().width >= window.rem_size() * 60.0;
+        let row_height = (window.viewport_size().height - window.rem_size() * 24.0)
+            .max(window.rem_size() * 10.0);
         let mut page = div().flex().flex_col().gap(ui::SPACE_3);
-        let mut actions = vec![ui::any(ai)];
+        let isolated = self.session.isolated_clean_scene();
+        let counting = isolated && self.session.clean_workbench().native_fixture().is_none();
+        if counting {
+            page = page.child(ui::banner(
+                t,
+                Tone::Info,
+                copy::pick(
+                    locale,
+                    "Synthetic projects · counts only, no files will move",
+                    "合成项目演练 · 只计数，不移动文件",
+                ),
+            ));
+        }
+        let mut actions = if isolated {
+            Vec::new()
+        } else {
+            vec![ui::any(ai)]
+        };
         if matches!(
             phase,
             CleanPhase::Found | CleanPhase::AllClean | CleanPhase::Completed | CleanPhase::Failed
-        ) && !(phase == CleanPhase::Found && self.session.clean_workbench().reviewing())
+        ) && !isolated
+            && !(phase == CleanPhase::Found && self.session.clean_workbench().reviewing())
         {
             if self
                 .session
@@ -96,22 +119,25 @@ impl ShellView {
                     copy::clean_retry_action(locale),
                     ButtonKind::Secondary,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.clean_retry(cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.clean_retry(cx)))
+                .on_a11y_action(
+                    gpui::AccessibleAction::Click,
+                    on_view_a11y(cx, Self::clean_retry),
+                ),
             ));
         }
         if phase == CleanPhase::Found && !self.session.clean_workbench().reviewing() {
-            actions.push(ui::any(
-                ui::button(
-                    t,
-                    "clean-review-results",
-                    copy::clean_review_action(locale),
-                    ButtonKind::Primary,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
+            actions.push(ui::any(action(
+                t,
+                "clean-review-results",
+                copy::clean_review_action(locale),
+                ButtonKind::Primary,
+                cx,
+                |this, cx| {
                     this.session.clean_begin_review();
                     cx.notify();
-                })),
-            ));
+                },
+            )));
         }
         let figure = None;
         let status = clean_phase_line(&self.session).map(|status| {
@@ -124,7 +150,7 @@ impl ShellView {
         let bar = page_bar_on_field(t, status, figure, actions);
         let footer = (phase == CleanPhase::Found && self.session.clean_workbench().reviewing())
             .then(|| self.clean_action_bar(t, cx));
-        if !matches!(phase, CleanPhase::Scanning | CleanPhase::Cleaning) {
+        if !counting && !matches!(phase, CleanPhase::Scanning | CleanPhase::Cleaning) {
             page = page.child(self.clean_scope_tabs(t, cx));
         }
         page = page.children(self.shared_notices(t));
@@ -132,7 +158,10 @@ impl ShellView {
         let body = match phase {
             CleanPhase::Landing => unreachable!("setup has its own scroll frame"),
             CleanPhase::Scanning | CleanPhase::Cleaning => self.clean_progress(t, cx),
-            CleanPhase::Found => self.clean_review(t, row_height, cx),
+            CleanPhase::Found if self.session.clean_workbench().reviewing() => {
+                self.clean_rows_card(t, row_height, wide, cx)
+            }
+            CleanPhase::Found => self.clean_review(t, cx),
             CleanPhase::AllClean => ui::any(ui::paper(t).child(ui::empty_state(
                 t,
                 "check-circle",
@@ -666,19 +695,9 @@ impl ShellView {
                         ),
                     ),
             )
-            .child(ui::progress_track(t))
-            .children(workbench.scan_progress().groups.iter().map(
-                |(ecosystem, kind, count, capacity)| {
-                    ui::muted(
-                        t,
-                        format!(
-                            "{} · {count} · {}",
-                            copy::clean_group_title(locale, ecosystem, kind, false),
-                            capacity.label(locale)
-                        ),
-                    )
-                },
-            ))
+            .when_some(workbench.moving_digest(), |page, digest| {
+                page.child(ui::muted(t, review::readable(digest)))
+            })
             .when(phase == CleanPhase::Scanning, |page| {
                 page.child(ui::muted(
                 t,
@@ -725,7 +744,23 @@ impl ShellView {
             .p(ui::SPACE_3)
             .id("clean-results")
             .gap(ui::SPACE_3)
-            .child(ui::card_header(t, copy::clean_phase_completed(locale)))
+            .child(ui::card_header(
+                t,
+                if execution.canceled {
+                    copy::pick(
+                        locale,
+                        "Canceled · recorded outcomes",
+                        "已取消 · 已记录的结果",
+                    )
+                } else if execution.failed > 0 || execution.skipped > 0 {
+                    copy::pick(locale, "Some targets were not moved", "部分目标未移动")
+                } else {
+                    copy::clean_phase_completed(locale)
+                },
+            ))
+            .when_some(execution.digest.as_deref(), |card, digest| {
+                card.child(ui::muted(t, review::readable(digest)))
+            })
             .child(ui::muted(
                 t,
                 copy::clean_moved_summary(
@@ -779,30 +814,38 @@ impl ShellView {
             {
                 let status = match &outcome.status {
                     OutcomeStatus::Succeeded => copy::pick(locale, "Succeeded", "成功").to_string(),
-                    OutcomeStatus::Failed { message } => format!(
-                        "{}: {}",
-                        copy::pick(locale, "Failed", "失败"),
-                        crate::clean_workbench::bounded_detail(message)
-                    ),
-                    OutcomeStatus::Skipped { reason } => format!(
-                        "{}: {}",
-                        copy::pick(locale, "Skipped", "跳过"),
-                        crate::clean_workbench::bounded_detail(reason)
-                    ),
+                    OutcomeStatus::Failed { message } => {
+                        format!("{}: {}", copy::pick(locale, "Failed", "失败"), message)
+                    }
+                    OutcomeStatus::Skipped { reason } => {
+                        format!("{}: {}", copy::pick(locale, "Skipped", "跳过"), reason)
+                    }
                 };
                 let title = workbench
                     .row(outcome.target_id.as_str())
                     .map(|row| {
-                        row.path
-                            .as_deref()
-                            .map(ui::display_path_text)
-                            .unwrap_or_else(|| row.rule_id.clone())
+                        let scope = match &row.scope {
+                            crate::clean_workbench::CleanRowScope::Project { root } => {
+                                ui::display_path_text(root)
+                            }
+                            crate::clean_workbench::CleanRowScope::Global => {
+                                copy::clean_scope_global(locale).to_owned()
+                            }
+                        };
+                        format!(
+                            "{scope} · {} · {}",
+                            row.rule_id,
+                            row.path
+                                .as_deref()
+                                .map(ui::display_path_text)
+                                .unwrap_or_default()
+                        )
                     })
                     .unwrap_or_else(|| outcome.target_id.as_str().to_string());
                 let id = outcome.target_id.as_str();
-                let text = SharedString::from(format!("{title} · {status}"));
+                let text = SharedString::from(format!("{title} · {id} · {status}"));
                 let key = SharedString::from(format!("clean-result-{id}"));
-                let item = ui::muted(t, text.clone())
+                let item = ui::muted(t, review::readable(&text))
                     .id(ElementId::Name(key.clone()))
                     .accessibility_id(key)
                     .role(gpui::Role::ListItem)
@@ -819,56 +862,63 @@ impl ShellView {
     }
 
     /// Found review puts the targets and staged actions before secondary maps.
-    fn clean_review(
-        &self,
-        t: &Theme,
-        row_height: gpui::Pixels,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    fn clean_review(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let locale = self.session.locale();
-        let inputs = map_inputs(&self.session);
-        let summary = clean_map::summarize(&inputs);
-        let stats = div()
+        let projection = review::overview(&self.session);
+        let summary = &projection.map.summary;
+        let stats = ui::paper(t)
             .id("clean-map-stats")
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            // Four small papers on the field, with the field between them.
-            .gap(ui::SPACE_3)
+            .p(ui::SPACE_3)
+            .gap(ui::SPACE_2)
+            .child(ui::card_header(
+                t,
+                copy::pick(locale, "Map · matching targets", "地图 · 匹配范围"),
+            ))
             .child(ui::stat_on(
-                ui::paper(t),
+                div(),
                 t,
                 copy::clean_map_card_mapped(locale),
-                map_capacity(&inputs, None).label(locale),
                 copy::clean_map_count(locale, summary.mapped_count),
-                t.input,
+                projection.mapped.label(locale),
+                t.output,
             ))
-            .child(ui::stat_on(
-                ui::paper(t),
-                t,
-                copy::clean_map_card_recommended(locale),
-                map_capacity(&inputs, Some(ReviewBand::Recommended)).label(locale),
-                copy::clean_map_count(locale, summary.recommended_count),
-                t.input,
-            ))
-            .child(ui::stat_on(
-                ui::paper(t),
-                t,
-                copy::clean_map_card_review(locale),
-                map_capacity(&inputs, Some(ReviewBand::NeedsReview)).label(locale),
-                copy::clean_map_count(locale, summary.review_count),
-                t.warning,
-            ))
-            .child(ui::stat_on(
-                ui::paper(t),
-                t,
-                copy::clean_map_card_blocked(locale),
-                map_capacity(&inputs, Some(ReviewBand::NotSelectable)).label(locale),
-                copy::clean_map_count(locale, summary.blocked_count),
-                t.muted,
-            ));
+            .children(
+                [
+                    (
+                        copy::clean_map_card_recommended(locale),
+                        projection.recommended,
+                        summary.recommended_count,
+                    ),
+                    (
+                        copy::clean_map_card_review(locale),
+                        projection.review,
+                        summary.review_count,
+                    ),
+                    (
+                        copy::clean_map_card_blocked(locale),
+                        projection.blocked,
+                        summary.blocked_count,
+                    ),
+                ]
+                .map(|(title, amount, count)| {
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(ui::SPACE_1)
+                        .justify_between()
+                        .child(ui::muted(t, format!("{title} · {count}")))
+                        .child(
+                            ui::muted(t, amount.label(locale))
+                                .font_features(ui::tabular_numerals()),
+                        )
+                }),
+            );
         let workbench = self.session.clean_workbench();
         let overview = ui::paper(t)
+            .child(ui::card_header(
+                t,
+                copy::pick(locale, "Full category totals", "完整分类小计"),
+            ))
             .p(ui::SPACE_3)
             .gap(ui::SPACE_2)
             .children(workbench.groups().iter().map(|group| {
@@ -887,11 +937,7 @@ impl ShellView {
             .flex()
             .flex_col()
             .gap(ui::SPACE_3)
-            .child(if workbench.reviewing() {
-                self.clean_rows_card(t, row_height, cx)
-            } else {
-                overview.into_any_element()
-            })
+            .child(overview)
             .child(stats)
             .when(
                 !self.session.shell().row_query(Mode::Clean).is_empty(),
@@ -904,21 +950,17 @@ impl ShellView {
                     )
                 },
             )
-            .when(disk_map_active(&self.session), |d| {
-                d.child(self.clean_disk_map(t, cx))
-            })
+            .child(self.clean_disk_map(t, &projection.map, cx))
             .into_any_element()
     }
 
-    fn clean_disk_map(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn clean_disk_map(
+        &self,
+        t: &Theme,
+        map: &clean_map::DiskMap,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let locale = self.session.locale();
-        let map = clean_map::project_disk_map(
-            &map_inputs(&self.session),
-            MapBounds {
-                width: MAP_WIDTH,
-                height: MAP_HEIGHT,
-            },
-        );
         let workbench = self.session.clean_workbench();
         let mut canvas = div()
             .id("clean-disk-map-canvas")
@@ -1129,12 +1171,13 @@ impl ShellView {
         &self,
         t: &Theme,
         row_height: gpui::Pixels,
+        wide: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let locale = self.session.locale();
         let shell = self.session.shell();
         let workbench = self.session.clean_workbench();
-        let found = workbench.phase() == CleanPhase::Found;
+        let only = workbench.selected_only();
         let sort_label = match workbench.sort() {
             CleanSort::ReportOrder => copy::clean_sort_report_order(locale),
             CleanSort::Name => copy::clean_sort_name(locale),
@@ -1147,41 +1190,95 @@ impl ShellView {
             .flex_wrap()
             .items_center()
             .gap(ui::SPACE_1)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(ui::SPACE_1)
-                    .w(rems(20.0))
-                    .max_w_full()
-                    .child(ui::icon("search", t.muted))
-                    .child(div().flex_1().min_w_0().child(self.search.clone())),
-            )
-            .child(div().flex_1())
-            .when(found, |bar| {
-                bar.child(
-                    ui::icon_button(t, "clean-sort", "sort", sort_label, ButtonKind::Ghost)
-                        .on_click(cx.listener(|this, _, _, cx| this.clean_sort(cx))),
-                )
-                .child(
-                    ui::button(
-                        t,
-                        "clean-select-recommended",
-                        copy::clean_select_recommended(locale),
-                        ButtonKind::Secondary,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.clean_select_recommended(cx))),
-                )
-                .child(
-                    ui::button(
-                        t,
-                        "clean-clear-selection",
-                        copy::clean_clear_selection(locale),
-                        ButtonKind::Ghost,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.clean_clear_selection(cx))),
-                )
+            .when(!only, |bar| {
+                bar.child(div().w(rems(15.)).max_w_full().child(self.search.clone()))
+            })
+            .when(only, |bar| {
+                bar.child(ui::card_header(
+                    t,
+                    copy::pick(locale, "All selected targets", "全部已选目标"),
+                ))
+            })
+            .child(action(
+                t,
+                "clean-sort",
+                sort_label,
+                ButtonKind::Ghost,
+                cx,
+                Self::clean_sort,
+            ))
+            .when(workbench.can_group_projects(), |bar| {
+                bar.child(action(
+                    t,
+                    "clean-grouping",
+                    if workbench.by_project() {
+                        copy::pick(locale, "By category", "按类别")
+                    } else {
+                        copy::pick(locale, "By project", "按项目")
+                    },
+                    ButtonKind::Secondary,
+                    cx,
+                    |this, cx| {
+                        this.session.clean_toggle_grouping();
+                        cx.notify();
+                    },
+                ))
+            })
+            .when(!only, |bar| {
+                bar.child(action(
+                    t,
+                    "clean-select-matches",
+                    copy::pick(locale, "Select matches", "全选匹配项"),
+                    ButtonKind::Secondary,
+                    cx,
+                    |this, cx| {
+                        this.session.clean_select_matching();
+                        cx.notify();
+                    },
+                ))
+                .child(action(
+                    t,
+                    "clean-select-recommended",
+                    copy::clean_select_recommended(locale),
+                    ButtonKind::Ghost,
+                    cx,
+                    Self::clean_select_recommended,
+                ))
+            })
+            .child(action(
+                t,
+                "clean-clear-selection",
+                if only {
+                    copy::pick(locale, "Clear all", "全部取消")
+                } else {
+                    copy::pick(locale, "Clear matches", "取消匹配项")
+                },
+                ButtonKind::Ghost,
+                cx,
+                Self::clean_clear_selection,
+            ))
+            .when(!only && workbench.validating().is_none(), |bar| {
+                bar.child(action(
+                    t,
+                    "clean-map-overview",
+                    copy::pick(locale, "Map", "地图"),
+                    ButtonKind::Ghost,
+                    cx,
+                    |this, cx| {
+                        this.session.clean_overview();
+                        cx.notify();
+                    },
+                ))
+            })
+            .when(!only && !self.session.isolated_clean_scene(), |bar| {
+                bar.child(action(
+                    t,
+                    "clean-retry",
+                    copy::clean_retry_action(locale),
+                    ButtonKind::Ghost,
+                    cx,
+                    Self::clean_retry,
+                ))
             });
         let cursor = shell.focused_row(Mode::Clean);
         let mut items = Vec::new();
@@ -1190,18 +1287,59 @@ impl ShellView {
             let Some(row) = workbench.row(id) else {
                 continue;
             };
-            if let Some(group) = workbench.group_for_row(id)
+            if workbench.by_project() {
+                let (root, label) = match &row.scope {
+                    crate::clean_workbench::CleanRowScope::Project { root } => (
+                        root.as_str(),
+                        workbench.project_capacity(root).label(locale),
+                    ),
+                    crate::clean_workbench::CleanRowScope::Global => {
+                        (copy::clean_scope_global(locale), String::new())
+                    }
+                };
+                if last_group != Some(root) {
+                    items.push(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(ui::SPACE_1)
+                            .flex_shrink_0()
+                            .p(ui::SPACE_1)
+                            .child(
+                                ui::muted(t, review::readable(root))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .when(!label.is_empty(), |header| {
+                                header.child(ui::muted(
+                                    t,
+                                    format!(
+                                        "{} · {label}",
+                                        copy::pick(locale, "Full project", "完整项目")
+                                    ),
+                                ))
+                            })
+                            .into_any_element(),
+                    );
+                    last_group = Some(root);
+                }
+            } else if let Some(group) = workbench.group_for_row(id)
                 && last_group != Some(group.id.as_str())
             {
-                items.push(self.reveal_target(
-                    self.clean_group_header(t, group, cx),
-                    paging::FocusTarget::Group,
-                    cx,
-                ));
+                items.push(
+                    self.reveal_target(
+                        self.clean_group_header(t, group, cx),
+                        paging::FocusTarget::Group,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
                 last_group = Some(group.id.as_str());
             }
             let focused = cursor == Some(id.as_str());
-            items.push(self.paged_row(self.clean_row(t, row, focused, cx), id, true, cx));
+            items.push(
+                self.paged_row(self.clean_row(t, row, focused, cx), id, true, cx)
+                    .into_any_element(),
+            );
         }
         let rows = div()
             .id("clean-rows")
@@ -1218,17 +1356,59 @@ impl ShellView {
             .role(gpui::Role::Group)
             .aria_label(copy::clean_map_recommendations(locale))
             .gap(ui::SPACE_3)
+            .child(toolbar)
+            .when(
+                workbench.report_partial()
+                    && self.session.clean_outcome() != Some(CleanOutcomeNotice::Partial),
+                |p| {
+                    p.child(ui::banner(
+                        t,
+                        Tone::Warning,
+                        copy::clean_outcome_partial(locale),
+                    ))
+                },
+            )
+            .when_some(workbench.failure_detail(), |p, text| {
+                p.child(ui::muted(t, review::readable(text)))
+            })
+            .when_some(workbench.preview(), |panel, preview| {
+                let label = copy::clean_preview_digest_line(locale, &preview.digest, preview.count);
+                panel.child(
+                    preview_status(
+                        t,
+                        locale,
+                        "clean-preview-status",
+                        true,
+                        review::readable(&label),
+                    )
+                    .aria_label(label),
+                )
+            })
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .child(ui::card_header(t, copy::clean_map_recommendations(locale)))
-                    .child(ui::muted(t, copy::clean_map_recommendations_hint(locale))),
+                    .gap(ui::SPACE_3)
+                    .when(!wide, |d| d.flex_col())
+                    .items_start()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .when(wide, |d| d.flex_1())
+                            .when(!wide, |d| d.w_full())
+                            .gap(ui::SPACE_1)
+                            .child(rows)
+                            .child(self.pager(t, "clean-page-up", "clean-page-down", cx)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .when(wide, |d| d.w(rems(22.)))
+                            .when(!wide, |d| d.w_full())
+                            .child(self.clean_detail(t, cx)),
+                    ),
             )
-            .child(toolbar)
-            .child(ui::divider(t))
-            .child(rows)
-            .child(self.pager(t, "clean-page-up", "clean-page-down", cx))
             .into_any_element()
     }
 
@@ -1245,7 +1425,7 @@ impl ShellView {
             GroupSelection::Mixed => gpui::Toggled::Mixed,
             GroupSelection::All => gpui::Toggled::True,
         };
-        let enabled = !group.selectable_ids.is_empty()
+        let enabled = group.matching_eligible > 0
             && self.session.clean_workbench().phase() == CleanPhase::Found;
         let id = group.id.clone();
         let accessible_id = id.clone();
@@ -1266,38 +1446,51 @@ impl ShellView {
             GroupSelection::All => copy::pick(locale, "All selected", "全选"),
         };
         let label = format!(
-            "{label} · {selection_label} · {}/{}",
+            "{label} · {selection_label} · {}/{} {}",
             group.selected_count,
-            group.selectable_ids.len()
+            group.matching_eligible,
+            copy::pick(locale, "eligible matches", "个匹配且可选")
         );
-        ui::button(
-            t,
-            ElementId::Name(format!("clean-group-{}", group.id).into()),
-            label,
-            if enabled {
-                ButtonKind::Secondary
-            } else {
-                ButtonKind::Disabled
-            },
-        )
-        .accessibility_id(SharedString::from(format!("clean-group-{}", group.id)))
-        .role(gpui::Role::CheckBox)
-        .aria_toggled(toggled)
-        .child(ui::checkbox_state(t, toggled, enabled))
-        .when(enabled, |button| {
-            button
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.session.clean_toggle_group(&id);
-                    cx.notify();
-                }))
-                .on_a11y_action(
-                    gpui::AccessibleAction::Click,
-                    on_view_a11y(cx, move |this, cx| {
-                        this.session.clean_toggle_group(&accessible_id);
+        div()
+            .id(ElementId::Name(format!("clean-group-{}", group.id).into()))
+            .flex()
+            .items_center()
+            .gap(ui::SPACE_1)
+            .p(ui::SPACE_1)
+            .flex_shrink_0()
+            .rounded(ui::RADIUS_ITEM)
+            .bg(t.well.color())
+            .border_1()
+            .border_color(ui::NO_EDGE)
+            .aria_label(label.clone())
+            .child(
+                ui::muted(t, label)
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(ui::TYPE_META),
+            )
+            .when(!enabled, |button| {
+                button.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
+            .when(enabled, |button| button.cursor_pointer().keyboard_focus(t))
+            .accessibility_id(SharedString::from(format!("clean-group-{}", group.id)))
+            .role(gpui::Role::CheckBox)
+            .aria_toggled(toggled)
+            .child(ui::checkbox_state(t, toggled, enabled))
+            .when(enabled, |button| {
+                button
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.session.clean_toggle_group(&id);
                         cx.notify();
-                    }),
-                )
-        })
+                    }))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, move |this, cx| {
+                            this.session.clean_toggle_group(&accessible_id);
+                            cx.notify();
+                        }),
+                    )
+            })
     }
 
     fn clean_row(
@@ -1362,22 +1555,18 @@ impl ShellView {
         ui::list_row(t, ElementId::Name(element_id.clone()), selected, focused)
             .accessibility_id(element_id)
             .aria_label(SharedString::from(text))
-            .when(!selectable, |r| {
-                r.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-            })
+            .flex_shrink_0()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.session.clean_click_row(&clicked);
                 cx.notify();
             }))
-            .when(selectable, |r| {
-                r.on_a11y_action(
-                    gpui::AccessibleAction::Click,
-                    on_view_a11y(cx, move |this, cx| {
-                        this.session.clean_click_row(&accessible_id);
-                        cx.notify();
-                    }),
-                )
-            })
+            .on_a11y_action(
+                gpui::AccessibleAction::Click,
+                on_view_a11y(cx, move |this, cx| {
+                    this.session.clean_click_row(&accessible_id);
+                    cx.notify();
+                }),
+            )
             .child(ui::checkbox(t, selected, selectable))
             .child(
                 div()
@@ -1422,16 +1611,6 @@ impl ShellView {
                         copy::pick(locale, "Unknown", "未知").into()
                     }),
             )
-            .when_some(workbench.preview(), |bar, preview| {
-                bar.child(preview_status(
-                    t,
-                    locale,
-                    "clean-preview-status",
-                    ready,
-                    copy::clean_preview_digest_line(locale, &preview.digest, preview.count),
-                ))
-            })
-            .into_any_element()
     }
 
     /// AI tools subview. It never scans until its own scan button is pressed.
@@ -1440,30 +1619,37 @@ impl ShellView {
         let view = self.session.clean_ai();
         let phase = view.phase();
         let busy = matches!(phase, AiSubviewPhase::Scanning | AiSubviewPhase::Cleaning);
-        let mut actions = Vec::new();
-        if !busy {
-            actions.push(ui::any(
+        let eligible = view.home().is_some();
+        let available = !busy
+            && (self.session.shell().operation_id().is_none() || self.session.ai_preview_pending());
+        let bar = self.page_title(
+            t,
+            copy::clean_ai_title(locale),
+            vec![ui::any(
                 ui::icon_button(
                     t,
-                    "clean-ai-provider",
-                    "refresh",
-                    copy::clean_ai_provider(locale, view.provider().as_str()),
-                    ButtonKind::Secondary,
+                    "clean-ai-close",
+                    "chevron-left",
+                    copy::clean_ai_close_action(locale),
+                    if available {
+                        ButtonKind::Ghost
+                    } else {
+                        ButtonKind::Disabled
+                    },
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.clean_ai_provider(cx))),
-            ));
-        }
-        actions.push(ui::any(
-            ui::icon_button(
-                t,
-                "clean-ai-close",
-                "chevron-left",
-                copy::clean_ai_close_action(locale),
-                ButtonKind::Ghost,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.clean_ai_close(cx))),
-        ));
-        let bar = self.page_title(t, copy::clean_ai_title(locale), actions);
+                .accessibility_id("clean-ai-close")
+                .when(available, |button| {
+                    button
+                        .on_click(cx.listener(|this, _, _, cx| this.clean_ai_close(cx)))
+                        .on_a11y_action(
+                            gpui::AccessibleAction::Click,
+                            on_view_a11y(cx, |this, cx| this.clean_ai_close(cx)),
+                        )
+                }),
+            )],
+        );
+        let gate = copy::clean_ai_gate(locale, view.gate());
+        let scan = available && eligible;
         let mut page = div()
             .id("clean-ai-controls")
             .role(gpui::Role::Group)
@@ -1477,21 +1663,95 @@ impl ShellView {
                 ui::paper(t)
                     .p(ui::SPACE_3)
                     .gap(ui::SPACE_1)
+                    .child(
+                        div()
+                            .id("clean-ai-isolation")
+                            .accessibility_id("clean-ai-isolation")
+                            .role(gpui::Role::Status)
+                            .aria_label(gate.clone())
+                            .text_color(rgb(if eligible { t.ink } else { t.warning }))
+                            .child(gate),
+                    )
                     .child(ui::muted(t, copy::clean_ai_subtitle(locale)))
-                    .when_some(view.home(), |intro, home| {
-                        intro.child(ui::muted(
-                            t,
-                            copy::clean_ai_home_line(locale, &ui::display_path(home)),
-                        ))
+                    .when(!busy, |intro| {
+                        intro.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(ui::SPACE_2)
+                                .child(
+                                    ui::icon_button(
+                                        t,
+                                        "clean-ai-provider",
+                                        "refresh",
+                                        copy::clean_ai_provider(locale, view.provider().as_str()),
+                                        if available {
+                                            ButtonKind::Secondary
+                                        } else {
+                                            ButtonKind::Disabled
+                                        },
+                                    )
+                                    .accessibility_id("clean-ai-provider")
+                                    .when(
+                                        available,
+                                        |button| {
+                                            button
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.clean_ai_provider(cx)
+                                                }))
+                                                .on_a11y_action(
+                                                    gpui::AccessibleAction::Click,
+                                                    on_view_a11y(cx, |this, cx| {
+                                                        this.clean_ai_provider(cx)
+                                                    }),
+                                                )
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    ui::icon_button(
+                                        t,
+                                        "clean-ai-scan",
+                                        "search",
+                                        copy::clean_ai_scan_action(locale),
+                                        if !scan {
+                                            ButtonKind::Disabled
+                                        } else if phase == AiSubviewPhase::Review {
+                                            ButtonKind::Secondary
+                                        } else {
+                                            ButtonKind::Primary
+                                        },
+                                    )
+                                    .accessibility_id("clean-ai-scan")
+                                    .when(scan, |button| {
+                                        button
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.clean_ai_scan(cx)
+                                                }),
+                                            )
+                                            .on_a11y_action(
+                                                gpui::AccessibleAction::Click,
+                                                on_view_a11y(cx, |this, cx| this.clean_ai_scan(cx)),
+                                            )
+                                    }),
+                                ),
+                        )
                     }),
             )
             .children(self.shared_notices(t));
-        if let Some(notice) = view.notice() {
-            page = page.child(ui::notice(
-                t,
-                Tone::Warning,
-                clean_outcome_line(locale, notice),
-            ));
+        if phase == AiSubviewPhase::Review
+            && let Some(notice) = view.notice()
+            && view.recovery_issue() != Some(notice)
+        {
+            let text = clean_outcome_line(locale, notice);
+            page = page.child(
+                ui::notice(t, Tone::Warning, text)
+                    .id("clean-ai-review-notice")
+                    .accessibility_id("clean-ai-review-notice")
+                    .role(gpui::Role::Status)
+                    .aria_label(text),
+            );
         }
         if phase == AiSubviewPhase::Review
             && let Some(detail) = view.failure_detail()
@@ -1499,27 +1759,14 @@ impl ShellView {
             page = page.child(ui::notice(t, Tone::Warning, detail.to_owned()));
         }
         let body = match phase {
-            AiSubviewPhase::Landing => ui::any(
-                ui::paper(t)
-                    .p(ui::SPACE_3)
-                    .items_center()
-                    .child(ui::empty_state(
-                        t,
-                        "sparkle",
-                        copy::clean_ai_title(locale),
-                        copy::clean_ai_landing_prompt(locale),
-                    ))
-                    .child(
-                        ui::icon_button(
-                            t,
-                            "clean-ai-scan",
-                            "search",
-                            copy::clean_ai_scan_action(locale),
-                            ButtonKind::Primary,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.clean_ai_scan(cx))),
-                    ),
-            ),
+            AiSubviewPhase::Landing => {
+                return scrollable_frame(
+                    bar,
+                    page.into_any_element(),
+                    None,
+                    Some(&self.paging.page),
+                );
+            }
             AiSubviewPhase::Scanning | AiSubviewPhase::Cleaning => {
                 let title = if phase == AiSubviewPhase::Scanning {
                     copy::clean_ai_phase_scanning(locale)
@@ -1554,6 +1801,11 @@ impl ShellView {
                                         copy::clean_cancel_action(locale),
                                         ButtonKind::Secondary,
                                     )
+                                    .accessibility_id("clean-ai-cancel")
+                                    .on_a11y_action(
+                                        gpui::AccessibleAction::Click,
+                                        on_view_a11y(cx, Self::clean_cancel),
+                                    )
                                     .on_click(cx.listener(|this, _, _, cx| this.clean_cancel(cx))),
                                 ),
                         )
@@ -1561,25 +1813,18 @@ impl ShellView {
                 )
             }
             AiSubviewPhase::Failed | AiSubviewPhase::Completed => {
-                let unknown = view.notice() == Some(CleanOutcomeNotice::UnknownAfterDispatch);
-                let (icon, title, tone) = if unknown {
-                    ("alert", copy::clean_ai_title(locale), t.warning)
-                } else if phase == AiSubviewPhase::Failed {
-                    ("alert", copy::clean_ai_phase_failed(locale), t.danger)
-                } else {
-                    (
-                        "check-circle",
-                        copy::clean_ai_phase_completed(locale),
-                        t.input,
-                    )
-                };
+                let (icon, tone, title) = view.result_status(locale);
                 ui::any(
                     ui::paper(t)
+                        .id("clean-ai-result")
+                        .accessibility_id("clean-ai-result")
+                        .role(gpui::Role::Status)
+                        .aria_label(title.clone())
                         .p(ui::SPACE_3)
                         .flex_row()
                         .items_center()
                         .gap(ui::SPACE_3)
-                        .child(ui::icon_tile(t, icon, tone))
+                        .child(ui::icon_tile(t, icon, t.tone(tone)))
                         .child(
                             div()
                                 .flex()
@@ -1589,16 +1834,6 @@ impl ShellView {
                                 .when_some(view.failure_detail(), |d, detail| {
                                     d.child(ui::muted(t, detail.to_string()))
                                 }),
-                        )
-                        .child(
-                            ui::icon_button(
-                                t,
-                                "clean-ai-scan",
-                                "refresh",
-                                copy::clean_ai_scan_action(locale),
-                                ButtonKind::Secondary,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.clean_ai_scan(cx))),
                         ),
                 )
             }
@@ -1608,12 +1843,140 @@ impl ShellView {
         if view.home().is_some() && !busy {
             page = page.child(self.clean_ai_recovery(t, cx));
         }
-        scrollable_frame(bar, page.into_any_element(), None, Some(&self.paging.page))
+        let footer = (phase == AiSubviewPhase::Review).then(|| self.clean_ai_actions(t, cx));
+        scrollable_frame(
+            bar,
+            page.into_any_element(),
+            footer,
+            Some(&self.paging.page),
+        )
+    }
+
+    fn ai_button(
+        t: &Theme,
+        id: &'static str,
+        label: &'static str,
+        kind: ButtonKind,
+        action: impl Fn(&mut Self, &mut Context<Self>) + Copy + 'static,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        ui::button(t, id, label, kind).accessibility_id(id).when(
+            kind != ButtonKind::Disabled,
+            |button| {
+                button
+                    .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
+                    .on_a11y_action(gpui::AccessibleAction::Click, on_view_a11y(cx, action))
+            },
+        )
+    }
+
+    fn clean_ai_actions(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let locale = self.session.locale();
+        let view = self.session.clean_ai();
+        let category = copy::clean_ai_category_name(locale, view.category().id());
+        let total = view.total_selected_count();
+        let selected = view.selected_count();
+        let hidden = self.session.hidden_selection_count();
+        let summary = match locale {
+            copy::Locale::En => format!(
+                "{total} selected · {hidden} outside filter · {category}: {selected} · Size unknown"
+            ),
+            copy::Locale::ZhCn => format!(
+                "共选 {total} 项 · 筛选外 {hidden} 项 · {category} {selected} 项 · 大小未知"
+            ),
+        };
+        let ready = view.preview_matches_current();
+        let mut actions = div().flex().flex_wrap().items_center().gap(ui::SPACE_1);
+        if ready || view.showing_selected() {
+            actions = actions.child(Self::ai_button(
+                t,
+                "clean-ai-edit",
+                copy::pick(locale, "Edit selection", "修改选择"),
+                ButtonKind::Secondary,
+                |this, cx| {
+                    this.session.clean_ai_edit_preview();
+                    cx.notify();
+                },
+                cx,
+            ));
+            if ready {
+                actions = actions.child(self.confirmation_button(
+                    t,
+                    "clean-ai-confirm",
+                    copy::clean_ai_confirm_action(locale),
+                    ButtonKind::Danger,
+                    cx,
+                ));
+            }
+        } else if self.session.ai_preview_pending() {
+            let label = copy::pick(locale, "Checking selected paths…", "正在核对所选路径…");
+            actions = actions
+                .child(
+                    ui::muted(t, label)
+                        .id("clean-ai-reading")
+                        .accessibility_id("clean-ai-reading")
+                        .role(gpui::Role::Status)
+                        .aria_label(label),
+                )
+                .child(Self::ai_button(
+                    t,
+                    "clean-ai-cancel-preview",
+                    copy::clean_cancel_action(locale),
+                    ButtonKind::Secondary,
+                    Self::clean_cancel,
+                    cx,
+                ));
+        } else {
+            actions = actions
+                .child(Self::ai_button(
+                    t,
+                    "clean-ai-selected",
+                    copy::pick(locale, "All selected", "查看全部已选"),
+                    if total > 0 {
+                        ButtonKind::Secondary
+                    } else {
+                        ButtonKind::Disabled
+                    },
+                    |this, cx| {
+                        this.session.clean_ai_show_selected();
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(Self::ai_button(
+                    t,
+                    "clean-ai-preview",
+                    copy::pick(locale, "Preview category", "预览当前分类"),
+                    if selected > 0 && self.session.shell().operation_id().is_none() {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Disabled
+                    },
+                    Self::clean_ai_preview,
+                    cx,
+                ));
+        }
+        ui::overlay(t)
+            .id("clean-ai-actions")
+            .gap(ui::SPACE_1)
+            .p(ui::SPACE_2)
+            .child(
+                ui::muted(t, summary.clone())
+                    .id("clean-ai-count")
+                    .accessibility_id("clean-ai-count")
+                    .role(gpui::Role::Status)
+                    .aria_label(summary)
+                    .font_features(ui::tabular_numerals()),
+            )
+            .child(actions)
+            .into_any_element()
     }
 
     fn clean_ai_review(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let locale = self.session.locale();
         let view = self.session.clean_ai();
+        let ready = view.preview_matches_current();
+        let inspecting = ready || view.showing_selected();
         let segments = AiCategory::ALL.map(|category| {
             let label = format!(
                 "{} {}",
@@ -1627,9 +1990,17 @@ impl ShellView {
                     category.id()
                 ))),
                 label,
-                view.category() == category,
+                !view.showing_selected() && view.category() == category,
             )
+            .accessibility_id(SharedString::from(format!(
+                "clean-ai-category-{}",
+                category.id()
+            )))
             .on_click(cx.listener(move |this, _, _, cx| this.clean_ai_category(category, cx)))
+            .on_a11y_action(
+                gpui::AccessibleAction::Click,
+                on_view_a11y(cx, move |this, cx| this.clean_ai_category(category, cx)),
+            )
         });
         let cursor = self.session.shell().focused_row(Mode::Clean);
         let mut rows = div()
@@ -1658,8 +2029,12 @@ impl ShellView {
                 .when(!row.selectable(), |r| {
                     r.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 })
-                .when(row.selectable(), |r| {
-                    r.on_a11y_action(
+                .when(row.selectable() && !inspecting, |r| {
+                    r.on_click(cx.listener(move |this, _, _, cx| {
+                        this.session.clean_click_row(&clicked);
+                        cx.notify();
+                    }))
+                    .on_a11y_action(
                         gpui::AccessibleAction::Click,
                         on_view_a11y(cx, move |this, cx| {
                             this.session.clean_click_row(&accessible_id);
@@ -1669,16 +2044,25 @@ impl ShellView {
                 })
                 .accessibility_id(element_id)
                 .aria_label(SharedString::from(text))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.session.clean_click_row(&clicked);
-                    cx.notify();
-                }))
-                .child(ui::checkbox(t, selected, row.selectable()))
-                .child(ui::two_line(
-                    t,
-                    row.relative_path.clone(),
-                    copy::clean_ai_row_class(locale, row.class.as_str()),
-                ))
+                .when(!inspecting, |item| {
+                    item.child(ui::checkbox(t, selected, row.selectable()))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(row.relative_path.clone())
+                        .child(ui::muted(
+                            t,
+                            format!(
+                                "{} · {}",
+                                copy::clean_ai_row_class(locale, row.class.as_str()),
+                                copy::clean_ai_reason(locale, &row.reason)
+                            ),
+                        )),
+                )
                 .child(ui::badge(t, status, tone));
             rows = rows.child(self.paged_row(item, id, false, cx));
         }
@@ -1694,42 +2078,93 @@ impl ShellView {
                 String::new(),
             ));
         }
-        let ready = view.preview_matches_current();
-        let selection =
-            copy::clean_ai_selection_count(locale, view.selected_count(), view.selectable_count());
+        let bulk = [
+            (
+                true,
+                "clean-ai-select-matches",
+                copy::pick(locale, "Select matches", "选择匹配项"),
+            ),
+            (
+                false,
+                "clean-ai-clear-selection",
+                copy::pick(locale, "Clear matches", "取消匹配项"),
+            ),
+        ]
+        .map(|(checked, id, label)| {
+            let enabled = self
+                .session
+                .shell()
+                .filtered_row_ids(Mode::Clean)
+                .iter()
+                .any(|id| {
+                    view.row(id).is_some_and(|row| row.selectable())
+                        && view.is_selected(id) != checked
+                });
+            Self::ai_button(
+                t,
+                id,
+                label,
+                if enabled {
+                    ButtonKind::Secondary
+                } else {
+                    ButtonKind::Disabled
+                },
+                move |this, cx| this.clean_ai_bulk(checked, cx),
+                cx,
+            )
+        });
         ui::paper(t)
             .p(ui::SPACE_3)
             .gap(ui::SPACE_3)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(ui::SPACE_2)
+            .when(!inspecting, |paper| {
+                paper
                     .child(
-                        ui::segmented(t)
-                            .id("clean-ai-categories")
-                            .role(gpui::Role::TabList)
-                            .children(segments),
+                        self.reveal_section(
+                            ui::segmented(t)
+                                .id("clean-ai-categories")
+                                .role(gpui::Role::TabList)
+                                .children(segments),
+                            cx,
+                        ),
                     )
-                    .child(div().flex_1())
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(ui::SPACE_1)
-                            .w(rems(16.0))
-                            .max_w_full()
-                            .child(ui::icon("search", t.muted))
-                            .child(div().flex_1().min_w_0().child(self.search.clone())),
-                    ),
-            )
-            .child(ui::muted(
-                t,
-                copy::clean_ai_phase_review(locale, view.rows().len(), view.sensitive_count()),
-            ))
+                        self.reveal_section(
+                            div()
+                                .id("clean-ai-filter")
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(ui::SPACE_1)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(ui::SPACE_1)
+                                        .w(rems(16.0))
+                                        .max_w_full()
+                                        .child(ui::icon("search", t.muted))
+                                        .child(div().flex_1().min_w_0().child(self.search.clone())),
+                                )
+                                .children(bulk),
+                            cx,
+                        ),
+                    )
+                    .child(ui::muted(
+                        t,
+                        copy::clean_ai_phase_review(
+                            locale,
+                            view.rows().len(),
+                            view.sensitive_count(),
+                        ),
+                    ))
+            })
+            .when(view.showing_selected(), |paper| {
+                paper.child(copy::pick(
+                    locale,
+                    "Selected across all categories",
+                    "所有分类的已选项",
+                ))
+            })
             .when(view.hidden_tool_rows() > 0, |c| {
                 c.child(ui::muted(
                     t,
@@ -1737,56 +2172,20 @@ impl ShellView {
                 ))
             })
             .child(ui::divider(t))
+            .when_some(view.preview(), |c, preview| {
+                c.child(
+                    preview_status(
+                        t,
+                        locale,
+                        "clean-ai-preview-status",
+                        ready,
+                        copy::clean_ai_digest_line(locale, &preview.digest, preview.count),
+                    )
+                    .accessibility_id("clean-ai-preview-status"),
+                )
+            })
             .child(self.pager(t, "ai-page-up", "ai-page-down", cx))
             .child(rows)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(ui::SPACE_1)
-                    .p(ui::SPACE_3)
-                    .rounded(ui::RADIUS_ITEM)
-                    .bg(t.well.color())
-                    .when(t.high_contrast, |d| d.border_1().border_color(rgb(t.ink)))
-                    .child(div().flex_1().child(ui::muted(t, selection)))
-                    .child(
-                        ui::button(
-                            t,
-                            "clean-ai-clear-selection",
-                            copy::clean_clear_selection(locale),
-                            ButtonKind::Ghost,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.clean_ai_clear_selection(cx))),
-                    )
-                    .child(
-                        ui::icon_button(
-                            t,
-                            "clean-ai-preview",
-                            "eye",
-                            copy::clean_preview_action(locale),
-                            ButtonKind::Secondary,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.clean_ai_preview(cx))),
-                    )
-                    .child(self.confirmation_button(
-                        t,
-                        "clean-ai-confirm",
-                        copy::clean_ai_confirm_action(locale),
-                        ButtonKind::Danger,
-                        cx,
-                    )),
-            )
-            .when_some(view.preview(), |c, preview| {
-                c.child(preview_status(
-                    t,
-                    locale,
-                    "clean-ai-preview-status",
-                    ready,
-                    copy::clean_ai_digest_line(locale, &preview.digest, preview.count),
-                ))
-            })
             .into_any_element()
     }
 
@@ -1794,50 +2193,91 @@ impl ShellView {
         let locale = self.session.locale();
         let view = self.session.clean_ai();
         let mut list = div().flex().flex_col().gap(ui::SPACE_1);
-        if view.recovery_loaded() && view.recovery().is_empty() {
-            list = list.child(ui::muted(t, copy::clean_ai_recovery_empty(locale)));
+        if let Some(issue) = view.recovery_issue() {
+            let text = clean_outcome_line(locale, issue);
+            list = list.child(
+                ui::banner(t, Tone::Warning, text)
+                    .id("clean-ai-recovery-issue")
+                    .accessibility_id("clean-ai-recovery-issue")
+                    .role(gpui::Role::Status)
+                    .aria_label(text),
+            );
+        }
+        if view.recovery_loaded() {
+            let count = view.recovery().len();
+            let text = if count == 0 {
+                copy::clean_ai_recovery_empty(locale).to_string()
+            } else {
+                format!("{}: {count}", copy::clean_ai_recovery_title(locale))
+            };
+            list = list.child(
+                ui::muted(t, text.clone())
+                    .id("clean-ai-bundles")
+                    .accessibility_id("clean-ai-bundles")
+                    .role(gpui::Role::Status)
+                    .aria_label(text),
+            );
         }
         for bundle in view.recovery() {
             let bundle_id = bundle.id.clone();
+            let accessible_id = bundle.id.clone();
             list = list.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(ui::SPACE_1)
-                    .px(ui::SPACE_2)
-                    .py(ui::SPACE_1)
-                    .rounded(ui::RADIUS_ITEM)
-                    .bg(t.well.color())
-                    .child(ui::icon("history", t.muted))
-                    .child(ui::two_line(
+                self.reveal_section(
+                    div().id(SharedString::from(format!("clean-ai-bundle-{bundle_id}"))),
+                    cx,
+                )
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(ui::SPACE_1)
+                .px(ui::SPACE_2)
+                .py(ui::SPACE_1)
+                .rounded(ui::RADIUS_ITEM)
+                .bg(t.well.color())
+                .child(ui::icon("history", t.muted))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(bundle.relative_path.clone())
+                        .child(ui::muted(t, bundle.id.clone())),
+                )
+                .child(
+                    ui::button(
                         t,
-                        bundle.relative_path.clone(),
-                        bundle.id.clone(),
-                    ))
-                    .child(
-                        ui::button(
-                            t,
-                            ElementId::Name(SharedString::from(format!(
-                                "clean-ai-restore-{bundle_id}"
-                            ))),
-                            copy::clean_ai_restore_action(locale),
-                            ButtonKind::Secondary,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.clean_ai_restore(bundle_id.clone(), cx)
-                        })),
-                    ),
+                        ElementId::Name(SharedString::from(format!(
+                            "clean-ai-restore-{bundle_id}"
+                        ))),
+                        copy::clean_ai_restore_action(locale),
+                        ButtonKind::Secondary,
+                    )
+                    .accessibility_id(SharedString::from(format!("clean-ai-restore-{bundle_id}")))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, move |this, cx| {
+                            this.clean_ai_restore(accessible_id.clone(), cx)
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.clean_ai_restore(bundle_id.clone(), cx)
+                    })),
+                ),
             );
         }
         if let Some(plan) = view.planned_restore()
             && let Some(target) = plan.targets.first()
         {
-            list = list.child(ui::banner(
-                t,
-                Tone::Info,
-                copy::clean_ai_restore_ready(locale, &target.relative_path, &target.content_sha256),
-            ));
+            let text =
+                copy::clean_ai_restore_ready(locale, &target.relative_path, &target.content_sha256);
+            list = list.child(
+                ui::banner(t, Tone::Info, text.clone())
+                    .id("clean-ai-restore-plan")
+                    .accessibility_id("clean-ai-restore-plan")
+                    .role(gpui::Role::Status)
+                    .aria_label(text),
+            );
         }
         if let Some(bundle) = view.restore_refused_bundle() {
             list = list.child(ui::banner(
@@ -1850,13 +2290,23 @@ impl ShellView {
             .p(ui::SPACE_3)
             .gap(ui::SPACE_2)
             .child(
-                ui::card_header(t, copy::clean_ai_recovery_title(locale)).child(
+                self.reveal_section(
+                    ui::card_header(t, copy::clean_ai_recovery_title(locale))
+                        .id("clean-ai-recovery"),
+                    cx,
+                )
+                .child(
                     ui::icon_button(
                         t,
                         "clean-ai-recovery-refresh",
                         "refresh",
                         copy::clean_ai_recovery_refresh(locale),
                         ButtonKind::Ghost,
+                    )
+                    .accessibility_id("clean-ai-recovery-refresh")
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, |this, cx| this.clean_ai_refresh_recovery(cx)),
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.clean_ai_refresh_recovery(cx))),
                 ),

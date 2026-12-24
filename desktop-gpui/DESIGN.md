@@ -682,6 +682,31 @@ native caption targets are optical or system geometry, not text spacing.
   as a bilingual status below the title bar on an opaque surface, using the
   existing body text and inset spacing. Do not cover the review or steal focus.
 
+### Analyze Recycle Bin review
+
+- Keep one opaque action bar below the scrollable analysis. Use the existing
+  status text and tabular figures for selection and task state. Separate
+  accepted IDs from refused IDs and reasons, allow long evidence to scroll,
+  and keep Cancel and the single destructive confirmation reachable.
+- Enter on a file requests a read-only review, never a move. Directory Enter
+  navigates. Keep the focus ring independent of checkmarks. While the worker
+  runs, show its phase without animation; after dispatch, distinguish a request
+  to stop from the receipt. A changed selection needs a new preview.
+
+### Host review and Optimize
+
+- Keep the mint paper and one opaque action strip. Read the object, source,
+  risk and effect before the exact path and full live digest. The evidence
+  has its own focus ring and scroll range. Page Up/Down must not change rows
+  while reading it. Keep Back and the one named confirmation outside it.
+- Optimize separates checkable work from Settings handoffs and guidance.
+  Keep no default selection. Show prerequisites before confirmation and
+  per-item receipts in input order. Pair a stop request with its boundary:
+  it cannot undo the active item. Only completed maintenance counts.
+- Use wrapping body text for evidence, including unbroken identifiers, and
+  the original value for accessibility. Keep button captions short, never
+  use paths as button captions. Restore list focus without animation.
+
 ### Type
 
 One rem is 16px times the saved text scale.
@@ -711,6 +736,37 @@ product keeps one named weight per role.
 - The smallest window is 720 by 560 logical px. Mode tabs keep their text
   labels at 720 and wider, at every text scale.
 
+### Status and tray
+
+- Lead with sampling state and time. Pair each metric with its unit, scope
+  and explanation. Label the trend window and its peak; leave missing and
+  stale points as gaps. A paused page holds its readings and chart together.
+- Separate system process count, retained rows and matches. Keep PID visible
+  beside the name, and explain CPU as a share of one logical core. Sustained
+  CPU is an observation over time, not a score or a termination recommendation.
+- Use the same family, scaled type, tabular figures, warning ink and keyboard
+  focus in the opaque popup. Put the latest readings first, let values wrap
+  and keep the actions reachable independently of the scrolling details.
+  Neither surface animates between observations.
+
+### Clean report and receipts
+
+- Group project artifacts under the complete project root. Keep category
+  controls, but distinguish full category totals from matching eligible rows.
+  Keep the filtered map separate from the selection estimate. Name verified
+  capacity, lower bounds and unknown observations; never equate them with
+  disk space released.
+- Pair the list with a scrollable evidence well when both columns fit; stack
+  them at narrow widths or large text sizes. Long paths, rules, risk,
+  rebuild cost, refusals and the live digest must remain readable in full.
+- Reserve one opaque footer below the scrolling page. Keep the total checked
+  count, hidden count and a reversible all-checked view together. Switch from
+  Preview to explicit confirmation only after live checks; retire confirmation
+  on edits. Never animate a page turn, focus reveal or check.
+- Separate discovery, validation, moving, cancellation requested and actual
+  terminal states. Pair each receipt with its path and unabridged reason.
+  Distinguish this session from recorded History.
+
 ### Paged lists
 
 - Keep the range, number of matches and any selection outside the filter
@@ -721,6 +777,20 @@ product keeps one named weight per role.
   Never append a second copy of an off-page row as a focus target. A cursor
   moves independently of checkmarks; reveal the focused row inside both the
   list and the page without animation.
+
+### Analyze snapshot navigation
+
+- Show the open folder separately from the focused item's full path. Keep
+  the list and map alongside each other when wide; stack the list, details
+  and map in reading order on narrow windows. Wrap evidence and path text.
+- Map at most 60 positive observations from the current folder or largest-file
+  ranking. Label the drawn byte total, lower bounds, omitted items, zeros
+  and unknowns. When no areas qualify, explain why beside the usable list.
+  Keep the snapshot boundary, ranking threshold and page range distinct.
+- Use the existing category hues with text keys for folders, files, links
+  and Clean-managed items. Match each key and observed size across the map,
+  list and details. Focus moves the detail cursor, not the checkmarks.
+  Directory navigation keeps the selection; Clean starts a separate review.
 
 ## Known Gaps
 

@@ -227,6 +227,15 @@ static EXECUTION_PERMIT: OnceLock<Mutex<()>> = OnceLock::new();
 static OPERATION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 impl MaintenanceExecutor {
+    /// Resolve a single live preview with this executor's preflight. Execution
+    /// independently rechecks it under both locks, just like batch execution.
+    pub fn preview(
+        &self,
+        plan: &super::MaintenancePlanV1,
+    ) -> Result<super::MaintenancePreviewV1, OptimizePlanError> {
+        super::plan::preview_maintenance_plan(plan, self.preflight.as_ref())
+    }
+
     /// Executes the exactly one confirmed operation. The exclusive journal
     /// lock and the process-wide one-operation permit cover intent, dispatch,
     /// and the terminal/unknown transition.

@@ -9,14 +9,19 @@
 
 use std::{collections::BTreeSet, collections::HashMap, path::Path, path::PathBuf, sync::Arc};
 
+mod projection;
+use projection::Footprints;
+pub(crate) use projection::Overview;
+use std::cell::OnceCell;
+
 use devsweep_core::{
     execution::{
         ActionKind, CapacityEstimate, ConfirmationDigest, ExecutionError, ExecutionReport,
         ExecutionRequest, Executor, OutcomeStatus, TargetOutcome,
     },
     model::{
-        CleanupIntent, Ecosystem, ScanPreviewSnapshot, ScanReport, Scope, TargetId, TargetKind,
-        UntrustedPlan, UntrustedTarget,
+        CleanupIntent, Ecosystem, ScanReport, Scope, TargetId, TargetKind, UntrustedPlan,
+        UntrustedTarget,
     },
     plan::validate_plan,
     process::{CancelObserver as _, FlagCancelObserver},
@@ -254,17 +259,8 @@ pub fn provider_of(rule_id: &str) -> &str {
 pub struct CleanCapacity {
     pub bytes: u64,
     pub incomplete: usize,
-}
-
-impl CleanCapacity {
-    fn add(&mut self, bytes: u64, complete: bool) {
-        self.bytes = self.bytes.saturating_add(bytes);
-        self.incomplete += usize::from(!complete);
-    }
-
-    pub fn label(self, locale: Locale) -> String {
-        copy::clean_capacity(locale, self.bytes, self.incomplete > 0)
-    }
+    partial: u64,
+    unknown: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,6 +278,7 @@ pub struct CleanGroup {
     pub review_only: bool,
     pub ids: Vec<String>,
     pub selectable_ids: Vec<String>,
+    pub matching_eligible: usize,
     pub capacity: CleanCapacity,
     pub recommended: CleanCapacity,
     pub selection: GroupSelection,
@@ -327,10 +324,12 @@ fn row_group_id(row: &CleanRow) -> String {
 }
 
 /// Pure whole-report projection. Filtering and paging never change group authority.
-pub fn project_clean_groups(
+fn project_clean_groups(
     rows: &[CleanRow],
     selected: &BTreeSet<String>,
     blocked: &BTreeSet<String>,
+    footprints: &Footprints,
+    row_index: &HashMap<String, usize>,
 ) -> Vec<CleanGroup> {
     let mut groups: Vec<CleanGroup> = Vec::new();
     let mut index = HashMap::new();
@@ -344,6 +343,7 @@ pub fn project_clean_groups(
                 review_only: !row.selectable(),
                 ids: Vec::new(),
                 selectable_ids: Vec::new(),
+                matching_eligible: 0,
                 capacity: CleanCapacity::default(),
                 recommended: CleanCapacity::default(),
                 selection: GroupSelection::None,
@@ -353,30 +353,49 @@ pub fn project_clean_groups(
         });
         let group = &mut groups[position];
         group.ids.push(row.id.clone());
-        group.capacity.add(row.bytes, row.size_complete);
+        if !footprints.covered(&row.id, |_| true) {
+            group.capacity.add(row.bytes, row.size_complete);
+        }
         if row.selectable() && !blocked.contains(&row.id) {
             group.selectable_ids.push(row.id.clone());
-            if row.selected_by_default {
+            if row.selected_by_default
+                && !footprints.covered(&row.id, |id| {
+                    !blocked.contains(id) && rows[row_index[id]].selected_by_default
+                })
+            {
                 group.recommended.add(row.bytes, row.size_complete);
             }
         }
     }
     for group in &mut groups {
-        let count = group
-            .selectable_ids
-            .iter()
-            .filter(|id| selected.contains(*id))
-            .count();
-        group.selected_count = count;
-        group.selection = if count == 0 {
+        group.update_selection(selected, "", false);
+    }
+    groups
+}
+
+impl CleanGroup {
+    fn update_selection(&mut self, selected: &BTreeSet<String>, query: &str, selected_only: bool) {
+        self.matching_eligible = 0;
+        self.selected_count = 0;
+        for id in &self.selectable_ids {
+            let checked = selected.contains(id);
+            if if selected_only {
+                checked
+            } else {
+                id.contains(query)
+            } {
+                self.matching_eligible += 1;
+                self.selected_count += usize::from(checked);
+            }
+        }
+        self.selection = if self.selected_count == 0 {
             GroupSelection::None
-        } else if count == group.selectable_ids.len() {
+        } else if self.selected_count == self.matching_eligible {
             GroupSelection::All
         } else {
             GroupSelection::Mixed
         };
     }
-    groups
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -387,49 +406,6 @@ pub struct CleanResultGroup {
     pub moved_count: usize,
     pub failed: usize,
     pub skipped: usize,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CleanScanProgress {
-    pub found: usize,
-    pub capacity: CleanCapacity,
-    pub groups: Vec<(Ecosystem, TargetKind, usize, CleanCapacity)>,
-}
-
-impl CleanScanProgress {
-    fn from_snapshot(snapshot: ScanPreviewSnapshot) -> Self {
-        let mut progress = Self {
-            found: snapshot.targets.len(),
-            ..Self::default()
-        };
-        for target in snapshot.targets {
-            progress
-                .capacity
-                .add(target.estimated_bytes, target.size_complete);
-            let position = progress
-                .groups
-                .iter()
-                .position(|(ecosystem, kind, _, _)| {
-                    *ecosystem == target.ecosystem && *kind == target.kind
-                })
-                .unwrap_or_else(|| {
-                    progress.groups.push((
-                        target.ecosystem,
-                        target.kind,
-                        0,
-                        CleanCapacity::default(),
-                    ));
-                    progress.groups.len() - 1
-                });
-            progress.groups[position].2 += 1;
-            progress.groups[position]
-                .3
-                .add(target.estimated_bytes, target.size_complete);
-        }
-        // An in-flight observation is always a lower bound on the requested scan.
-        progress.capacity.incomplete = progress.capacity.incomplete.max(1);
-        progress
-    }
 }
 
 /// One row line. The same text is the visible row and its accessible name.
@@ -460,8 +436,10 @@ pub fn row_text(
         None => text.push_str(copy::clean_row_global(locale)),
     }
     text.push_str(" · ");
-    text.push_str(&copy::clean_bytes_label(row.bytes));
-    text.push_str(" · ");
+    if row.size_complete || row.bytes > 0 {
+        text.push_str(&copy::clean_bytes_label(row.bytes));
+        text.push_str(" · ");
+    }
     text.push_str(row.confidence(locale));
     if let Some(reason) = row.occupancy_label(locale) {
         text.push_str(" · ");
@@ -574,9 +552,59 @@ pub struct CleanPreview {
     /// Selected ids in saved-plan order.
     pub selected_ids: Vec<TargetId>,
     /// Selected id snapshot the digest was computed for.
-    pub selected_snapshot: BTreeSet<String>,
+    pub selected_snapshot: Arc<BTreeSet<String>>,
     /// Accepted-report epoch the digest was computed for.
     pub plan_epoch: u64,
+}
+
+pub(crate) struct Validation {
+    report: Arc<UntrustedPlan>,
+    selected: Arc<BTreeSet<String>>,
+    epoch: u64,
+}
+
+impl Validation {
+    pub(crate) fn run(self, cancel: &FlagCancelObserver) -> Option<CleanPreview> {
+        let mut targets = Vec::with_capacity(self.selected.len());
+        let mut selected_ids = Vec::with_capacity(self.selected.len());
+        // One report-order pass. Selection is an ID set, not the current page or sort.
+        for target in &self.report.targets {
+            if cancel.is_cancel_requested() {
+                return None;
+            }
+            if !self.selected.contains(target.id.as_str()) {
+                continue;
+            }
+            if !matches!(target.intent, CleanupIntent::TrashProjectArtifact { .. }) {
+                return None;
+            }
+            let mut explicit = target.clone();
+            explicit.selected_by_default = true;
+            selected_ids.push(target.id.clone());
+            targets.push(explicit);
+        }
+        if targets.len() != self.selected.len() {
+            return None;
+        }
+        let saved_plan = UntrustedPlan {
+            version: self.report.version,
+            targets,
+        };
+        // Core rejects duplicate identities and re-derives live authority again at execution.
+        let plan = validate_plan(&saved_plan).ok()?;
+        if cancel.is_cancel_requested() {
+            return None;
+        }
+        let digest = devsweep_core::execution::confirmation_digest(&plan, &selected_ids).ok()?;
+        Some(CleanPreview {
+            digest: format!("sha256:{}", digest.as_str()),
+            count: selected_ids.len(),
+            saved_plan,
+            selected_ids,
+            selected_snapshot: self.selected,
+            plan_epoch: self.epoch,
+        })
+    }
 }
 
 /// Inputs handed to the execute worker after all shell-level gates pass.
@@ -606,15 +634,24 @@ pub struct CleanWorkbench {
     cached_ids: Vec<String>,
     groups: Vec<CleanGroup>,
     group_index: HashMap<String, usize>,
+    footprints: Footprints,
+    projects: HashMap<String, CleanCapacity>,
+    by_project: bool,
+    partial_report: bool,
+    pub(crate) overview: OnceCell<Overview>,
+    estimate: OnceCell<CleanCapacity>,
     reviewing: bool,
+    query: String,
+    selected_only: bool,
     native_fixture: Option<String>,
     effective_scope: Option<CleanScope>,
-    plan: Option<UntrustedPlan>,
+    plan: Option<Arc<UntrustedPlan>>,
     plan_epoch: u64,
-    selected: BTreeSet<String>,
+    selected: Arc<BTreeSet<String>>,
+    validating: Option<u64>,
+    moving_digest: Option<String>,
     sort: CleanSort,
     found_so_far: usize,
-    scan_progress: CleanScanProgress,
     preview: Option<CleanPreview>,
     notice: Option<CleanOutcomeNotice>,
     failure_detail: Option<String>,
@@ -639,15 +676,24 @@ impl CleanWorkbench {
             cached_ids: Vec::new(),
             groups: Vec::new(),
             group_index: HashMap::new(),
+            footprints: Footprints::default(),
+            projects: HashMap::new(),
+            by_project: false,
+            partial_report: false,
+            overview: OnceCell::new(),
+            estimate: OnceCell::new(),
             reviewing: false,
+            query: String::new(),
+            selected_only: false,
             native_fixture: None,
             effective_scope: None,
             plan: None,
             plan_epoch: 0,
-            selected: BTreeSet::new(),
+            selected: Arc::default(),
+            validating: None,
+            moving_digest: None,
             sort: CleanSort::ReportOrder,
             found_so_far: 0,
-            scan_progress: CleanScanProgress::default(),
             preview: None,
             notice: None,
             failure_detail: None,
@@ -692,6 +738,7 @@ impl CleanWorkbench {
         self.notice = notice;
     }
 
+    #[cfg(test)]
     pub fn rows(&self) -> &[CleanRow] {
         &self.rows
     }
@@ -707,6 +754,68 @@ impl CleanWorkbench {
             .get(id)
             .and_then(|index| self.groups.get(*index))
     }
+    pub fn report_partial(&self) -> bool {
+        self.partial_report
+    }
+
+    pub fn can_group_projects(&self) -> bool {
+        !self.projects.is_empty()
+    }
+
+    pub fn by_project(&self) -> bool {
+        self.by_project
+    }
+
+    pub fn project_capacity(&self, root: &str) -> CleanCapacity {
+        self.projects[root]
+    }
+
+    pub fn target(&self, row: &CleanRow) -> Option<&UntrustedTarget> {
+        self.plan
+            .as_ref()?
+            .targets
+            .get(row.plan_index as usize)
+            .filter(|target| target.id.as_str() == row.id)
+    }
+
+    pub fn show_overview(&mut self) {
+        if self.phase == CleanPhase::Found && self.validating.is_none() {
+            self.reviewing = false;
+        }
+    }
+
+    pub fn toggle_grouping(&mut self) {
+        if self.can_group_projects() {
+            self.by_project = !self.by_project;
+            self.order_for_review();
+        }
+    }
+
+    fn order_for_review(&mut self) {
+        self.cached_ids.clear();
+        if self.by_project {
+            let mut rows: Vec<_> = self.rows.iter().collect();
+            rows.sort_by(|a, b| match (&a.scope, &b.scope) {
+                (CleanRowScope::Project { root: a }, CleanRowScope::Project { root: b }) => self
+                    .projects[b]
+                    .bytes
+                    .cmp(&self.projects[a].bytes)
+                    .then_with(|| a.cmp(b)),
+                (CleanRowScope::Project { .. }, _) => std::cmp::Ordering::Less,
+                (_, CleanRowScope::Project { .. }) => std::cmp::Ordering::Greater,
+                _ => std::cmp::Ordering::Equal,
+            });
+            self.cached_ids
+                .extend(rows.into_iter().map(|row| row.id.clone()));
+        } else {
+            self.cached_ids.extend(
+                self.groups
+                    .iter()
+                    .flat_map(|group| group.ids.iter().cloned()),
+            );
+        }
+    }
+
     pub fn reviewing(&self) -> bool {
         self.reviewing
     }
@@ -732,8 +841,7 @@ impl CleanWorkbench {
         self.groups
             .iter()
             .fold(CleanCapacity::default(), |mut total, group| {
-                total.bytes = total.bytes.saturating_add(group.capacity.bytes);
-                total.incomplete += group.capacity.incomplete;
+                total.merge(group.capacity);
                 total
             })
     }
@@ -741,19 +849,34 @@ impl CleanWorkbench {
         self.groups
             .iter()
             .fold(CleanCapacity::default(), |mut total, group| {
-                total.bytes = total.bytes.saturating_add(group.recommended.bytes);
-                total.incomplete += group.recommended.incomplete;
+                total.merge(group.recommended);
                 total
             })
     }
     pub fn selected_capacity(&self) -> CleanCapacity {
-        self.selected.iter().filter_map(|id| self.row(id)).fold(
-            CleanCapacity::default(),
-            |mut total, row| {
-                total.add(row.bytes, row.size_complete);
-                total
-            },
-        )
+        *self.estimate.get_or_init(|| {
+            let mut estimate = CleanCapacity::default();
+            for id in self.selected.iter() {
+                if !self
+                    .footprints
+                    .covered(id, |parent| self.is_selected(parent))
+                    && let Some(row) = self.row(id)
+                {
+                    estimate.add(row.bytes, row.size_complete);
+                }
+            }
+            estimate
+        })
+    }
+
+    pub fn covered_in_map(&self, id: &str) -> bool {
+        self.footprints.covered(id, |parent| {
+            if self.selected_only {
+                self.is_selected(parent)
+            } else {
+                parent.contains(&self.query)
+            }
+        })
     }
     fn rebuild_groups(&mut self) {
         let blocked = self
@@ -762,15 +885,25 @@ impl CleanWorkbench {
             .filter(|row| !self.row_selectable(row))
             .map(|row| row.id.clone())
             .collect();
-        self.groups = project_clean_groups(&self.rows, &self.selected, &blocked);
+        self.estimate.take();
+        self.overview.take();
+        self.groups = project_clean_groups(
+            &self.rows,
+            &self.selected,
+            &blocked,
+            &self.footprints,
+            &self.row_index,
+        );
+        if !self.query.is_empty() || self.selected_only {
+            self.refresh_selection();
+        }
         self.group_index.clear();
-        self.cached_ids.clear();
         for (index, group) in self.groups.iter().enumerate() {
             for id in &group.ids {
                 self.group_index.insert(id.clone(), index);
-                self.cached_ids.push(id.clone());
             }
         }
+        self.order_for_review();
     }
     pub fn toggle_group(&mut self, id: &str) {
         if self.phase != CleanPhase::Found {
@@ -779,23 +912,73 @@ impl CleanWorkbench {
         let Some(group) = self.groups.iter().find(|group| group.id == id) else {
             return;
         };
-        if group.selectable_ids.is_empty() {
+        if group.matching_eligible == 0 {
             return;
         }
         let remove = group.selection == GroupSelection::All;
-        for id in group.selectable_ids.clone() {
+        for id in &group.selectable_ids {
+            if !self.selected_only && !id.contains(&self.query) {
+                continue;
+            }
             if remove {
-                self.selected.remove(&id);
+                Arc::make_mut(&mut self.selected).remove(id);
             } else {
-                self.selected.insert(id);
+                Arc::make_mut(&mut self.selected).insert(id.clone());
             }
         }
         self.selection_changed();
     }
+
+    pub fn selected_only(&self) -> bool {
+        self.selected_only
+    }
+
+    pub fn show_selected(&mut self, only: bool) -> &str {
+        self.overview.take();
+        self.selected_only = only;
+        self.refresh_selection();
+        if only { "" } else { &self.query }
+    }
+
+    pub fn select_matching(&mut self) {
+        if self.phase != CleanPhase::Found || self.selected_only {
+            return;
+        }
+        let selection = Arc::make_mut(&mut self.selected);
+        for group in &self.groups {
+            selection.extend(
+                group
+                    .selectable_ids
+                    .iter()
+                    .filter(|id| id.contains(&self.query))
+                    .cloned(),
+            );
+        }
+        self.selection_changed();
+    }
+
+    pub fn filter(&mut self, query: &str) {
+        self.overview.take();
+        self.query.clear();
+        self.query.push_str(query);
+        self.selected_only = false;
+        self.refresh_selection();
+    }
+
+    fn refresh_selection(&mut self) {
+        for group in &mut self.groups {
+            group.update_selection(&self.selected, &self.query, self.selected_only);
+        }
+    }
+
     fn selection_changed(&mut self) {
-        self.preview = None;
+        self.estimate.take();
+        if self.selected_only {
+            self.overview.take();
+        }
+        self.retire_preview();
         self.reviewing = true;
-        self.rebuild_groups();
+        self.refresh_selection();
     }
 
     /// Row lookup through the cached index. O(1), so the bounded window can
@@ -844,8 +1027,8 @@ impl CleanWorkbench {
             .all(|path| !path.is_empty() && Path::new(path).is_absolute());
         self.protected_paths = paths;
         if !trusted {
-            self.selected.clear();
-            self.preview = None;
+            self.selected = Arc::default();
+            self.retire_preview();
             self.rebuild_groups();
             return;
         }
@@ -856,11 +1039,9 @@ impl CleanWorkbench {
             .cloned()
             .collect::<Vec<_>>();
         for id in dropped {
-            self.selected.remove(&id);
+            Arc::make_mut(&mut self.selected).remove(&id);
         }
-        if self.preview.is_some() {
-            self.preview = None;
-        }
+        self.retire_preview();
         self.rebuild_groups();
     }
 
@@ -869,14 +1050,14 @@ impl CleanWorkbench {
     /// invalidates a reviewed digest.
     pub fn toggle_ignored(&mut self, id: &str) -> Option<bool> {
         self.row(id)?;
-        if self.ignored.remove(id) {
-            self.selection_changed();
-            return Some(false);
+        let ignored = !self.ignored.remove(id);
+        if ignored {
+            self.ignored.insert(id.to_string());
+            Arc::make_mut(&mut self.selected).remove(id);
         }
-        self.ignored.insert(id.to_string());
-        self.selected.remove(id);
-        self.selection_changed();
-        Some(true)
+        self.retire_preview();
+        self.rebuild_groups();
+        Some(ignored)
     }
 
     pub fn selected_ids(&self) -> &BTreeSet<String> {
@@ -884,7 +1065,7 @@ impl CleanWorkbench {
     }
 
     pub fn selected_count(&self) -> usize {
-        self.selected.len()
+        self.selected_ids().len()
     }
 
     pub fn is_selected(&self, id: &str) -> bool {
@@ -898,15 +1079,6 @@ impl CleanWorkbench {
     pub fn found_so_far(&self) -> usize {
         self.found_so_far
     }
-    pub fn scan_progress(&self) -> &CleanScanProgress {
-        &self.scan_progress
-    }
-    pub fn on_scan_observations(&mut self, progress: CleanScanProgress) {
-        if self.phase == CleanPhase::Scanning {
-            self.on_scan_progress(progress.found);
-            self.scan_progress = progress;
-        }
-    }
 
     pub fn preview(&self) -> Option<&CleanPreview> {
         self.preview.as_ref()
@@ -916,7 +1088,8 @@ impl CleanWorkbench {
     /// accepted report. Used to decide between preview and confirm.
     pub fn preview_matches_current(&self) -> bool {
         self.preview.as_ref().is_some_and(|preview| {
-            preview.plan_epoch == self.plan_epoch && preview.selected_snapshot == self.selected
+            preview.plan_epoch == self.plan_epoch
+                && Arc::ptr_eq(&preview.selected_snapshot, &self.selected)
         })
     }
 
@@ -933,8 +1106,8 @@ impl CleanWorkbench {
     /// Drops the selection and the preview without touching the accepted rows.
     /// Scope and protection edits invalidate a reviewed digest immediately.
     pub fn invalidate_review(&mut self) {
-        self.selected.clear();
-        self.preview = None;
+        self.selected = Arc::default();
+        self.retire_preview();
         self.rebuild_groups();
     }
 
@@ -946,8 +1119,8 @@ impl CleanWorkbench {
         self.prompt = CleanLandingPrompt::None;
         self.set_rows(Vec::new());
         self.plan = None;
-        self.selected.clear();
-        self.preview = None;
+        self.selected = Arc::default();
+        self.retire_preview();
         self.set_notice(None);
         self.failure_detail = None;
         self.result_counts = None;
@@ -1020,15 +1193,13 @@ impl CleanWorkbench {
 
     /// Records that a scope was accepted and a worker scan is starting.
     pub fn on_scan_started(&mut self, scope: CleanScope) {
-        self.scan_progress = CleanScanProgress::default();
-        self.scan_progress.capacity.incomplete = 1;
         self.selected_scope = scope;
         self.phase = CleanPhase::Scanning;
         self.prompt = CleanLandingPrompt::None;
         self.set_rows(Vec::new());
         self.plan = None;
-        self.selected.clear();
-        self.preview = None;
+        self.selected = Arc::default();
+        self.retire_preview();
         self.set_notice(None);
         self.failure_detail = None;
         self.result_counts = None;
@@ -1054,11 +1225,12 @@ impl CleanWorkbench {
             outcome,
             detail,
         } = payload;
-        self.set_rows(rows);
-        self.plan = plan;
+        self.partial_report = outcome == CleanScanOutcome::Partial;
+        self.plan = plan.map(Arc::new);
         self.plan_epoch += 1;
-        self.selected.clear();
-        self.preview = None;
+        self.selected = Arc::default();
+        self.set_rows(rows);
+        self.retire_preview();
         self.result_counts = None;
         self.execution = None;
         self.found_so_far = self.rows.len();
@@ -1092,22 +1264,24 @@ impl CleanWorkbench {
         }
         self.failure_detail = detail;
         self.reviewing = false;
-        self.rebuild_groups();
     }
 
     /// True when the row entered the cleanup selection. Inspect-only, protected,
     /// ignored, and non-candidate rows refuse without touching the selection.
     pub fn toggle_selected(&mut self, id: &str) -> bool {
+        if self.phase != CleanPhase::Found {
+            return false;
+        }
         let Some(row) = self.row(id) else {
             return false;
         };
         if !self.row_selectable(row) {
             return false;
         }
-        let selected = if self.selected.remove(id) {
+        let selected = if Arc::make_mut(&mut self.selected).remove(id) {
             false
         } else {
-            self.selected.insert(id.to_string());
+            Arc::make_mut(&mut self.selected).insert(id.to_string());
             true
         };
         self.selection_changed();
@@ -1119,15 +1293,27 @@ impl CleanWorkbench {
     /// The default selection is the projection of [`Self::recommended_ids`]:
     /// one definition of "recommended" drives both this action and the tests.
     pub fn select_recommended(&mut self) -> usize {
+        if self.selected_only || self.phase != CleanPhase::Found {
+            return self.selected_count();
+        }
         for id in self.recommended_ids() {
-            self.selected.insert(id);
+            if id.contains(&self.query) {
+                Arc::make_mut(&mut self.selected).insert(id);
+            }
         }
         self.selection_changed();
         self.selected.len()
     }
 
     pub fn clear_selected(&mut self) {
-        self.selected.clear();
+        if self.phase != CleanPhase::Found {
+            return;
+        }
+        if self.selected_only || self.query.is_empty() {
+            self.selected = Arc::default();
+        } else {
+            Arc::make_mut(&mut self.selected).retain(|id| !id.contains(&self.query));
+        }
         self.selection_changed();
     }
 
@@ -1157,6 +1343,17 @@ impl CleanWorkbench {
     /// Installs one row set and rebuilds the id index and the id projection
     /// exactly once.
     fn set_rows(&mut self, rows: Vec<CleanRow>) {
+        self.footprints = Footprints::index(&rows);
+        self.projects.clear();
+        for row in &rows {
+            if let CleanRowScope::Project { root } = &row.scope {
+                let total = self.projects.entry(root.clone()).or_default();
+                if !self.footprints.covered(&row.id, |_| true) {
+                    total.add(row.bytes, row.size_complete);
+                }
+            }
+        }
+        self.by_project = self.projects.len() > 1;
         self.rows = rows;
         self.rebuild_row_projections();
     }
@@ -1167,93 +1364,69 @@ impl CleanWorkbench {
         self.cached_ids.reserve(self.rows.len());
         for (index, row) in self.rows.iter().enumerate() {
             self.row_index.insert(row.id.clone(), index);
-            self.cached_ids.push(row.id.clone());
         }
         self.rebuild_groups();
     }
 
-    fn saved_plan_for_selection(&self) -> Option<UntrustedPlan> {
-        if self.native_fixture.is_some() {
+    fn retire_preview(&mut self) {
+        self.validating = None;
+        self.preview = None;
+        self.moving_digest = None;
+    }
+
+    pub fn moving_digest(&self) -> Option<&str> {
+        self.moving_digest.as_deref()
+    }
+
+    pub fn validating(&self) -> Option<u64> {
+        self.validating
+    }
+
+    pub(crate) fn start_validation(&mut self, generation: u64) -> Option<Validation> {
+        if self.phase != CleanPhase::Found
+            || self.selected.is_empty()
+            || self.native_fixture.is_some()
+            || self.validating.is_some()
+        {
             return None;
         }
-        let plan = self.plan.as_ref()?;
-        // This page only authorizes Recycle Bin moves, even if a caller
-        // accidentally installs an inconsistent row/selection projection.
-        if self.selected.iter().any(|id| {
-            !plan.targets.iter().any(|target| {
-                target.id.as_str() == id
-                    && matches!(target.intent, CleanupIntent::TrashProjectArtifact { .. })
-            })
-        }) {
-            return None;
-        }
-        let targets = plan
-            .targets
-            .iter()
-            .filter(|target| self.selected.contains(target.id.as_str()))
-            .cloned()
-            // Mirror `clean plan --select`: every explicitly selected target
-            // carries `selected_by_default = true` in the saved plan, so the
-            // GPUI digest matches the CLI digest for the same selection.
-            .map(|mut target| {
-                target.selected_by_default = true;
-                target
-            })
-            .collect::<Vec<_>>();
-        if targets.is_empty() {
-            return None;
-        }
-        Some(UntrustedPlan {
-            version: plan.version,
-            targets,
+        let report = self.plan.clone()?;
+        self.retire_preview();
+        self.validating = Some(generation);
+        self.set_notice(None);
+        Some(Validation {
+            report,
+            selected: self.selected.clone(),
+            epoch: self.plan_epoch,
         })
     }
 
-    /// Computes the live preview digest over the selected saved plan.
-    ///
-    /// The digest comes from `validate_plan` plus `confirmation_digest`; this
-    /// never hashes locally. A validation or digest failure records
-    /// `Unavailable` and refuses.
-    pub fn preview_selection(&mut self) -> bool {
-        if self.selected.is_empty() {
+    pub(crate) fn finish_validation(
+        &mut self,
+        generation: u64,
+        preview: Option<CleanPreview>,
+    ) -> bool {
+        if self.validating != Some(generation) {
             return false;
         }
-        let Some(saved_plan) = self.saved_plan_for_selection() else {
-            self.preview = None;
+        self.validating = None;
+        self.preview = preview.filter(|p| {
+            p.plan_epoch == self.plan_epoch && Arc::ptr_eq(&p.selected_snapshot, &self.selected)
+        });
+        if self.preview.is_none() {
             self.set_notice(Some(CleanOutcomeNotice::Unavailable));
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub fn preview_selection(&mut self) -> bool {
+        let Some(request) = self.start_validation(1) else {
             return false;
         };
-        let plan = match validate_plan(&saved_plan) {
-            Ok(plan) => plan,
-            Err(_) => {
-                self.preview = None;
-                self.set_notice(Some(CleanOutcomeNotice::Unavailable));
-                return false;
-            }
-        };
-        let selected_ids = saved_plan
-            .targets
-            .iter()
-            .map(|target| target.id.clone())
-            .collect::<Vec<_>>();
-        let digest = match devsweep_core::execution::confirmation_digest(&plan, &selected_ids) {
-            Ok(digest) => format!("sha256:{}", digest.as_str()),
-            Err(_) => {
-                self.preview = None;
-                self.set_notice(Some(CleanOutcomeNotice::Unavailable));
-                return false;
-            }
-        };
-        self.preview = Some(CleanPreview {
-            digest,
-            count: selected_ids.len(),
-            saved_plan,
-            selected_ids,
-            selected_snapshot: self.selected.clone(),
-            plan_epoch: self.plan_epoch,
-        });
-        self.set_notice(None);
-        true
+        let preview = request.run(&FlagCancelObserver::new());
+        self.finish_validation(1, preview);
+        self.preview_matches_current()
     }
 
     /// Gate for execution. A missing preview records `ConfirmationRequired`;
@@ -1263,28 +1436,21 @@ impl CleanWorkbench {
         if self.phase != CleanPhase::Found || self.selected.is_empty() {
             return None;
         }
-        self.saved_plan_for_selection()?;
-        let stale = match self.preview.as_ref() {
-            None => {
-                self.set_notice(Some(CleanOutcomeNotice::ConfirmationRequired));
-                return None;
-            }
-            Some(preview) => {
-                preview.plan_epoch != self.plan_epoch || preview.selected_snapshot != self.selected
-            }
-        };
-        if stale {
-            // A stale preview is invalidated: the review surface returns so
-            // the user must produce a digest for the current selection again.
-            self.preview = None;
+        if self.preview.is_none() {
+            self.set_notice(Some(CleanOutcomeNotice::ConfirmationRequired));
+            return None;
+        }
+        if !self.preview_matches_current() || self.native_fixture.is_some() {
+            self.retire_preview();
             self.set_notice(Some(CleanOutcomeNotice::StalePreview));
             return None;
         }
-        let preview = self.preview.as_ref().expect("preview survived the gate");
+        let preview = self.preview.take()?;
+        self.moving_digest = Some(preview.digest.clone());
         let start = CleanExecutionStart {
-            saved_plan: preview.saved_plan.clone(),
-            selected: preview.selected_ids.clone(),
-            digest: preview.digest.clone(),
+            saved_plan: preview.saved_plan,
+            selected: preview.selected_ids,
+            digest: preview.digest,
         };
         self.phase = CleanPhase::Cleaning;
         self.set_notice(None);
@@ -1295,7 +1461,7 @@ impl CleanWorkbench {
     /// A worker stopped without a usable report. Never reuse its authority.
     pub(crate) fn worker_failed(&mut self, detail: &str, notice: CleanOutcomeNotice) {
         self.phase = CleanPhase::Failed;
-        self.preview = None;
+        self.retire_preview();
         self.execution = None;
         self.result_counts = None;
         self.failure_detail = Some(detail.to_owned());
@@ -1304,7 +1470,7 @@ impl CleanWorkbench {
 
     /// Applies one execution payload and derives the terminal phase.
     pub fn on_execute_result(&mut self, payload: CleanExecutePayload) {
-        self.preview = None;
+        self.retire_preview();
         self.execution = None;
         self.result_counts = None;
         match payload.report {
@@ -1340,13 +1506,18 @@ impl CleanWorkbench {
                     CleanPhase::Completed
                 };
                 let mut groups = Vec::<CleanResultGroup>::new();
-                let by_id: HashMap<_, _> = self
-                    .groups
+                let moved_ids = report
+                    .outcomes
                     .iter()
-                    .flat_map(|group| group.ids.iter().map(move |id| (id.as_str(), group)))
-                    .collect();
+                    .filter(|outcome| {
+                        outcome.action == ActionKind::MoveToTrash
+                            && !report.dry_run
+                            && matches!(outcome.status, OutcomeStatus::Succeeded)
+                    })
+                    .map(|outcome| outcome.target_id.as_str())
+                    .collect::<std::collections::HashSet<_>>();
                 for outcome in &report.outcomes {
-                    let original = by_id.get(outcome.target_id.as_str()).copied();
+                    let original = self.group_for_row(outcome.target_id.as_str());
                     let group_id = original
                         .map(|group| group.id.as_str())
                         .unwrap_or("unmatched");
@@ -1361,6 +1532,7 @@ impl CleanWorkbench {
                                 review_only: true,
                                 ids: Vec::new(),
                                 selectable_ids: Vec::new(),
+                                matching_eligible: 0,
                                 capacity: CleanCapacity::default(),
                                 recommended: CleanCapacity::default(),
                                 selection: GroupSelection::None,
@@ -1382,14 +1554,19 @@ impl CleanWorkbench {
                             if outcome.action == ActionKind::MoveToTrash && !report.dry_run =>
                         {
                             entry.moved_count += 1;
-                            match outcome.estimated_recoverable {
-                                CapacityEstimate::Verified { bytes } => {
-                                    entry.moved.add(bytes, true)
+                            if !self
+                                .footprints
+                                .covered(outcome.target_id.as_str(), |id| moved_ids.contains(id))
+                            {
+                                match outcome.estimated_recoverable {
+                                    CapacityEstimate::Verified { bytes } => {
+                                        entry.moved.add(bytes, true)
+                                    }
+                                    CapacityEstimate::Partial { lower_bound_bytes } => {
+                                        entry.moved.add(lower_bound_bytes, false)
+                                    }
+                                    CapacityEstimate::Unknown => entry.moved.add(0, false),
                                 }
-                                CapacityEstimate::Partial { lower_bound_bytes } => {
-                                    entry.moved.add(lower_bound_bytes, false)
-                                }
-                                CapacityEstimate::Unknown => entry.moved.add(0, false),
                             }
                         }
                         OutcomeStatus::Failed { .. } => entry.failed += 1,
@@ -1401,8 +1578,7 @@ impl CleanWorkbench {
                 let moved = groups
                     .iter()
                     .fold(CleanCapacity::default(), |mut sum, group| {
-                        sum.bytes = sum.bytes.saturating_add(group.moved.bytes);
-                        sum.incomplete += group.moved.incomplete;
+                        sum.merge(group.moved);
                         sum
                     });
                 let moved_count = groups.iter().map(|group| group.moved_count).sum();
@@ -1547,24 +1723,8 @@ impl CleanWorkbench {
         self.last_scope = Some(CleanScope::Project);
         self.effective_scope = Some(CleanScope::Project);
         if state == "scanning" {
-            let observations = CleanScanProgress {
-                found: 3,
-                capacity: CleanCapacity {
-                    bytes: 24576,
-                    incomplete: 1,
-                },
-                groups: vec![(
-                    Ecosystem::Python,
-                    TargetKind::TestCache,
-                    3,
-                    CleanCapacity {
-                        bytes: 24576,
-                        incomplete: 1,
-                    },
-                )],
-            };
-            self.phase = CleanPhase::Scanning;
-            self.on_scan_observations(observations);
+            self.on_scan_started(CleanScope::Project);
+            self.on_scan_progress(3);
         } else if state == "pages" {
             self.begin_review();
         } else if matches!(state, "review" | "previewed") {
@@ -1657,8 +1817,8 @@ impl CleanWorkbench {
         self.phase = CleanPhase::Found;
         self.reviewing = true;
         self.prompt = CleanLandingPrompt::None;
-        self.selected.clear();
-        self.preview = None;
+        self.selected = Arc::default();
+        self.retire_preview();
         self.set_notice(None);
     }
 }
@@ -1724,15 +1884,13 @@ pub fn bounded_detail(text: &str) -> String {
 pub fn scan_clean_rows(
     options: &ScanOptions,
     cancel: &Arc<FlagCancelObserver>,
-    on_progress: &mut dyn FnMut(CleanScanProgress),
+    on_progress: &mut dyn FnMut(usize),
 ) -> CleanScanPayload {
     let run = Sweeper::default().full_scan_report_run_with_cancel(
         options,
         &mut |progress| {
-            if let Some(partial) = progress.partial.as_ref()
-                && let Ok(snapshot) = devsweep_core::scan::scan_preview_from_plan(partial)
-            {
-                on_progress(CleanScanProgress::from_snapshot(snapshot));
+            if let Some(partial) = progress.partial.as_ref() {
+                on_progress(partial.targets.len());
             }
         },
         Some(cancel),
@@ -1976,8 +2134,8 @@ mod tests {
         workbench.on_scan_progress(5);
         assert_eq!(workbench.found_so_far(), 0);
         workbench.on_scan_started(CleanScope::Project);
-        assert_eq!(workbench.scan_progress().capacity.bytes, 0);
-        assert_eq!(workbench.scan_progress().capacity.incomplete, 1);
+        assert!(workbench.rows().is_empty());
+        assert!(workbench.start_validation(1).is_none());
         assert_eq!(workbench.phase(), CleanPhase::Scanning);
         workbench.on_scan_progress(5);
         workbench.on_scan_progress(2);
@@ -2250,7 +2408,7 @@ mod tests {
         assert_eq!(workbench.phase(), CleanPhase::Cleaning);
         assert!(start.digest.starts_with("sha256:"));
         assert!(
-            workbench.preview().is_some(),
+            workbench.moving_digest() == Some(start.digest.as_str()),
             "the in-flight digest stays visible while cleaning"
         );
         assert_eq!(start.saved_plan.targets.len(), 2);
@@ -2670,7 +2828,8 @@ mod tests {
             ..test_row("chrome.cache", 0)
         };
         let line = row_text(Locale::En, &global, false, false, false, false);
-        assert!(line.contains("· global · 0 B · unknown size"));
+        assert!(line.contains("· global · unknown size"));
+        assert!(!line.contains("0 B"));
         assert!(line.contains("unknown"));
         // Unknown rule ids keep an honest generic rebuild line.
         assert!(line.contains("rebuild: the owning tool recreates it"));
@@ -2886,6 +3045,30 @@ mod tests {
     }
 
     #[test]
+    fn clean_estimates_count_overlapping_paths_once_in_each_scope() {
+        let mut workbench = CleanWorkbench::new();
+        let mut partial = test_row("other", 20);
+        partial.size_complete = false;
+        let mut unknown = test_row("unknown", 0);
+        unknown.size_complete = false;
+        let mut child = test_row("child", 7);
+        child.path = Some("C:/fixture/cache/data".into());
+        workbench.install_rows_for_test(vec![child, test_row("cache", 30), partial, unknown]);
+        assert_eq!(workbench.capacity().bytes, 50);
+        workbench.select_matching();
+        assert_eq!(workbench.selected_capacity().bytes, 50);
+        let en = workbench.selected_capacity().label(Locale::En);
+        assert!(
+            en.contains("30 B") && en.contains("20 B") && en.contains("1 unknown"),
+            "{en}"
+        );
+        workbench.filter("cache");
+        workbench.clear_selected();
+        assert_eq!(workbench.selected_capacity().bytes, 27);
+        assert_eq!(workbench.groups()[0].capacity.bytes, 50);
+    }
+
+    #[test]
     fn clean_groups_cache_subtotals_tri_state_and_review_only_authority() {
         let mut workbench = CleanWorkbench::new();
         let mut a = test_row("a", 10);
@@ -2904,7 +3087,9 @@ mod tests {
             workbench.groups()[0].capacity,
             CleanCapacity {
                 bytes: 30,
-                incomplete: 1
+                incomplete: 1,
+                partial: 20,
+                unknown: 0,
             }
         );
         assert_eq!(workbench.groups()[0].selection, GroupSelection::None);
@@ -2921,7 +3106,16 @@ mod tests {
         assert!(!workbench.toggle_selected("inspect"));
         workbench.toggle_group("review-only");
         assert!(workbench.selected_ids().is_empty());
-        assert!(project_clean_groups(&[], &BTreeSet::new(), &BTreeSet::new()).is_empty());
+        assert!(
+            project_clean_groups(
+                &[],
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                &Footprints::default(),
+                &HashMap::new()
+            )
+            .is_empty()
+        );
         workbench.toggle_ignored("a");
         assert_eq!(workbench.recommended_capacity().bytes, 0);
         assert_eq!(workbench.groups()[0].selectable_ids, ["b"]);
@@ -2968,14 +3162,14 @@ mod tests {
         workbench.toggle_group(&group);
         assert!(workbench.preview().is_none());
         // A corrupt UI projection cannot turn a command intent into trash authority.
-        let plan = workbench.plan.as_mut().unwrap();
+        let plan = Arc::make_mut(workbench.plan.as_mut().unwrap());
         let target = &mut plan.targets[0];
         target.intent = CleanupIntent::RunBuiltInAction {
             provider_id: "cargo".to_string(),
             action_id: "clean".to_string(),
         };
         let id = target.id.as_str().to_string();
-        workbench.selected.insert(id);
+        Arc::make_mut(&mut workbench.selected).insert(id);
         assert!(!workbench.preview_selection());
         assert!(workbench.begin_execute().is_none());
         let cancel = Arc::new(FlagCancelObserver::new());
@@ -3015,7 +3209,9 @@ mod tests {
             execution.moved,
             CleanCapacity {
                 bytes: 10,
-                incomplete: 2
+                incomplete: 2,
+                partial: 10,
+                unknown: 1,
             }
         );
         assert_eq!((execution.failed, execution.skipped), (1, 1));
