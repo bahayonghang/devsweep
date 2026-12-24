@@ -8,6 +8,7 @@ const WORKER_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
+    CleanRoots,
     CleanScan,
     CleanExecute,
     AiScan,
@@ -50,6 +51,7 @@ impl TaskId {
             CleanScan | CleanExecute | AiScan | AiExecute | AiRecovery | AiRestore => {
                 session.shell.operation_id()
             }
+            CleanRoots => session.root_check,
             Doctor => session.diagnostics_job,
             Awake => session.awake_poll_job,
             HostPreview | HostExecute => session.host_job.as_ref().map(|job| job.0),
@@ -69,6 +71,7 @@ impl BackgroundJob {
     fn task(&self) -> TaskId {
         use Kind::*;
         let (kind, generation) = match self {
+            Self::CleanRoots { generation, .. } => (CleanRoots, generation),
             Self::Doctor { generation, .. } => (Doctor, generation),
             Self::AwakeStatus { generation, .. } => (Awake, generation),
             Self::HostPreview { generation, .. } => (HostPreview, generation),
@@ -371,6 +374,10 @@ impl Session {
         let generation = task.generation;
         let message = fault.message(self.locale());
         let result = match task.kind {
+            CleanRoots => JobResult::CleanRoots {
+                generation,
+                result: Err(fault.code().into()),
+            },
             Doctor => {
                 self.diagnostics_failure = Some(fault);
                 JobResult::Doctor {

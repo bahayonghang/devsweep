@@ -980,6 +980,10 @@ impl ShellState {
 
     pub fn set_scan_roots(&mut self, roots: Vec<String>) {
         self.scan_roots = roots;
+        self.scan_roots_changed();
+    }
+
+    fn scan_roots_changed(&mut self) {
         self.clear_row_selection(Mode::Clean);
         self.memories[Mode::Clean.index()].review = Review::StaleScanRoots;
     }
@@ -1203,6 +1207,13 @@ pub enum StatusLiveFault {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootNotice {
+    Invalid,
+    Reloaded,
+    CheckFailed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindowClose {
     Wait,
     Hide,
@@ -1375,6 +1386,10 @@ pub enum BackgroundJob {
 /// The finished result of one [`BackgroundJob`].
 pub enum JobResult {
     Clean(MailEvent),
+    CleanRoots {
+        generation: u64,
+        result: Result<HashSet<String>, String>,
+    },
     Doctor {
         generation: u64,
         report: Option<DoctorReport>,
@@ -1437,6 +1452,7 @@ impl BackgroundJob {
                 generation,
                 result: Ok(roots
                     .into_iter()
+                    .take_while(|_| !flag.is_cancel_requested())
                     .filter(|root| {
                         devsweep_core::scan_preferences::observe_saved_root(Path::new(root))
                             .readable
@@ -1769,6 +1785,17 @@ impl Session {
     pub fn apply_job(&mut self, result: JobResult) -> bool {
         match result {
             JobResult::Clean(event) => self.apply_clean_mail(event),
+            JobResult::CleanRoots { generation, result } => {
+                if self.root_check != Some(generation) {
+                    return false;
+                }
+                self.root_check = None;
+                match result {
+                    Ok(unavailable) => self.unavailable_roots = unavailable,
+                    Err(_) => self.root_notice = Some(RootNotice::CheckFailed),
+                }
+                true
+            }
             JobResult::Doctor { generation, report } => {
                 if self.diagnostics_job != Some(generation) {
                     return false;
@@ -7591,6 +7618,25 @@ mod tests {
         assert!(session.clean.take_global_confirmation());
         assert!(!session.clean.take_global_confirmation());
         workbench_cleanup(&root);
+    }
+
+    #[test]
+    fn clean_landing_root_check_start_failure_keeps_folders_editable() {
+        let root = isolated_multi_cache_project();
+        let files = PreferenceFiles::new(root.join("settings"), root.join("protect.json"));
+        let mut session = Session::launch(files);
+        session.enable_background_jobs();
+        session.refuse_worker_start();
+        assert!(session.clean_pick_scan_root(root.clone()));
+        session.dispatch_queued();
+        assert_eq!(session.root_notice(), Some(RootNotice::CheckFailed));
+        assert!(!session.workers_pending());
+        let saved = session.shell().scan_roots()[0].clone();
+        assert!(session.clean_edit_scan_root(&saved, None));
+        assert!(session.shell().scan_roots().is_empty());
+        assert_eq!(session.root_notice(), None);
+        assert!(root.join(".pytest_cache").join("payload").is_file());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

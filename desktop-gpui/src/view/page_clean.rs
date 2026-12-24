@@ -707,7 +707,12 @@ impl ShellView {
 
     fn clean_failed(&self, t: &Theme) -> gpui::AnyElement {
         let locale = self.session.locale();
-        let title = copy::clean_phase_failed(locale);
+        let title = match self.session.clean_outcome() {
+            Some(CleanOutcomeNotice::UnknownAfterDispatch | CleanOutcomeNotice::NotStarted) => {
+                copy::pick(locale, "No result available", "未收到操作结果")
+            }
+            _ => copy::clean_phase_failed(locale),
+        };
         let detail = self
             .session
             .clean_workbench()
@@ -718,17 +723,7 @@ impl ShellView {
             .role(gpui::Role::Alert)
             .aria_label(format!("{title}: {detail}"))
             .p(ui::SPACE_3)
-            .child(ui::empty_state(
-                t,
-                "alert",
-                match self.session.clean_outcome() {
-                    Some(
-                        CleanOutcomeNotice::UnknownAfterDispatch | CleanOutcomeNotice::NotStarted,
-                    ) => copy::pick(locale, "No result available", "未收到操作结果"),
-                    _ => copy::clean_phase_failed(locale),
-                },
-                detail,
-            ))
+            .child(ui::empty_state(t, "alert", title, detail.to_owned()))
             .into_any_element()
     }
 
