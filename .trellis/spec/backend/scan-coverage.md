@@ -119,6 +119,11 @@ embedded untrusted cleanup plan remains version 2.
   or Windows rule's current eligibility to retain a useful refusal reason.
   Successful sizing or newly idle ownership never promotes an existing Inspect
   Only intent; eligibility changes require a fresh scan and preview.
+- Reviewed scans run the requested discovery phases first. A canceled scan
+  cannot start a review, even if it already found the ID. Cancellation during
+  review stops at a safe boundary and returns a cancellation error, not a
+  completed report. Updating a size changes the row's position and totals,
+  never the other rows' observations, evidence or selection.
 
 ## 4. Validation & Error Matrix
 

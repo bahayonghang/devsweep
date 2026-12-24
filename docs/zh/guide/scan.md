@@ -70,14 +70,17 @@ devsweep clean scan --root . --scope all --format json --output observation.json
 
 ## 重新估算单个目标
 
-扫描报告某个目标的大小不完整时，可对本次实时扫描中的目标请求更高预算的重新估算。
-重新估算需要恰好一个 `--root`，以及包含项目的范围：
+如果某个目标的大小估算不完整，请从报告中复制它的完整 ID。指定一个根目录，范围选
+`projects` 或 `all`。DevSweep 会重新扫描所选范围，选 `all` 时也会检查全局缓存提供方。
+只有与该 ID 匹配的目标会加大预算再测一次：
 
 ```powershell
 devsweep clean scan --root C:\code --scope projects --rescan-target "python.__pycache__:C:/code/app/__pycache__"
 ```
 
-目标 ID 必须存在于当前扫描中。该选项不能用来要求 DevSweep 检查任意路径。
+本次扫描必须找到该 ID 及可测量的路径，不能只传入旧路径。人读和 JSON 报告都会按新估算值
+更新排名和总计。复测不会自动勾选目标，也不会让“仅检查”目标变为可清理。其他未完成的
+观察仍会保留在报告中。
 
 ## 保守地解读结果
 

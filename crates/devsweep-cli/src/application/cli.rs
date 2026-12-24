@@ -128,7 +128,7 @@ pub(super) struct CleanScanCommand {
     /// Select projects, global caches, both (all), or the separate Downloads installer review.
     #[arg(long, value_enum, default_value_t = CleanScope::All)]
     pub(super) scope: CleanScope,
-    /// Re-estimate one target using the bounded review budget.
+    /// Scan the selected scope first, then remeasure only this newly discovered ID with a larger budget. Requires one root and scope projects or all. A saved path is not accepted.
     #[arg(long, value_name = "TARGET_ID")]
     pub(super) rescan_target: Option<String>,
     #[command(flatten)]
@@ -2172,7 +2172,7 @@ fn chinese_argument_description(id: &str) -> &'static str {
         "roots" | "root" => "输入根目录",
         "scope" => "扫描范围",
         "saved_roots" => "使用已保存的项目根，与显式 --root 互斥",
-        "rescan_target" => "重新测量的稳定目标 ID",
+        "rescan_target" => "先扫描所选范围，再仅对本次发现的指定 ID 加大预算复测，不接受旧路径",
         "format" => "结果格式",
         "output" => "新建输出文件",
         "observation" => "保存的观察 JSON 文件",
