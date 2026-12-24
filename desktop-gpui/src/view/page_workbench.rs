@@ -57,12 +57,79 @@ fn software_source_feedback(
             )
         }
     });
-    let details = if !review.loading() && (any_row || warning.is_some()) {
+    let details: &[String] = if review.loading() {
+        &[]
+    } else if any_row || warning.is_some() {
         review.lines()
     } else {
-        &[]
+        review.missing_identity_notice()
     };
     (warning, details)
+}
+
+#[test]
+fn software_refresh_explains_a_missing_item_when_the_search_matches_nothing() {
+    use crate::shell::software_tests::deliver_identity_snapshot;
+
+    for segment in [
+        SoftwareSegment::Updates,
+        SoftwareSegment::Uninstall,
+        SoftwareSegment::Startup,
+    ] {
+        let mut session = Session::unbacked();
+        session.enable_background_jobs();
+        session.show_mode(Mode::Software);
+        session.software_open_segment(segment);
+        deliver_identity_snapshot(&mut session, false);
+        let id = session.shell().visible_row_ids(Mode::Software)[0].clone();
+        session.select_mode_row(Mode::Software, &id);
+        if segment == SoftwareSegment::Updates {
+            assert!(session.toggle_software_update(&id));
+        }
+        session.software_set_query("Atlas");
+        assert_eq!(
+            session.shell().visible_row_ids(Mode::Software),
+            std::slice::from_ref(&id)
+        );
+
+        session.software_refresh();
+        deliver_identity_snapshot(&mut session, true);
+        assert!(session.shell().visible_row_ids(Mode::Software).is_empty());
+        assert_eq!(session.shell().selection(Mode::Software), None);
+        assert!(session.software_review().selected_updates().is_empty());
+        for locale in [copy::Locale::En, copy::Locale::ZhCn] {
+            let (warning, details) =
+                software_source_feedback(session.software_review(), false, locale);
+            assert!(warning.is_none());
+            let reason = copy::pick(locale, "no longer", "找不到原条目");
+            assert_eq!(
+                details
+                    .iter()
+                    .filter(|line| copy::software_review_line(locale, line).contains(reason))
+                    .count(),
+                1,
+                "{segment:?}: {details:?}"
+            );
+        }
+
+        let assert_no_notice = |session: &Session| {
+            let (warning, details) =
+                software_source_feedback(session.software_review(), false, session.locale());
+            assert!(warning.is_none() && details.is_empty());
+        };
+        session.software_refresh();
+        assert!(session.software_review().loading());
+        assert_no_notice(&session);
+        deliver_identity_snapshot(&mut session, true);
+        assert_no_notice(&session);
+        session.software_set_query("");
+        let [other] = session.shell().visible_row_ids(Mode::Software) else {
+            panic!("only Boreal should remain")
+        };
+        assert_ne!(other, &id);
+        assert_eq!(session.shell().selection(Mode::Software), None);
+        assert!(session.software_review().selected_updates().is_empty());
+    }
 }
 
 #[test]

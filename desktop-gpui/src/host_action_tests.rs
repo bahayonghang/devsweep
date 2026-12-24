@@ -1196,6 +1196,39 @@ fn page_navigation_keeps_update_order_and_rejects_a_stale_checkbox() {
 }
 
 #[test]
+fn software_refresh_retires_the_checked_update_and_its_confirmation() {
+    let fake = Arc::new(FakeExecutor::default());
+    let mut session = Session::unbacked();
+    session.host_executor = Some(fake.clone());
+    session.enable_background_jobs();
+    session.show_mode(Mode::Software);
+    session.software_open_segment(SoftwareSegment::Updates);
+    software_tests::deliver_identity_snapshot(&mut session, false);
+    session.select_mode_row(Mode::Software, "Atlas.Editor");
+    assert!(session.toggle_software_update("Atlas.Editor"));
+    session.software_set_query("Atlas");
+    assert!(session.preview_selected_updates());
+    apply_one(&mut session);
+    let ticket = session.confirmation().unwrap();
+
+    session.software_refresh();
+    software_tests::deliver_identity_snapshot(&mut session, true);
+    assert!(session.shell().visible_row_ids(Mode::Software).is_empty());
+    session.software_set_query("");
+    assert_eq!(
+        session.shell().visible_row_ids(Mode::Software),
+        ["Boreal.Editor"]
+    );
+    assert!(session.software_review().selected_updates().is_empty());
+    assert_eq!(session.shell().selection(Mode::Software), None);
+    assert!(session.confirmation().is_none());
+    assert!(!session.confirm(ticket));
+    assert!(!session.preview_selected_updates());
+    assert!(session.take_jobs().is_empty());
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn selected_update_rows_invalidate_review_and_execute_as_one_ordered_batch() {
     let fake = Arc::new(FakeExecutor::default());
     let mut session = Session::unbacked();

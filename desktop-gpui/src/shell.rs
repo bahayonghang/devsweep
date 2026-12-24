@@ -2734,7 +2734,7 @@ impl Session {
             }
         }
         if lost_selection || lost_cursor {
-            self.software_review.note_missing_identity(self.locale());
+            self.software_review.note_missing_identity();
         }
     }
 
@@ -5913,7 +5913,7 @@ fn analyze_choice_key(choice: &AnalyzeRootChoice) -> String {
 }
 
 #[cfg(test)]
-mod software_tests;
+pub(crate) mod software_tests;
 
 #[cfg(test)]
 static SUPPORT_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
