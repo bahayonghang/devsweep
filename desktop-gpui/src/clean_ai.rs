@@ -1656,7 +1656,8 @@ mod tests {
         let error =
             ai_error(clean::ai_restore_plan(&home, RECOVERY_BUNDLE_ID, &stopped).unwrap_err());
         assert_eq!(error.exit, devsweep_core::ai::AiExit::Canceled);
-        let plan = clean::ai_restore_plan(&home, RECOVERY_BUNDLE_ID, &cancel).expect("restore plan");
+        let plan =
+            clean::ai_restore_plan(&home, RECOVERY_BUNDLE_ID, &cancel).expect("restore plan");
         assert_eq!(plan.kind, AiPlanKind::Restore);
         assert_eq!(plan.bundle_id.as_deref(), Some(RECOVERY_BUNDLE_ID));
         assert_eq!(plan.targets.len(), 1);

@@ -571,7 +571,8 @@ fn ai_recovery_reads_stop_while_enumerating_even_skipped_entries() {
     for i in 0..64 {
         fs::write(root.join(format!(".partial-{i}")), b"").unwrap();
     }
-    let error = super::recovery_list_with_cancel(home, &CancelAfter32Checks::default()).unwrap_err();
+    let error =
+        super::recovery_list_with_cancel(home, &CancelAfter32Checks::default()).unwrap_err();
     assert_code(&error, AiExit::Canceled, "canceled");
     let list = super::recovery_list(home).unwrap();
     assert_eq!(list.bundles.len(), 1);
