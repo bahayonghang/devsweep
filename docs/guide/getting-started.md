@@ -153,7 +153,8 @@ are not persisted audit records.
 Open **Settings** to change appearance, text, motion or what happens when you
 close the main window. Windows high contrast takes priority. If a saved font
 is missing, the app uses its default without erasing the saved name. A motion
-preference does not change a static screen. **Esc** closes the font list.
+preference does not change a static screen. **Choose font** moves focus to
+the search box. **Esc** closes the list and returns to **Choose font**.
 
 Choose **Save** to keep your edits. You can continue typing or switch pages
 while DevSweep writes. Choose **Save** again to include later changes. If a
@@ -161,8 +162,9 @@ write fails, check the unsaved fields and the storage error, then choose
 **Retry save**. Completed fields do not need to be written again.
 
 Use **Settings → Diagnostics** for the same local report as `devsweep doctor`.
-**Copy report** copies the displayed checks, including missing, denied and
-unverified permissions. **Esc** returns to Diagnostics’ launch button.
+Focus starts on **Back**. Press **Tab** to reach **Copy report** and the
+individual checks. The copy includes missing, denied and unverified permissions.
+**Esc** returns focus to **Diagnostics** in Settings.
 
 Press **F10** to open **Protection**, **Rules** or **History**. Each page
 keeps its own search and scroll position. **Tab** and **Shift+Tab** reach full

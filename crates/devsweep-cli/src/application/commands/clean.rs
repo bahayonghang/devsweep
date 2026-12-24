@@ -22,7 +22,7 @@ use super::super::{
         PlanExecutionCommand, PlanPresentationCommand,
     },
     output::{
-        ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_output, write_json,
+        ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_files, write_json,
     },
     presentation,
 };
@@ -209,7 +209,7 @@ fn run_execute(
         .preview_digest
         .strip_prefix("sha256:")
         .unwrap_or(&command.preview_digest);
-    preflight_action_output(cli)?;
+    preflight_action_files(cli, |output| validated.default_selection_contains(output))?;
     let report = match Executor::default().run_plan(
         &validated,
         ExecutionRequest {
@@ -363,6 +363,7 @@ fn load_scan_report(path: &Path) -> Result<ScanReport, ApplicationError> {
         ));
     }
     let mut ids = HashSet::with_capacity(report.plan.targets.len());
+    let mut totals = devsweep_core::model::ScanTotals::default();
     for target in &report.plan.targets {
         let id = target.id.as_str();
         if !ids.insert(id) {
@@ -371,6 +372,19 @@ fn load_scan_report(path: &Path) -> Result<ScanReport, ApplicationError> {
                 format!("multiple observations for cleanup target: {id}"),
             ));
         }
+        totals.record_size(target.estimated_bytes, target.size_complete);
+    }
+    if report.health.totals != totals {
+        return Err(invalid("scan totals do not match target measurements"));
+    }
+    if report.health.is_complete()
+        && (totals.unknown_target_count != 0
+            || totals.partial_lower_bound_bytes != 0
+            || !report.health.diagnostics.is_empty())
+    {
+        return Err(invalid(
+            "complete scan contains incomplete measurements or diagnostics",
+        ));
     }
     Ok(report)
 }

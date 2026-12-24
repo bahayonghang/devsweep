@@ -2051,11 +2051,17 @@ pub fn software_review_line(locale: Locale, line: &str) -> String {
         "provider_changed" => "更新提供程序已变化，请重新检查",
         _ => return line.to_string(),
     };
-    // A one-token detail is a reason code (for example the update probe's
-    // `WingetMissing`), not an English sentence. Keep it: it is the only
-    // thing that tells one failure of this kind from another.
+    // Preserve reason codes, including an inventory provider's "MSI: code"
+    // pair, but not the core error's English prose.
     let detail = line[code.len()..].trim_start_matches([':', '：']).trim();
-    if !detail.is_empty() && !detail.contains(char::is_whitespace) && detail.is_ascii() {
+    let token =
+        |value: &str| !value.is_empty() && !value.contains(char::is_whitespace) && value.is_ascii();
+    if token(detail)
+        || (code == "inventory_unavailable"
+            && detail
+                .split_once(": ")
+                .is_some_and(|(source, reason)| token(source) && token(reason)))
+    {
         format!("{sentence}（{code}: {detail}）。")
     } else {
         format!("{sentence}（{code}）。")

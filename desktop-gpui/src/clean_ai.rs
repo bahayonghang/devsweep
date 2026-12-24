@@ -22,6 +22,7 @@ use devsweep_core::ai::{
     AiClass, AiDisposition, AiError, AiExecuteReportV1, AiObservationV1, AiPlanV1, AiProvider,
     AiRecoveryBundle, AiRecoveryListV1,
 };
+use devsweep_core::process::CancelObserver;
 
 use crate::{
     clean_workbench::bounded_detail,
@@ -763,7 +764,8 @@ impl CleanAiView {
     /// run on the owning worker. A concurrent edit detaches the selected IDs.
     pub fn prepare_preview(
         &mut self,
-    ) -> Option<impl FnOnce() -> anyhow::Result<AiPreviewState> + Send + 'static> {
+    ) -> Option<impl FnOnce(&dyn CancelObserver) -> anyhow::Result<AiPreviewState> + Send + 'static>
+    {
         if self.phase != AiSubviewPhase::Review || self.selected_count() == 0 {
             return None;
         }
@@ -775,7 +777,15 @@ impl CleanAiView {
         self.preview = None;
         self.failure_detail = None;
         self.notice = None;
-        Some(move || {
+        Some(move |cancel: &dyn CancelObserver| {
+            if cancel.is_cancel_requested() {
+                return Err(AiError {
+                    exit: devsweep_core::ai::AiExit::Canceled,
+                    code: "canceled",
+                    message: "AI preview canceled.".into(),
+                }
+                .into());
+            }
             let mut plan = crate::clean::ai_plan(&observation, class)?;
             plan.targets.retain(|target| selected.contains(&target.id));
             if plan.targets.len() != selected.len() {
@@ -786,7 +796,7 @@ impl CleanAiView {
                 }
                 .into());
             }
-            let preview = crate::clean::ai_preview_digest(&plan)?;
+            let preview = crate::clean::ai_preview_digest(&plan, cancel)?;
             Ok(AiPreviewState {
                 class: category,
                 count: plan.targets.len(),
@@ -1310,6 +1320,21 @@ mod tests {
     }
 
     #[test]
+    fn ai_preview_canceled_before_start_skips_the_home_recheck() {
+        let home = isolated_ai_review_home();
+        let mut view = reviewed_view(&home);
+        let id = row_id_ending(&view, "cache/regen-a");
+        assert!(view.toggle_selected(&id));
+        let read = view.prepare_preview().unwrap();
+        let cancel = FlagCancelObserver::new();
+        cancel.request_cancel();
+        cleanup(&home);
+        let error = ai_error(read(&cancel).expect_err("retired preview"));
+        assert_eq!(error.exit, devsweep_core::ai::AiExit::Canceled);
+        assert!(view.begin_execute().is_none());
+    }
+
+    #[test]
     fn ai_selection_preview_confirm_execute_stays_inside_the_isolated_home() {
         let home = isolated_ai_review_home();
         let mut view = reviewed_view(&home);
@@ -1327,7 +1352,8 @@ mod tests {
 
         // The preview digest comes from the shared core preview over the
         // selected subset plan.
-        let result = view.prepare_preview().unwrap()().map_err(ai_error);
+        let cancel = FlagCancelObserver::new();
+        let result = view.prepare_preview().unwrap()(&cancel).map_err(ai_error);
         view.on_preview_result(result);
         let preview = view.preview().expect("preview").clone();
         assert!(preview.digest.starts_with("sha256:"));
@@ -1348,7 +1374,7 @@ mod tests {
         assert!(view.preview().is_none());
 
         // Preview again over both targets and pass the gate.
-        let result = view.prepare_preview().unwrap()().map_err(ai_error);
+        let result = view.prepare_preview().unwrap()(&cancel).map_err(ai_error);
         view.on_preview_result(result);
         let preview = view.preview().expect("second preview").clone();
         assert_eq!(preview.count, 2);
@@ -1358,7 +1384,6 @@ mod tests {
         assert_eq!(start.plan.targets.len(), 2);
 
         // Wrong digest and missing confirmation never reach the trash runner.
-        let cancel = FlagCancelObserver::new();
         let trash = RecordingAiTrash::new(home.clone());
         let mut wrong = format!("sha256:{}", "0".repeat(64));
         if wrong == start.digest {

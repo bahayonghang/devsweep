@@ -177,10 +177,10 @@ pub(crate) fn classify_home(
         }
         match name.as_str() {
             "cache" if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) => {
-                classify_cache(home, provider, rows)?;
+                classify_cache(home, provider, cancel, rows)?;
             }
             "versions" if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) => {
-                classify_versions(home, provider, rows)?;
+                classify_versions(home, provider, cancel, rows)?;
             }
             "sessions" if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) => {
                 session_bounded = classify_sessions(home, provider, rows)?;
@@ -201,7 +201,12 @@ pub(crate) fn classify_home(
     Ok(session_bounded)
 }
 
-fn classify_cache(home: &Path, provider: AiProvider, rows: &mut Vec<AiRow>) -> Result<(), AiError> {
+fn classify_cache(
+    home: &Path,
+    provider: AiProvider,
+    cancel: &dyn CancelObserver,
+    rows: &mut Vec<AiRow>,
+) -> Result<(), AiError> {
     let cache = home.join("cache");
     for entry in read_dir_sorted(&cache)
         .map_err(|error| super::io_unavailable(error, "failed to read cache"))?
@@ -222,7 +227,7 @@ fn classify_cache(home: &Path, provider: AiProvider, rows: &mut Vec<AiRow>) -> R
             continue;
         }
         if name.starts_with("regen-") {
-            match content_hash(&entry.path()) {
+            match content_hash(&entry.path(), cancel) {
                 Ok(hash) => rows.push(row(
                     provider,
                     AiClass::RegenerableCache,
@@ -236,7 +241,7 @@ fn classify_cache(home: &Path, provider: AiProvider, rows: &mut Vec<AiRow>) -> R
                     AiClass::RegenerableCache,
                     &relative,
                     AiDisposition::InspectOnly,
-                    reason,
+                    reason.refusal()?,
                     None,
                 )),
             }
@@ -257,6 +262,7 @@ fn classify_cache(home: &Path, provider: AiProvider, rows: &mut Vec<AiRow>) -> R
 fn classify_versions(
     home: &Path,
     provider: AiProvider,
+    cancel: &dyn CancelObserver,
     rows: &mut Vec<AiRow>,
 ) -> Result<(), AiError> {
     let root = home.join("versions");
@@ -304,7 +310,7 @@ fn classify_versions(
             ));
             continue;
         }
-        match content_hash(&entry.path()) {
+        match content_hash(&entry.path(), cancel) {
             Ok(hash) => rows.push(row(
                 provider,
                 AiClass::SupersededVersion,
@@ -318,7 +324,7 @@ fn classify_versions(
                 AiClass::SupersededVersion,
                 &relative,
                 AiDisposition::InspectOnly,
-                reason,
+                reason.refusal()?,
                 None,
             )),
         }
@@ -526,40 +532,74 @@ fn valid_version_token(value: &str) -> bool {
         })
 }
 
-pub(crate) fn content_hash(path: &Path) -> Result<String, &'static str> {
+/// A canceled read must not become an inspect-only row or an index sentinel.
+pub(super) enum HashError {
+    Canceled,
+    Refused(&'static str),
+}
+
+impl From<&'static str> for HashError {
+    fn from(reason: &'static str) -> Self {
+        Self::Refused(reason)
+    }
+}
+
+impl HashError {
+    pub(super) fn refusal(self) -> Result<&'static str, AiError> {
+        match self {
+            Self::Canceled => Err(AiError::canceled()),
+            Self::Refused(reason) => Ok(reason),
+        }
+    }
+}
+
+fn check_read(cancel: &dyn CancelObserver) -> Result<(), HashError> {
+    if cancel.is_cancel_requested() {
+        return Err(HashError::Canceled);
+    }
+    Ok(())
+}
+
+pub(super) fn content_hash(path: &Path, cancel: &dyn CancelObserver) -> Result<String, HashError> {
+    check_read(cancel)?;
     if !entry_is_safe(path) {
-        return Err("unsupported_version");
+        return Err("unsupported_version".into());
     }
     let metadata = fs::symlink_metadata(path).map_err(|_| "unreadable")?;
     if metadata.file_type().is_symlink() {
-        return Err("unsupported_version");
+        return Err("unsupported_version".into());
     }
     if metadata.is_file() {
         if metadata.len() > MAX_FILE_BYTES as u64 {
-            return Err("bounded");
+            return Err("bounded".into());
         }
-        let bytes = fs::read(path).map_err(|_| "unreadable")?;
-        return Ok(sha256_hex(&bytes));
+        return hash_file(path, metadata.len(), cancel);
     }
     if metadata.is_dir() {
-        return tree_hash(path, false);
+        return tree_hash(path, false, cancel);
     }
-    Err("unsupported_version")
+    Err("unsupported_version".into())
 }
 
-pub(super) fn version_hash(root: &Path) -> Result<String, &'static str> {
+pub(super) fn version_hash(root: &Path, cancel: &dyn CancelObserver) -> Result<String, HashError> {
+    check_read(cancel)?;
     if !root.is_dir() {
-        return Err("unsupported_version");
+        return Err("unsupported_version".into());
     }
-    tree_hash(root, true)
+    tree_hash(root, true, cancel)
 }
 
-fn tree_hash(root: &Path, distribution: bool) -> Result<String, &'static str> {
+fn tree_hash(
+    root: &Path,
+    distribution: bool,
+    cancel: &dyn CancelObserver,
+) -> Result<String, HashError> {
     let mut files = Vec::new();
-    collect_files(root, root, &mut files, 0, distribution)?;
+    collect_files(root, root, &mut files, 0, distribution, cancel)?;
     files.sort();
     let mut hasher = Sha256::new();
     for (relative, hash) in files {
+        check_read(cancel)?;
         hasher.update(relative.as_bytes());
         hasher.update(b"\0");
         hasher.update(hash.as_bytes());
@@ -574,13 +614,15 @@ fn collect_files(
     files: &mut Vec<(String, String)>,
     depth: usize,
     distribution: bool,
-) -> Result<(), &'static str> {
+    cancel: &dyn CancelObserver,
+) -> Result<(), HashError> {
+    check_read(cancel)?;
     if depth > 32 || files.len() > 8192 {
-        return Err("bounded");
+        return Err("bounded".into());
     }
     let metadata = fs::symlink_metadata(current).map_err(|_| "unreadable")?;
     if metadata.file_type().is_symlink() || !entry_is_safe(current) {
-        return Err("unsupported_version");
+        return Err("unsupported_version".into());
     }
     if metadata.is_file() {
         // Real tool distributions contain native runtimes larger than session files.
@@ -590,36 +632,40 @@ fn collect_files(
             MAX_FILE_BYTES as u64
         };
         if metadata.len() > limit {
-            return Err("bounded");
+            return Err("bounded".into());
         }
         files.push((
             relative_from(root, current)?,
-            hash_file(current, metadata.len())?,
+            hash_file(current, metadata.len(), cancel)?,
         ));
         return Ok(());
     }
     if !metadata.is_dir() {
-        return Err("unsupported_version");
+        return Err("unsupported_version".into());
     }
     if distribution && current != root {
         files.push((relative_from(root, current)?, "directory".to_owned()));
     }
-    for entry in read_dir_sorted(current).map_err(|_| "unreadable")? {
+    // The digest sorts the complete relative paths. Stream this directory so
+    // cancellation does not wait for an unbounded listing and per-level sort.
+    for entry in fs::read_dir(current).map_err(|_| "unreadable")? {
+        check_read(cancel)?;
+        let entry = entry.map_err(|_| "unreadable")?;
         let Some(name) = utf8_name(&entry) else {
-            return Err("unsupported_version");
+            return Err("unsupported_version".into());
         };
         if name == ".git" && entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
             if distribution {
-                return Err("protected");
+                return Err("protected".into());
             }
             continue;
         }
-        collect_files(root, &entry.path(), files, depth + 1, distribution)?;
+        collect_files(root, &entry.path(), files, depth + 1, distribution, cancel)?;
     }
     Ok(())
 }
 
-fn hash_file(path: &Path, expected: u64) -> Result<String, &'static str> {
+fn hash_file(path: &Path, expected: u64, cancel: &dyn CancelObserver) -> Result<String, HashError> {
     use std::io::Read;
     let mut file = fs::File::open(path)
         .map_err(|_| "unreadable")?
@@ -628,6 +674,7 @@ fn hash_file(path: &Path, expected: u64) -> Result<String, &'static str> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
+        check_read(cancel)?;
         let read = file.read(&mut buffer).map_err(|_| "unreadable")?;
         if read == 0 {
             break;
@@ -636,7 +683,7 @@ fn hash_file(path: &Path, expected: u64) -> Result<String, &'static str> {
         hasher.update(&buffer[..read]);
     }
     if total != expected {
-        return Err("changed_identity");
+        return Err("changed_identity".into());
     }
     Ok(super::hex_encode(&hasher.finalize()))
 }
@@ -722,7 +769,12 @@ pub(super) fn row(
 
 const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
 
-pub(crate) fn index_hash(home: &Path, class: AiClass) -> Result<String, AiError> {
+pub(super) fn index_hash(
+    home: &Path,
+    class: AiClass,
+    cancel: &dyn CancelObserver,
+) -> Result<String, AiError> {
+    check_cancel(cancel)?;
     let relative = match class {
         AiClass::RegenerableCache => "cache",
         AiClass::SupersededVersion => "versions",
@@ -734,5 +786,9 @@ pub(crate) fn index_hash(home: &Path, class: AiClass) -> Result<String, AiError>
     if !root.exists() {
         return Ok(sha256_hex(b""));
     }
-    Ok(content_hash(&root).unwrap_or_else(|_| sha256_hex(b"unreadable")))
+    match content_hash(&root, cancel) {
+        Ok(hash) => Ok(hash),
+        Err(HashError::Canceled) => Err(AiError::canceled()),
+        Err(HashError::Refused(_)) => Ok(sha256_hex(b"unreadable")),
+    }
 }

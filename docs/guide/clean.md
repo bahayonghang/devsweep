@@ -94,8 +94,10 @@ Select a provider and scan. **Select matches** and **Clear matches** affect
 eligible rows across every page of the filtered category. **All selected** also
 shows items hidden by the search or in other categories. **Preview category**
 checks every selected path in the current category, including hidden matches.
-Review the paths and digest before you confirm. Changing the selection requires
-a fresh preview. A recovery plan does not restore files.
+Review the paths and digest before you confirm. Changing the selection cancels
+the old preview. If you request another preview while the previous read stops,
+only the latest request runs next. A timeout never enables confirmation.
+A recovery plan does not restore files.
 
 ## Browse desktop review and results
 

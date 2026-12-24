@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use execute::{execute_ai, recovery_list, restore_plan};
-pub use plan::{plan_ai, preview_ai};
+pub use plan::{plan_ai, preview_ai, preview_ai_with_cancel};
 pub use scan::{default_home_from_env, default_home_path, default_home_path_with_local, scan_ai};
 
 /// Session directory entries examined before the observation is incomplete.
