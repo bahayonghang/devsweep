@@ -48,6 +48,10 @@ just the visible rows. Its `data` contains:
   measured zero, `lower_bound` is a positive minimum, and `unknown` has
   `null` bytes.
 
+For `known_cache_dir` evidence, both human and JSON output show only the
+evidence type and path. The scan report's `source` field can contain a command
+line, so `clean review` omits it even when reading older reports.
+
 The page omits cleanup intents, command lines, default selections and preview
 digests. It cannot replace the scan file in `clean plan`.
 
