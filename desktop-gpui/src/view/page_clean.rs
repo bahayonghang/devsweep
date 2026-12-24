@@ -1205,7 +1205,11 @@ impl ShellView {
             if let Some(group) = workbench.group_for_row(id)
                 && last_group != Some(group.id.as_str())
             {
-                items.push(self.reveal_section(self.clean_group_header(t, group, cx), cx));
+                items.push(self.reveal_target(
+                    self.clean_group_header(t, group, cx),
+                    paging::FocusTarget::Group,
+                    cx,
+                ));
                 last_group = Some(group.id.as_str());
             }
             let focused = cursor == Some(id.as_str());
