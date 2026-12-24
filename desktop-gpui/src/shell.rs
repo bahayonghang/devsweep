@@ -5730,10 +5730,9 @@ mod tests {
                     },
                 }
             };
-            session.mailbox.try_post(terminal).unwrap();
             assert_eq!(session.request_window_close(false), WindowClose::Wait);
             assert_eq!(session.shell().operation_id(), Some(id));
-            session.drain_mail();
+            assert!(session.apply_job(JobResult::Clean(terminal)));
             assert_eq!(session.request_window_close(true), WindowClose::Hide);
             assert_eq!(session.request_window_close(false), WindowClose::Exit);
         }

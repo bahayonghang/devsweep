@@ -56,7 +56,7 @@ fn desktop_batch_selection_preview_confirmation_and_history_use_the_same_executo
     assert!(
         !session.apply_job(JobResult::OptimizeBatch {
             generation,
-            result: Err(BatchError::Worker),
+            result: Err(BatchError::Worker(Fault::Interrupted)),
         }),
         "a late preview failure must not release a confirmed batch"
     );
