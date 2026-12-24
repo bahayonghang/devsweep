@@ -738,6 +738,7 @@ impl CleanWorkbench {
         self.notice = notice;
     }
 
+    #[cfg(test)]
     pub fn rows(&self) -> &[CleanRow] {
         &self.rows
     }
