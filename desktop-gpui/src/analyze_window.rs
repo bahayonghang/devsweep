@@ -804,8 +804,12 @@ mod tests {
         session.show_mode(Mode::Analyze);
         assert!(session.analyze_open_isolated_root(root.clone()));
         session.enable_background_jobs();
-        let ids = session.analyze_window().unwrap().child_ids();
-        assert_eq!(ids.len(), 2);
+        let ids: [u32; 2] = session
+            .analyze_window()
+            .unwrap()
+            .child_ids()
+            .try_into()
+            .unwrap();
         session.analyze_mark(ids[0], false);
         for cancel in [false, true] {
             let start = Instant::now();

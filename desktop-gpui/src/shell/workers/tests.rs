@@ -947,7 +947,12 @@ fn analyze_slow_check_accepts_input_and_cannot_rearm_after_cancel_or_timeout() {
     let mut session = Session::unbacked();
     session.show_mode(Mode::Analyze);
     assert!(session.analyze_open_isolated_root(root.clone()));
-    let ids = session.analyze_window().unwrap().child_ids();
+    let ids: [u32; 2] = session
+        .analyze_window()
+        .unwrap()
+        .child_ids()
+        .try_into()
+        .unwrap();
     session.analyze_select(ids[0]);
     session.enable_background_jobs();
     for timeout in [false, true] {
