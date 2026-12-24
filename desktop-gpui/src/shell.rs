@@ -9,6 +9,8 @@ mod history;
 mod optimize_batch;
 mod protection;
 mod settings;
+#[cfg(test)]
+mod status_replay;
 mod workers;
 pub(crate) use confirmation::Confirmation;
 pub(crate) use optimize_batch::{BatchDelivery, BatchError, BatchJob, BatchState};
@@ -1280,6 +1282,10 @@ pub struct Session {
     pub(crate) activation_release: Option<std::sync::mpsc::Sender<&'static str>>,
     #[cfg(all(windows, test))]
     pub(crate) support_fixture: bool,
+    #[cfg(all(windows, test))]
+    pub(crate) review_fixture: bool,
+    #[cfg(all(test, windows))]
+    clean_receipt: Option<clean_receipt::Receipt>,
     files: Option<PreferenceFiles>,
     draft: Draft,
     saves: settings::Saves,
@@ -1715,6 +1721,10 @@ impl Session {
             activation_release: None,
             #[cfg(all(windows, test))]
             support_fixture: false,
+            #[cfg(all(windows, test))]
+            review_fixture: false,
+            #[cfg(all(test, windows))]
+            clean_receipt: None,
             files,
             draft: Draft {
                 close_to_tray: !loaded.desktop.close_behavior.is_exit(),
@@ -1813,7 +1823,7 @@ impl Session {
         if self.support_fixture {
             return;
         }
-        if self.clean.native_fixture().is_some() {
+        if self.isolated_clean_scene() {
             return;
         }
         self.unavailable_roots.clear();
@@ -2166,7 +2176,38 @@ impl Session {
             self.note_history_opened(before);
             return;
         }
-        if self.clean.native_fixture().is_some()
+        #[cfg(test)]
+        if self.analyze_display_only
+            && !matches!(
+                key,
+                NavKey::RowDown
+                    | NavKey::RowUp
+                    | NavKey::RowFirst
+                    | NavKey::RowLast
+                    | NavKey::Enter
+            )
+        {
+            return;
+        }
+        #[cfg(all(windows, test))]
+        if self.review_fixture
+            && matches!(
+                key,
+                NavKey::Left | NavKey::Right | NavKey::Up | NavKey::Down
+            )
+        {
+            return;
+        }
+        #[cfg(test)]
+        if self.software_fixture
+            && matches!(
+                key,
+                NavKey::Left | NavKey::Right | NavKey::Up | NavKey::Down
+            )
+        {
+            return;
+        }
+        if self.navigation_isolated()
             && (self.shell.menu_open()
                 || matches!(
                     key,
@@ -3059,6 +3100,7 @@ impl Session {
     fn mutation_running(&self) -> bool {
         self.saves.generation().is_some()
             || self.protection_pending()
+            || self.analyze_moving()
             || self
                 .host_job
                 .as_ref()
@@ -4068,7 +4110,23 @@ impl Session {
         if self.support_fixture {
             return;
         }
-        if self.clean.native_fixture().is_some() && mode != Mode::Clean {
+        #[cfg(test)]
+        if self.software_fixture && mode != Mode::Software {
+            return;
+        }
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
+        #[cfg(test)]
+        if self.analyze_display_only {
+            if mode != Mode::Clean {
+                return;
+            }
+            assert!(self.clean.install_native_fixture("landing"));
+            self.analyze_display_only = false;
+        }
+        if self.navigation_isolated() && mode != Mode::Clean {
             return;
         }
         if mode != self.shell.mode() {
@@ -4852,7 +4910,7 @@ impl Session {
 
     /// Computes the live preview digest over the selected saved plan.
     pub fn clean_preview_selection(&mut self) -> bool {
-        if self.clean.phase() != CleanPhase::Found || self.protection_pending() {
+        if !self.clean_can_edit_protection() || self.clean_ai.open() {
             return false;
         }
         self.preview_generation = self.preview_generation.wrapping_add(1);
@@ -5208,6 +5266,9 @@ fn analyze_choice_key(choice: &AnalyzeRootChoice) -> String {
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| choice.input.clone())
 }
+
+#[cfg(test)]
+mod software_tests;
 
 #[cfg(test)]
 static SUPPORT_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

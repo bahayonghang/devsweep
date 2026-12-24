@@ -380,6 +380,17 @@ impl ShellView {
             self.close_analyze_menu(host, cx);
             return;
         }
+        if !self.session.shell().menu_open() && self.session.shell().surface() == Surface::Mode {
+            self.paging.request_focus = match self.session.shell().mode() {
+                Mode::Optimize => {
+                    self.session.batch().showing_review() && !self.session.batch().running()
+                }
+                Mode::Software | Mode::Status => {
+                    self.session.host_review().phase != crate::host_review::Phase::Idle
+                }
+                _ => false,
+            };
+        }
         if self.fonts.open
             && self.session.shell().surface() == Surface::Settings
             && !self.session.shell().menu_open()
@@ -957,6 +968,8 @@ impl ShellView {
             search.set_style(base, cx);
             let placeholder = if self.session.shell().surface().support_index().is_some() {
                 copy::pick(locale, "Search this list", "搜索当前列表")
+            } else if self.session.shell().mode() == Mode::Status {
+                copy::pick(locale, "Process name or PID", "进程名或 PID")
             } else if self.session.shell().mode() == Mode::Software {
                 match self.session.software_review().segment() {
                     Some(crate::workbench::SoftwareSegment::Updates) => {
@@ -2777,17 +2790,23 @@ pub fn run(session: Session) {
             };
             let (width, height) = preview_window_size().unwrap_or((1240.0, 820.0));
             #[cfg(all(windows, test))]
-            let (width, height) = if session.activation_release.is_some() || session.support_fixture
-            {
-                match std::env::var("DEVSWEEP_CONFIRM_WINDOW").as_deref() {
+            let (width, height) = {
+                let key = if std::env::var_os("DEVSWEEP_NATIVE_TRAY_RECEIPT").is_some() {
+                    "DEVSWEEP_TRAY_WINDOW"
+                } else {
+                    "DEVSWEEP_CONFIRM_WINDOW"
+                };
+                match std::env::var(key).as_deref() {
                     Ok("720x560") => (720., 560.),
                     Ok("720x820") => (720., 820.),
                     Ok("1240x560") => (1240., 560.),
                     _ => (width, height),
                 }
-            } else {
-                (width, height)
             };
+            #[cfg(all(windows, test))]
+            let software_fixture = session.software_fixture;
+            #[cfg(windows)]
+            let isolated_clean = session.isolated_clean_scene();
             #[cfg(all(windows, test))]
             let install_tray = !session.support_fixture;
             #[cfg(all(windows, not(test)))]
@@ -2924,7 +2943,7 @@ pub fn run(session: Session) {
                 })
                 .expect("focus shell");
             #[cfg(windows)]
-            if install_tray {
+            if install_tray && !isolated_clean {
                 tray_panel::install(window, cx);
             }
         });

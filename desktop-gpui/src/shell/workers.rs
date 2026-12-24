@@ -40,6 +40,7 @@ impl Kind {
                 | Self::AiExecute
                 | Self::HostExecute
                 | Self::BatchExecute
+                | Self::AnalyzeExecute
                 | Self::Save
                 | Self::Protect
         )

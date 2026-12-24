@@ -629,6 +629,33 @@ native caption targets are optical or system geometry, not text spacing.
   inset `{colors.input}` ring. A 2px `{colors.input}` ring alone cannot be seen
   on the primary button, whose fill is `{colors.input}`.
 
+### AI tools in Clean
+
+- Lead with the isolated folder status and reason, then the provider and one
+  scan control. Keep that control visibly disabled without an eligible folder.
+  Do not print a refused path. Use the same mint paper, wells and focus rings
+  as project review, with no animation while a read is pending.
+- Review one category at a time. Keep the matched range and bulk controls
+  together. A solid action strip distinguishes selected matches, hidden
+  selections and other categories. Preview shows every selected path in the
+  category through the paged list and keeps the digest separate from the
+  named confirmation. No AI size estimate is implied by an item count.
+- Name the actual result beside its status icon. Reserve the completion check
+  for confirmed moves. Show reported moves and new bundles separately from
+  the recovery listing. A restore plan is not a restored file.
+
+### Software lists and evidence
+
+- Keep the three task tabs, search, sorting and current range ahead of the
+  rows. Use one mint paper, a readable text row with a fixed avatar slot and
+  a flat detail well. At wide widths put detail beside the list; stack it
+  below at narrow widths. Wrap long evidence and scroll without covering
+  the review bar. Keep the same layout when an icon arrives or fails.
+- Distinguish the cursor, the inspected identity and checked updates. Switching
+  tasks restores the list, not permission to act. Show source restrictions
+  and missing observations in words. Never treat a failed read as zero apps.
+  Only the shared host review confirms a change.
+
 ### Settings and supporting evidence
 
 - Keep one paper. Separate appearance, text, interaction and residency in flat
