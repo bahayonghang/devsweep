@@ -97,7 +97,8 @@ checks every selected path in the current category, including hidden matches.
 Review the paths and digest before you confirm. Changing the selection cancels
 the old preview. If you request another preview while the previous read stops,
 only the latest request runs next. A timeout never enables confirmation.
-A recovery plan does not restore files.
+If a recovery read times out, the app stops reading without publishing a
+partial bundle list or a new restore plan. Planning does not restore files.
 
 ## Browse desktop review and results
 

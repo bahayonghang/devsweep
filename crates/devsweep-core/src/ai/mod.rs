@@ -19,7 +19,9 @@ use std::{fs, io, path::Path};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub use execute::{execute_ai, recovery_list, restore_plan};
+pub use execute::{
+    execute_ai, recovery_list, recovery_list_with_cancel, restore_plan, restore_plan_with_cancel,
+};
 pub use plan::{plan_ai, preview_ai, preview_ai_with_cancel};
 pub use scan::{default_home_from_env, default_home_path, default_home_path_with_local, scan_ai};
 

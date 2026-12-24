@@ -4,8 +4,8 @@
 //! and it does not scan global caches from this helper. AI preview uses
 //! `preview_ai_with_cancel` on a saved C15 plan and does not execute. AI scan
 //! and plan wrap `scan_ai` and `plan_ai` behind an explicit home so neither can
-//! fall back to a production default. Recovery listing and restore planning wrap
-//! `recovery_list` and `restore_plan` and do not restore. Confirmed AI execute
+//! fall back to a production default. Recovery listing and restore planning
+//! honor the worker's cancellation flag and never restore. Confirmed AI execute
 //! wraps `execute_ai` with a caller-supplied cancel observer and trash runner.
 //! This module does not construct a production Recycle Bin adapter except in
 //! [`ai_execute_production`], which is reached only from a confirmed user
@@ -18,7 +18,7 @@ use devsweep_core::{
     ai::{
         AiClass, AiError, AiExecuteReportV1, AiObservationV1, AiPlanV1, AiProvider,
         AiRecoveryListV1, AiScanRequest, execute_ai, plan_ai, preview_ai_with_cancel,
-        recovery_list, restore_plan, scan_ai,
+        recovery_list_with_cancel, restore_plan_with_cancel, scan_ai,
     },
     execution::{TrashRunner, confirmation_digest},
     model::{ScanCoverageScope, ScanReport, Scope, TargetId, UntrustedPlan},
@@ -299,15 +299,19 @@ pub fn ai_preview_digest(plan: &AiPlanV1, cancel: &dyn CancelObserver) -> Result
 }
 
 /// Recovery bundles under an isolated AI home. Does not restore files.
-pub fn ai_recovery_list(home: impl AsRef<Path>) -> Result<AiRecoveryListV1> {
-    require_isolated_home(home.as_ref())?;
-    Ok(recovery_list(home.as_ref())?)
+pub fn ai_recovery_list(home: &Path, cancel: &dyn CancelObserver) -> Result<AiRecoveryListV1> {
+    require_isolated_home(home)?;
+    Ok(recovery_list_with_cancel(home, cancel)?)
 }
 
 /// Restore plan for one recovery bundle. Does not copy payload bytes.
-pub fn ai_restore_plan(home: impl AsRef<Path>, bundle_id: &str) -> Result<AiPlanV1> {
-    require_isolated_home(home.as_ref())?;
-    Ok(restore_plan(home.as_ref(), bundle_id)?)
+pub fn ai_restore_plan(
+    home: &Path,
+    bundle_id: &str,
+    cancel: &dyn CancelObserver,
+) -> Result<AiPlanV1> {
+    require_isolated_home(home)?;
+    Ok(restore_plan_with_cancel(home, bundle_id, cancel)?)
 }
 
 /// Confirmed C15 AI execute with the caller-supplied cancel observer and trash
@@ -808,7 +812,8 @@ mod tests {
             .as_str()
             .expect("CLI content_sha256");
 
-        let gpui_list = ai_recovery_list(&home).expect("GPUI recovery list");
+        let cancel = FlagCancelObserver::new();
+        let gpui_list = ai_recovery_list(&home, &cancel).expect("GPUI recovery list");
         assert_eq!(gpui_list.bundles.len(), 1);
         assert_eq!(cli_id, gpui_list.bundles[0].id);
         assert_eq!(cli_relative, gpui_list.bundles[0].relative_path);
@@ -833,7 +838,8 @@ mod tests {
         let cli_plan: AiPlanV1 =
             serde_json::from_slice(&fs::read(&restore_plan_path).expect("CLI restore plan file"))
                 .expect("CLI restore plan JSON");
-        let gpui_plan = ai_restore_plan(&home, RECOVERY_BUNDLE_ID).expect("GPUI restore plan");
+        let gpui_plan =
+            ai_restore_plan(&home, RECOVERY_BUNDLE_ID, &cancel).expect("GPUI restore plan");
         assert_eq!(cli_plan, gpui_plan);
         assert_eq!(gpui_plan.kind, AiPlanKind::Restore);
         assert_eq!(gpui_plan.targets.len(), 1);

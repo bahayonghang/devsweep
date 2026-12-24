@@ -1464,7 +1464,7 @@ mod tests {
             canceled: true,
         });
         view.on_recovery_result(CleanAiRecoveryPayload {
-            list: Some(clean::ai_recovery_list(&home).unwrap()),
+            list: Some(clean::ai_recovery_list(&home, &FlagCancelObserver::new()).unwrap()),
             error: None,
         });
         assert_eq!(
@@ -1634,7 +1634,12 @@ mod tests {
         .unwrap();
 
         let mut view = reviewed_view(&home);
-        let list = clean::ai_recovery_list(&home).expect("recovery list");
+        let stopped = FlagCancelObserver::new();
+        stopped.request_cancel();
+        let error = ai_error(clean::ai_recovery_list(&home, &stopped).unwrap_err());
+        assert_eq!(error.exit, devsweep_core::ai::AiExit::Canceled);
+        let cancel = FlagCancelObserver::new();
+        let list = clean::ai_recovery_list(&home, &cancel).expect("recovery list");
         view.on_recovery_result(CleanAiRecoveryPayload {
             list: Some(list),
             error: None,
@@ -1648,7 +1653,10 @@ mod tests {
         assert_eq!(view.notice(), None);
 
         // The restore-plan action builds a plan and copies no bytes.
-        let plan = clean::ai_restore_plan(&home, RECOVERY_BUNDLE_ID).expect("restore plan");
+        let error =
+            ai_error(clean::ai_restore_plan(&home, RECOVERY_BUNDLE_ID, &stopped).unwrap_err());
+        assert_eq!(error.exit, devsweep_core::ai::AiExit::Canceled);
+        let plan = clean::ai_restore_plan(&home, RECOVERY_BUNDLE_ID, &cancel).expect("restore plan");
         assert_eq!(plan.kind, AiPlanKind::Restore);
         assert_eq!(plan.bundle_id.as_deref(), Some(RECOVERY_BUNDLE_ID));
         assert_eq!(plan.targets.len(), 1);
@@ -1663,7 +1671,8 @@ mod tests {
 
         // An unknown bundle is refused truthfully without touching the home.
         let missing = "ffffffffffffffffffffffffffffffff";
-        let error = ai_error(clean::ai_restore_plan(&home, missing).expect_err("unknown bundle"));
+        let error =
+            ai_error(clean::ai_restore_plan(&home, missing, &cancel).expect_err("unknown bundle"));
         assert_eq!(error.code, "source_unavailable");
         view.on_restore_result(CleanAiRestorePayload {
             bundle_id: missing.to_string(),

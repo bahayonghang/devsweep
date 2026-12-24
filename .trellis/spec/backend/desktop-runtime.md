@@ -54,9 +54,11 @@ An AI preview edit retires its generation and requests cancellation immediately.
 Keep one running preview reader and at most the latest pending request. Join the
 retired reader before starting its replacement. Pass the worker observer through
 provider rechecks, occupancy walks, directory enumeration and each 64 KiB read
-of selected content and the class index. Cancellation is cooperative: it cannot
-interrupt a filesystem call already in progress. It never supplies a digest,
-even for an index that normally falls back to an unreadable marker.
+of selected content and the class index. Apply the same checks when listing
+recovery bundles and reading their manifests and payloads for restore planning.
+Cancellation is cooperative: it cannot interrupt a filesystem call already in
+progress. Never publish a canceled listing, plan or digest, even for an index
+that normally falls back to an unreadable marker.
 
 For the isolated Windows full-window receipt, run the ignored `ai_native_window`
 test alone with `DEVSWEEP_NATIVE_CONFIRM_RECEIPT=ai` (fake tray),

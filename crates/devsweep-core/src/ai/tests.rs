@@ -517,6 +517,91 @@ impl crate::process::CancelObserver for CancelAfter32Checks {
     }
 }
 
+const RECOVERY_ID: &str = "1234567890abcdef1234567890abcdef";
+
+fn write_recovery_bundle(home: &Path, payload: &[u8]) -> PathBuf {
+    let bundle = home.join(".devsweep-recovery").join(RECOVERY_ID);
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(bundle.join("payload"), payload).unwrap();
+    let manifest = serde_json::json!({
+        "schema": "devsweep.ai.recovery.v1",
+        "version": 1,
+        "id": RECOVERY_ID,
+        "provider": "codex",
+        "class": "session_archive",
+        "relative_path": "sessions/archive.json",
+        "content_sha256": sha256_hex(payload),
+        "kind": "file",
+    });
+    let path = bundle.join("manifest.json");
+    fs::write(&path, manifest.to_string()).unwrap();
+    path
+}
+
+#[test]
+fn ai_recovery_reads_stop_inside_the_manifest_before_signing_a_preview() {
+    let temp = TempDir::new().unwrap();
+    let manifest = write_recovery_bundle(temp.path(), b"archive");
+    let plan = restore_plan(temp.path(), RECOVERY_ID).unwrap();
+    let original = preview_ai(&plan).unwrap();
+    // Whitespace changes the read size without changing the reviewed identity.
+    let mut bytes = fs::read(&manifest).unwrap();
+    bytes.resize(3 * 1024 * 1024, b' ');
+    fs::write(manifest, bytes).unwrap();
+    let error = super::recovery_list_with_cancel(temp.path(), &CancelAfter32Checks::default())
+        .expect_err("a canceled manifest is not a malformed bundle to skip");
+    assert_code(&error, AiExit::Canceled, "canceled");
+    let error = super::preview_ai_with_cancel(&plan, &CancelAfter32Checks::default()).unwrap_err();
+    assert_code(&error, AiExit::Canceled, "canceled");
+    assert_eq!(preview_ai(&plan).unwrap(), original);
+}
+
+#[test]
+fn ai_recovery_reads_stop_while_enumerating_even_skipped_entries() {
+    let temp = TempDir::new().unwrap();
+    let home = temp.path();
+    let canceled = FlagCancelObserver::new();
+    canceled.request_cancel();
+    let error = super::recovery_list_with_cancel(home, &canceled).unwrap_err();
+    assert_code(&error, AiExit::Canceled, "canceled");
+    assert!(super::recovery_list(home).unwrap().bundles.is_empty());
+
+    write_recovery_bundle(home, b"archive");
+    let root = home.join(".devsweep-recovery");
+    for i in 0..64 {
+        fs::write(root.join(format!(".partial-{i}")), b"").unwrap();
+    }
+    let error = super::recovery_list_with_cancel(home, &CancelAfter32Checks::default()).unwrap_err();
+    assert_code(&error, AiExit::Canceled, "canceled");
+    let list = super::recovery_list(home).unwrap();
+    assert_eq!(list.bundles.len(), 1);
+    assert_eq!(list.bundles[0].id, RECOVERY_ID);
+}
+
+#[test]
+fn ai_recovery_reads_stop_inside_the_payload_and_destination_index() {
+    let temp = TempDir::new().unwrap();
+    let home = temp.path();
+    let large = vec![42; 3 * 1024 * 1024];
+    write_recovery_bundle(home, &large);
+    let error = super::restore_plan_with_cancel(home, RECOVERY_ID, &CancelAfter32Checks::default())
+        .expect_err("canceled verification must not issue a restore plan");
+    assert_code(&error, AiExit::Canceled, "canceled");
+    let retry = super::restore_plan_with_cancel(home, RECOVERY_ID, &NoopCancelObserver).unwrap();
+    assert_eq!(retry, restore_plan(home, RECOVERY_ID).unwrap());
+    assert!(!home.join("sessions").exists());
+
+    // Only the destination in the restore index now needs a long read.
+    write_recovery_bundle(home, b"archive");
+    let plan = restore_plan(home, RECOVERY_ID).unwrap();
+    let absent = preview_ai(&plan).unwrap();
+    fs::create_dir(home.join("sessions")).unwrap();
+    fs::write(home.join("sessions/archive.json"), large).unwrap();
+    let error = super::preview_ai_with_cancel(&plan, &CancelAfter32Checks::default()).unwrap_err();
+    assert_code(&error, AiExit::Canceled, "canceled");
+    assert_ne!(preview_ai(&plan).unwrap().digest, absent.digest);
+}
+
 #[test]
 fn ai_preview_stops_while_reobserving_the_version_provider() {
     let temp = crate::test_support::tempdir().unwrap();

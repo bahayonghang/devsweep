@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -84,10 +84,20 @@ pub fn execute_ai(
 
 /// List recovery bundles. Does not restore.
 pub fn recovery_list(home: &Path) -> Result<AiRecoveryListV1, AiError> {
+    recovery_list_with_cancel(home, &NoopCancelObserver)
+}
+
+/// List recovery bundles without returning a partial list on cancellation.
+pub fn recovery_list_with_cancel(
+    home: &Path,
+    cancel: &dyn CancelObserver,
+) -> Result<AiRecoveryListV1, AiError> {
+    check_cancel(cancel)?;
     let home = require_home(home)?;
     let normalized = normalize_home(&home)?;
     let root = home.join(RECOVERY_DIR);
     if !root.exists() {
+        check_cancel(cancel)?;
         return Ok(empty_list(normalized));
     }
     if !is_real_dir(&root) {
@@ -97,26 +107,32 @@ pub fn recovery_list(home: &Path) -> Result<AiRecoveryListV1, AiError> {
         ));
     }
     let mut bundles = Vec::new();
-    for entry in super::scan::read_dir_sorted(&root)
-        .map_err(|error| super::io_unavailable(error, "failed to read recovery bundles"))?
-    {
+    let read_error = |error| super::io_unavailable(error, "failed to read recovery bundles");
+    for entry in fs::read_dir(&root).map_err(read_error)? {
+        check_cancel(cancel)?;
+        let entry = entry.map_err(read_error)?;
         let Some(name) = super::scan::utf8_name(&entry) else {
             continue;
         };
         if name.starts_with('.') || !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
             continue;
         }
-        if let Ok(bundle) = load_bundle(&home, &name) {
-            bundles.push(AiRecoveryBundle {
-                id: bundle.manifest.id,
-                provider: bundle.manifest.provider,
-                class: bundle.manifest.class,
-                relative_path: bundle.manifest.relative_path,
-                content_sha256: bundle.manifest.content_sha256,
-            });
-        }
+        let bundle = match load_bundle(&home, &name, cancel) {
+            Ok(bundle) => bundle,
+            Err(error) if error.exit == super::AiExit::Canceled => return Err(error),
+            Err(_) => continue,
+        };
+        bundles.push(AiRecoveryBundle {
+            id: bundle.manifest.id,
+            provider: bundle.manifest.provider,
+            class: bundle.manifest.class,
+            relative_path: bundle.manifest.relative_path,
+            content_sha256: bundle.manifest.content_sha256,
+        });
     }
-    bundles.sort_by(|left, right| left.id.cmp(&right.id));
+    check_cancel(cancel)?;
+    bundles.sort_unstable_by(|left, right| left.id.cmp(&right.id));
+    check_cancel(cancel)?;
     Ok(AiRecoveryListV1 {
         schema: SCHEMA_RECOVERY_LIST.to_string(),
         version: 1,
@@ -127,10 +143,21 @@ pub fn recovery_list(home: &Path) -> Result<AiRecoveryListV1, AiError> {
 
 /// Build a restore plan. Does not copy bytes back.
 pub fn restore_plan(home: &Path, bundle_id: &str) -> Result<AiPlanV1, AiError> {
+    restore_plan_with_cancel(home, bundle_id, &NoopCancelObserver)
+}
+
+/// Verify a recovery bundle without issuing a restore plan on cancellation.
+pub fn restore_plan_with_cancel(
+    home: &Path,
+    bundle_id: &str,
+    cancel: &dyn CancelObserver,
+) -> Result<AiPlanV1, AiError> {
+    check_cancel(cancel)?;
     let home = require_home(home)?;
-    let bundle = load_bundle(&home, bundle_id)?;
-    verify_bundle(&bundle, &NoopCancelObserver)?;
-    let bundle_id = bundle.manifest.id.clone();
+    let bundle = load_bundle(&home, bundle_id, cancel)?;
+    verify_bundle(&bundle, cancel)?;
+    check_cancel(cancel)?;
+    let bundle_id = bundle.manifest.id;
     Ok(AiPlanV1 {
         schema: super::SCHEMA_PLAN.to_string(),
         version: 1,
@@ -138,13 +165,13 @@ pub fn restore_plan(home: &Path, bundle_id: &str) -> Result<AiPlanV1, AiError> {
         provider: bundle.manifest.provider,
         home: normalize_home(&home)?,
         class: bundle.manifest.class,
-        bundle_id: Some(bundle_id.clone()),
         targets: vec![AiPlanTarget {
             id: format!("restore:{bundle_id}"),
             relative_path: bundle.manifest.relative_path,
             content_sha256: bundle.manifest.content_sha256,
             action: "restore_bytes".to_string(),
         }],
+        bundle_id: Some(bundle_id),
         refused: Vec::new(),
     })
 }
@@ -158,7 +185,7 @@ pub(super) fn live_bundle_hash(
         .bundle_id
         .as_deref()
         .ok_or_else(|| AiError::usage("invalid_plan", "restore plan is missing its bundle"))?;
-    let bundle = load_bundle(&home, bundle_id)?;
+    let bundle = load_bundle(&home, bundle_id, cancel)?;
     verify_bundle(&bundle, cancel)?;
     if (plan.provider.versions_only() || bundle.manifest.provider.versions_only())
         && !(plan.provider == bundle.manifest.provider
@@ -299,7 +326,7 @@ fn execute_restore(plan: &AiPlanV1) -> Result<AiExecuteReportV1, AiError> {
         .bundle_id
         .as_deref()
         .ok_or_else(|| AiError::usage("invalid_plan", "restore plan is missing its bundle"))?;
-    let bundle = load_bundle(&home, bundle_id)?;
+    let bundle = load_bundle(&home, bundle_id, &NoopCancelObserver)?;
     verify_bundle(&bundle, &NoopCancelObserver)?;
     for target in &plan.targets {
         if target.content_sha256 != bundle.manifest.content_sha256 {
@@ -573,7 +600,12 @@ struct LoadedBundle {
     payload: PathBuf,
 }
 
-fn load_bundle(home: &Path, bundle_id: &str) -> Result<LoadedBundle, AiError> {
+fn load_bundle(
+    home: &Path,
+    bundle_id: &str,
+    cancel: &dyn CancelObserver,
+) -> Result<LoadedBundle, AiError> {
+    check_cancel(cancel)?;
     if !valid_bundle_id(bundle_id) {
         return Err(AiError::usage(
             "invalid_plan",
@@ -587,15 +619,29 @@ fn load_bundle(home: &Path, bundle_id: &str) -> Result<LoadedBundle, AiError> {
             "recovery bundle is unavailable",
         ));
     }
-    let manifest_bytes = fs::read(dir.join("manifest.json")).map_err(|_| {
-        AiError::unavailable("source_unavailable", "recovery bundle is unavailable")
-    })?;
+    let unavailable =
+        |_| AiError::unavailable("source_unavailable", "recovery bundle is unavailable");
+    let file = fs::File::open(dir.join("manifest.json")).map_err(unavailable)?;
+    let mut manifest_bytes = Vec::new();
+    const CHUNK: u64 = 64 * 1024;
+    loop {
+        check_cancel(cancel)?;
+        let read = (&file)
+            .take(CHUNK)
+            .read_to_end(&mut manifest_bytes)
+            .map_err(unavailable)?;
+        if read < CHUNK as usize {
+            break;
+        }
+    }
+    check_cancel(cancel)?;
     let manifest = serde_json::from_slice::<RecoveryManifest>(&manifest_bytes).map_err(|_| {
         AiError::stale(
             "restore_refused",
             "recovery bundle metadata is not the closed schema",
         )
     })?;
+    check_cancel(cancel)?;
     if manifest.version != 1 || manifest.schema != SCHEMA_RECOVERY || manifest.id != bundle_id {
         return Err(AiError::stale(
             "restore_refused",

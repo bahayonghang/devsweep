@@ -5323,8 +5323,8 @@ impl Session {
             return false;
         };
         let id = self.shell.begin_operation(OperationClass::ReadOnly);
-        self.start_mail(Kind::AiRecovery, id, move |_| {
-            let payload = match crate::clean::ai_recovery_list(&home) {
+        self.start_mail(Kind::AiRecovery, id, move |cancel| {
+            let payload = match crate::clean::ai_recovery_list(&home, cancel.as_ref()) {
                 Ok(list) => CleanAiRecoveryPayload {
                     list: Some(list),
                     error: None,
@@ -5349,16 +5349,15 @@ impl Session {
         };
         let bundle_id = bundle_id.into();
         let id = self.shell.begin_operation(OperationClass::ReadOnly);
-        let request_id = bundle_id.clone();
-        self.start_mail(Kind::AiRestore, id, move |_| {
-            let payload = match crate::clean::ai_restore_plan(&home, &request_id) {
+        self.start_mail(Kind::AiRestore, id, move |cancel| {
+            let payload = match crate::clean::ai_restore_plan(&home, &bundle_id, cancel.as_ref()) {
                 Ok(plan) => CleanAiRestorePayload {
-                    bundle_id: request_id.clone(),
+                    bundle_id,
                     plan: Some(plan),
                     error: None,
                 },
                 Err(error) => CleanAiRestorePayload {
-                    bundle_id: request_id.clone(),
+                    bundle_id,
                     plan: None,
                     error: Some(ai_failure(error)),
                 },
