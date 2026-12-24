@@ -650,10 +650,7 @@ impl ShellView {
         let workbench = self.session.clean_workbench();
         let phase = workbench.phase();
         let (title, icon) = if phase == CleanPhase::Scanning {
-            (
-                copy::clean_phase_scanning(locale, workbench.found_so_far()),
-                "search",
-            )
+            (workbench.scan_progress_label(locale), "search")
         } else {
             (copy::clean_phase_cleaning(locale).to_string(), "trash")
         };

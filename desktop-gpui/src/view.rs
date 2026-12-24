@@ -1746,7 +1746,7 @@ fn clean_phase_line(session: &Session) -> Option<String> {
                 Some(copy::clean_global_confirm(locale).to_string())
             }
         },
-        CleanPhase::Scanning => Some(copy::clean_phase_scanning(locale, workbench.found_so_far())),
+        CleanPhase::Scanning => Some(workbench.scan_progress_label(locale)),
         CleanPhase::Found => Some(if workbench.validating().is_some() {
             copy::pick(
                 locale,
@@ -4424,6 +4424,20 @@ mod tests {
         assert!(!group.contains("aria_selected"));
         assert!(!group.contains("aria_active_descendant"));
         assert!(source.contains("page.child(body).into_any_element(),\n            footer,"));
+    }
+
+    #[test]
+    fn clean_scan_status_keeps_the_count_when_the_provider_phase_has_no_snapshot() {
+        let mut session = Session::unbacked();
+        for (locale, projects, global) in [("en", "Project", "Global"), ("zh", "项目", "全局")] {
+            for (scene, phase) in [("scanning", projects), ("scanning-global", global)] {
+                assert!(session.install_clean_review_fixture(&format!("{locale}:{scene}")));
+                let status = clean_phase_line(&session).unwrap();
+                assert!(status.contains(phase) && status.contains('3'), "{status}");
+                assert!(!status.contains('%'));
+                assert!(session.clean_workbench().rows().is_empty());
+            }
+        }
     }
 
     #[test]

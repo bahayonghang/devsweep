@@ -52,6 +52,9 @@ preview snapshot; view code only projects that state.
   start every row unchecked. Preview and confirmed dispatch recheck the
   folder and file identities, both times, MSI content and occupancy. Apply
   ordinary root and user protections to the move.
+- Publish the current scan phase even without a partial snapshot. Keep the
+  highest cumulative discovery count for that scan. Redraw on either change,
+  not on duplicate observations. A new scan owns a new progress slot.
 - Command and InspectOnly targets remain visible as review-only. Exclude them
   from recommended recycle capacity and every selection path, including row,
   group, recommended selection, saved preview and execution. Preserve their
@@ -93,11 +96,13 @@ preview snapshot; view code only projects that state.
   semantics to these Toggle controls or make the focused node its own active
   descendant. Verify Mixed as native UIA Indeterminate, not only a painted dash.
 - `DEVSWEEP_CLEAN_REVIEW_FIXTURE` is an optional explicit native review hook.
-  Its closed value is `<en|zh>:<empty|landing|session|missing|long|scanning|scanned|review|inherited|pages|previewed|complete|mixed|canceled|audit-failed|results-pages>`,
+  Its closed value is `<en|zh>:<empty|landing|session|missing|long|scanning|scanning-global|scanned|review|inherited|pages|previewed|complete|mixed|canceled|audit-failed|results-pages>`,
   optionally followed by `:100`, `:110` or `:125` for text scale. `landing`
   has one saved path, `empty` none, `session` a temporary path, `missing`
   an unavailable path, and `long` two paths including a long Unicode name.
   These scenes never probe their synthetic paths or offer home suggestions.
+  `scanning-global` enters global discovery without a new snapshot after
+  observing three project targets.
   `inherited` shows the first Windows target covered by a protected parent.
   `pages` and `results-pages` provide 100 synthetic review and result rows,
   respectively, for checking page ranges, real focus and disabled endpoints.

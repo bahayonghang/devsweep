@@ -80,6 +80,8 @@ confirm the combined scan. **Global caches** also needs confirmation. Consent
 is for one scan: rescanning **All** returns to projects only. Neither option
 includes **Downloads**. AI tools are a separate view, not part of any scope.
 
+During a scan, Clean shows the current phase and the number of targets found so far. When a combined scan switches to global caches, that number still includes the project targets. You can select targets only after the report arrives.
+
 ### AI tools on desktop
 
 The desktop app never substitutes a personal profile. To use this view, set

@@ -25,13 +25,29 @@ use devsweep_core::{
     },
     plan::validate_plan,
     process::{CancelObserver as _, FlagCancelObserver},
-    scan::{ScanOptions, ScanReportRunOutcome, Sweeper},
+    scan::{ScanOptions, ScanPhase, ScanReportRunOutcome, Sweeper},
 };
 
 use crate::{
     copy::{self, Locale},
     shell::CleanOutcomeNotice,
 };
+
+/// Coalesced observation only. Core may publish a phase without a snapshot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CleanScanProgress {
+    phase: Option<ScanPhase>,
+    found: usize,
+}
+
+impl CleanScanProgress {
+    fn observe(&mut self, phase: ScanPhase, count: Option<usize>) {
+        self.phase = Some(phase);
+        if let Some(count) = count {
+            self.found = self.found.max(count);
+        }
+    }
+}
 
 /// Ordered Clean review phases. Rendering never starts a scan or an execution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -639,7 +655,7 @@ pub struct CleanWorkbench {
     validating: Option<u64>,
     moving_digest: Option<String>,
     sort: CleanSort,
-    found_so_far: usize,
+    progress: CleanScanProgress,
     preview: Option<CleanPreview>,
     notice: Option<CleanOutcomeNotice>,
     failure_detail: Option<String>,
@@ -681,7 +697,7 @@ impl CleanWorkbench {
             validating: None,
             moving_digest: None,
             sort: CleanSort::ReportOrder,
-            found_so_far: 0,
+            progress: CleanScanProgress::default(),
             preview: None,
             notice: None,
             failure_detail: None,
@@ -1104,7 +1120,19 @@ impl CleanWorkbench {
     }
 
     pub fn found_so_far(&self) -> usize {
-        self.found_so_far
+        self.progress.found
+    }
+
+    pub fn scan_progress_label(&self, locale: Locale) -> String {
+        let stage = match self.progress.phase {
+            Some(ScanPhase::Projects) => copy::clean_scope_project(locale),
+            Some(ScanPhase::Global) => copy::clean_scope_global(locale),
+            None if self.selected_scope == CleanScope::Downloads => {
+                copy::pick(locale, "Downloads", "下载目录")
+            }
+            None => copy::pick(locale, "Starting scan", "正在启动扫描"),
+        };
+        copy::clean_phase_scanning(locale, stage, self.found_so_far())
     }
 
     pub fn preview(&self) -> Option<&CleanPreview> {
@@ -1152,7 +1180,7 @@ impl CleanWorkbench {
         self.failure_detail = None;
         self.result_counts = None;
         self.execution = None;
-        self.found_so_far = 0;
+        self.progress = CleanScanProgress::default();
     }
 
     pub fn failure_detail(&self) -> Option<&str> {
@@ -1231,17 +1259,18 @@ impl CleanWorkbench {
         self.failure_detail = None;
         self.result_counts = None;
         self.execution = None;
-        self.found_so_far = 0;
+        self.progress = CleanScanProgress::default();
         self.last_scope = Some(scope);
         self.reviewing = false;
         self.effective_scope = Some(scope);
     }
 
-    /// Latest in-flight discovery count. Older counts never move backwards.
-    pub fn on_scan_progress(&mut self, found: usize) {
-        if self.phase == CleanPhase::Scanning {
-            self.found_so_far = self.found_so_far.max(found);
+    pub(crate) fn on_scan_progress(&mut self, latest: CleanScanProgress) -> bool {
+        if self.phase != CleanPhase::Scanning || self.progress == latest {
+            return false;
         }
+        self.progress = latest;
+        true
     }
 
     /// Applies one accepted or failed scan payload and derives the phase.
@@ -1260,7 +1289,10 @@ impl CleanWorkbench {
         self.retire_preview();
         self.result_counts = None;
         self.execution = None;
-        self.found_so_far = self.rows.len();
+        self.progress = CleanScanProgress {
+            phase: None,
+            found: self.rows.len(),
+        };
         let has_rows = !self.rows.is_empty();
         match outcome {
             CleanScanOutcome::Completed if has_rows => {
@@ -1673,6 +1705,7 @@ impl CleanWorkbench {
             state,
             "landing"
                 | "scanning"
+                | "scanning-global"
                 | "scanned"
                 | "review"
                 | "inherited"
@@ -1733,9 +1766,18 @@ impl CleanWorkbench {
         });
         self.last_scope = Some(CleanScope::Project);
         self.effective_scope = Some(CleanScope::Project);
-        if state == "scanning" {
-            self.on_scan_started(CleanScope::Project);
-            self.on_scan_progress(3);
+        if matches!(state, "scanning" | "scanning-global") {
+            self.on_scan_started(if state == "scanning-global" {
+                CleanScope::All
+            } else {
+                CleanScope::Project
+            });
+            let mut progress = CleanScanProgress::default();
+            progress.observe(ScanPhase::Projects, Some(3));
+            if state == "scanning-global" {
+                progress.observe(ScanPhase::Global, None);
+            }
+            self.on_scan_progress(progress);
         } else if matches!(state, "pages" | "inherited") {
             if state == "inherited" {
                 self.set_protected_paths(vec!["C:/review-fixture/project-0".into()]);
@@ -1894,18 +1936,21 @@ pub fn bounded_detail(text: &str) -> String {
 /// Runs one worker scan through the shared core scan service.
 ///
 /// The caller decides the scope; global scope requires an explicit user
-/// confirmation before this is invoked. Progress reports the observed count.
-pub fn scan_clean_rows(
+/// confirmation before this is invoked. No plan enters the progress channel.
+pub(crate) fn scan_clean_rows(
     options: &ScanOptions,
     cancel: &Arc<FlagCancelObserver>,
-    on_progress: &mut dyn FnMut(usize),
+    on_progress: &mut dyn FnMut(CleanScanProgress),
 ) -> CleanScanPayload {
+    let mut latest = CleanScanProgress::default();
     let run = Sweeper::default().full_scan_report_run_with_cancel(
         options,
         &mut |progress| {
-            if let Some(partial) = progress.partial.as_ref() {
-                on_progress(partial.targets.len());
-            }
+            latest.observe(
+                progress.phase,
+                progress.partial.as_ref().map(|plan| plan.targets.len()),
+            );
+            on_progress(latest);
         },
         Some(cancel),
     );
@@ -2145,22 +2190,29 @@ mod tests {
     #[test]
     fn scan_progress_only_moves_forward_while_scanning() {
         let mut workbench = CleanWorkbench::new();
-        workbench.on_scan_progress(5);
+        let mut latest = CleanScanProgress::default();
+        latest.observe(ScanPhase::Projects, Some(5));
+        assert!(!workbench.on_scan_progress(latest));
         assert_eq!(workbench.found_so_far(), 0);
-        workbench.on_scan_started(CleanScope::Project);
+        workbench.on_scan_started(CleanScope::All);
         assert!(workbench.rows().is_empty());
         assert!(workbench.start_validation(1).is_none());
         assert_eq!(workbench.phase(), CleanPhase::Scanning);
-        workbench.on_scan_progress(5);
-        workbench.on_scan_progress(2);
+        assert!(workbench.on_scan_progress(latest));
+        latest.observe(ScanPhase::Projects, Some(2));
+        assert!(!workbench.on_scan_progress(latest));
+        latest.observe(ScanPhase::Global, None);
+        assert!(workbench.on_scan_progress(latest));
         assert_eq!(workbench.found_so_far(), 5);
+        assert!(workbench.scan_progress_label(Locale::En).contains("Global"));
         workbench.on_scan_result(CleanScanPayload {
             rows: Vec::new(),
             plan: None,
             outcome: CleanScanOutcome::Completed,
             detail: None,
         });
-        workbench.on_scan_progress(99);
+        latest.observe(ScanPhase::Global, Some(99));
+        assert!(!workbench.on_scan_progress(latest));
         assert_eq!(workbench.phase(), CleanPhase::AllClean);
         assert_eq!(workbench.found_so_far(), 0);
     }
@@ -3404,6 +3456,7 @@ mod tests {
             "results-pages",
             "landing",
             "scanning",
+            "scanning-global",
             "scanned",
             "review",
             "inherited",

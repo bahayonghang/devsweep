@@ -21,13 +21,12 @@ pub(crate) use confirmation::Confirmation;
 pub(crate) use optimize_batch::{BatchDelivery, BatchError, BatchJob, BatchState};
 use workers::{Fault, Kind, Workers};
 
+#[cfg(all(test, windows))]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
     thread,
 };
 
@@ -40,7 +39,7 @@ use crate::{
     },
     clean_workbench::{
         CleanExecutePayload, CleanExecutionStart, CleanLandingPrompt, CleanPhase, CleanScanPayload,
-        CleanScope, CleanWorkbench, execute_clean_plan, scan_clean_rows,
+        CleanScanProgress, CleanScope, CleanWorkbench, execute_clean_plan, scan_clean_rows,
     },
     copy::{Locale, StoreName},
     host_review::{self, ActionExecutor, HostReview, Intent as HostIntent, Phase as HostPhase},
@@ -1396,8 +1395,7 @@ pub struct Session {
     clean_cancel: Option<Arc<FlagCancelObserver>>,
     /// Out-of-band scan progress. Progress never occupies the mailbox, so the
     /// only event a woken drain can observe is a terminal payload.
-    clean_progress: Option<Arc<AtomicUsize>>,
-    clean_progress_seen: usize,
+    clean_progress: Option<Arc<Mutex<CleanScanProgress>>>,
     protection: protection::Protection,
     history_job: Option<u64>,
     /// When true (the running window), slow read-only work is queued as
@@ -1876,7 +1874,6 @@ impl Session {
             ai_window: false,
             clean_cancel: None,
             clean_progress: None,
-            clean_progress_seen: 0,
             protection: protection::Protection::default(),
             history_job: None,
             diagnostics: None,
@@ -5586,9 +5583,8 @@ impl Session {
                 scope
             });
         self.refresh_clean_row_ids();
-        let progress = Arc::new(AtomicUsize::new(0));
+        let progress = Arc::new(Mutex::new(CleanScanProgress::default()));
         self.clean_progress = Some(Arc::clone(&progress));
-        self.clean_progress_seen = 0;
         self.start_mail(Kind::CleanScan, id, move |cancel| {
             if scope == CleanScope::Downloads {
                 return MailEvent::CleanScan {
@@ -5596,8 +5592,8 @@ impl Session {
                     payload: crate::clean_workbench::scan_download_rows(&cancel),
                 };
             }
-            let payload = scan_clean_rows(&options, &cancel, &mut |found| {
-                progress.fetch_max(found, Ordering::Relaxed);
+            let payload = scan_clean_rows(&options, &cancel, &mut |latest| {
+                *progress.lock().unwrap() = latest;
             });
             MailEvent::CleanScan { id, payload }
         })
@@ -5685,19 +5681,13 @@ impl Session {
         self.shell.set_row_ids(Mode::Clean, ids);
     }
 
-    /// Samples the out-of-band scan progress into the workbench. Reports
-    /// whether the observed discovery count changed.
+    /// Each launch owns a distinct slot. A phase change alone needs a redraw.
     fn sync_clean_progress(&mut self) -> bool {
         let Some(progress) = self.clean_progress.as_ref() else {
             return false;
         };
-        let found = progress.load(Ordering::Relaxed);
-        if found == self.clean_progress_seen {
-            return false;
-        }
-        self.clean_progress_seen = found;
-        self.clean.on_scan_progress(found);
-        true
+        let latest = *progress.lock().unwrap();
+        self.clean.on_scan_progress(latest)
     }
 
     fn finish_clean(&mut self, id: u64) {
@@ -5706,7 +5696,6 @@ impl Session {
         }
         self.clean_cancel = None;
         self.clean_progress = None;
-        self.clean_progress_seen = 0;
         self.shell.finish_operation(id);
     }
 
