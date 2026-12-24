@@ -652,9 +652,10 @@ native caption targets are optical or system geometry, not text spacing.
   below at narrow widths. Wrap long evidence and scroll without covering
   the review bar. Keep the same layout when an icon arrives or fails.
 - Distinguish the cursor, the inspected identity and checked updates. Switching
-  tasks restores the list, not permission to act. Show source restrictions
-  and missing observations in words. Never treat a failed read as zero apps.
-  Only the shared host review confirms a change.
+  tasks restores the list, not permission to act. Keep the Uninstall text
+  rows already shown while the remaining sources load, even across tabs.
+  Show source restrictions and missing observations in words. Never treat
+  a failed read as zero apps. Only the shared host review confirms a change.
 
 ### Settings and supporting evidence
 

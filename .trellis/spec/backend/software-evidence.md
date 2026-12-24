@@ -92,9 +92,12 @@ in identity/automation fields. Unknown size is not zero.
 
 The desktop keeps a bounded workspace per Uninstall, Updates and Startup tab.
 Park observations, match order, range, cursor and checks, never a pending
-confirmation or a running read. A return to an unfinished read starts a new
-generation. Wait for the last source before declaring a focused identity
-missing. Keep focus on a visible neighbour if one remains, but never transfer
+confirmation. Once Uninstall publishes rows, keep its read generation across
+tab changes. Drain the remaining sources before its terminal on return.
+Do not deliver either to a different tab. Retire unpublished reads and start
+a new generation on return. Wait for the last source before declaring a
+focused identity missing. Keep focus on a visible neighbour if one remains,
+but never transfer
 the old selection or authority. Retain update checks only for identical
 package, source and installed/target versions. Conflicting provider matches
 are for inspection only.

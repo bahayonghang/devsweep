@@ -112,7 +112,7 @@ fn refresh_retires_the_missing_identity_and_reports_failure_instead_of_an_empty_
     session.enable_background_jobs();
     session.select_mode_row(Mode::Software, &id);
     session.software_refresh();
-    let generation = session.software_job.unwrap();
+    let generation = session.software_read.as_ref().unwrap().generation;
     let mut after = inventory(2);
     after.entries.remove(0);
     after.entries[0].display_name = Some("Evidence Fixture".into());
@@ -136,7 +136,7 @@ fn refresh_retires_the_missing_identity_and_reports_failure_instead_of_an_empty_
     assert!(session.confirmation().is_none());
     session.software_refresh();
     assert!(session.apply_job(JobResult::SoftwareHost {
-        generation: session.software_job.unwrap(),
+        generation: session.software_read.as_ref().unwrap().generation,
         load: Some(SoftwareHostLoad::Inventory(Err("access_denied".into()))),
     }));
     let failure = session.software_review().lines().join(" ");
@@ -210,6 +210,65 @@ fn software_inventory_keeps_arrived_rows_when_another_source_fails() {
             .contains(crate::copy::software_empty_title(Locale::En))
     );
     assert!(review.begin_related(&id, Locale::En).is_some());
+}
+
+#[test]
+fn partial_inventory_survives_tab_switches_and_finishes_only_in_its_own_tab() {
+    use crate::{software_review::SoftwareHostLoad, workbench::SoftwareSegment};
+    let mut session = Session::unbacked();
+    session.enable_background_jobs();
+    session.show_mode(Mode::Software);
+    let BackgroundJob::SoftwareHost {
+        generation,
+        progress,
+        ..
+    } = session.take_jobs().pop().unwrap()
+    else {
+        panic!("expected inventory");
+    };
+    let first = inventory(1);
+    let id = first.entries[0].id.clone();
+    progress
+        .send(SoftwareHostLoad::Inventory(Ok(first)))
+        .unwrap();
+    assert_eq!(session.drain_mail().applied, 1);
+    session.select_mode_row(Mode::Software, &id);
+
+    session.software_open_segment(SoftwareSegment::Startup);
+    session.software_open_segment(SoftwareSegment::Uninstall);
+    assert_eq!(
+        session.shell().visible_row_ids(Mode::Software),
+        std::slice::from_ref(&id)
+    );
+    assert_eq!(
+        session.shell().focused_row(Mode::Software),
+        Some(id.as_str())
+    );
+    assert!(session.software_review().loading());
+    assert!(session.take_jobs().is_empty());
+
+    session.software_open_segment(SoftwareSegment::Startup);
+    let mut last = inventory(2);
+    last.entries.remove(0);
+    seal_inventory(&mut last).unwrap();
+    progress.send(SoftwareHostLoad::Inventory(Ok(last))).unwrap();
+    progress
+        .send(SoftwareHostLoad::Inventory(Err("MSI: access_denied".into())))
+        .unwrap();
+    assert!(session.apply_job(JobResult::SoftwareHost {
+        generation,
+        load: Some(SoftwareHostLoad::InventoryFinished),
+    }));
+    assert!(session.software_review().loading());
+    assert!(session.shell().visible_row_ids(Mode::Software).is_empty());
+
+    session.software_open_segment(SoftwareSegment::Uninstall);
+    assert!(!session.software_review().loading());
+    assert_eq!(session.shell().visible_row_ids(Mode::Software).len(), 2);
+    assert_eq!(session.shell().selection(Mode::Software), Some(id.as_str()));
+    assert!(session.software_review().incomplete());
+    assert!(session.confirmation().is_none());
+    assert!(!session.background_busy());
 }
 
 #[test]
