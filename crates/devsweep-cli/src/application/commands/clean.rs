@@ -105,7 +105,7 @@ fn run_scan(command: &CleanScanCommand, locale: Locale, cli: &Cli) -> Result<(),
 }
 
 fn run_plan(command: &CleanPlanCommand, locale: Locale) -> Result<(), ApplicationError> {
-    let observation = load_scan_report(&command.observation)?;
+    let observation = load_scan_report(&command.observation, locale)?;
     // Borrow the argument strings and move only requested observations into the index.
     let mut requested = HashMap::with_capacity(command.select.len());
     for id in &command.select {
@@ -264,11 +264,28 @@ fn run_execute(
     Ok(())
 }
 
-fn load_scan_report(path: &Path) -> Result<ScanReport, ApplicationError> {
+fn load_scan_report(path: &Path, locale: Locale) -> Result<ScanReport, ApplicationError> {
+    let failed = |code, key: &str, values: &[(&str, &str)]| match presentation::render(
+        locale, key, values, None,
+    ) {
+        Ok(message) => ApplicationError::failed(code, message),
+        Err(error) => ApplicationError::failed("catalogue_render_failed", error.to_string()),
+    };
+    let invalid_report = |key: &str| {
+        failed(
+            "invalid_observation",
+            key,
+            &[("path", &path.to_string_lossy())],
+        )
+    };
     let bytes = fs::read(path).map_err(|error| {
-        ApplicationError::failed(
+        failed(
             "observation_read_failed",
-            format!("failed to read {}: {error}", path.display()),
+            "clean.v1.error.scan_read",
+            &[
+                ("path", &path.to_string_lossy()),
+                ("detail", &error.to_string()),
+            ],
         )
     })?;
     // Serde also accepts positional arrays for structs. Require an object for
@@ -308,13 +325,22 @@ fn load_scan_report(path: &Path) -> Result<ScanReport, ApplicationError> {
         _error: (),
     }
 
-    let invalid = |detail: &str| {
-        ApplicationError::failed(
+    let decode_error = |error: serde_json::Error| {
+        let key = if error.is_data() {
+            "clean.v1.error.scan_structure"
+        } else {
+            "clean.v1.error.scan_json"
+        };
+        failed(
             "invalid_observation",
-            format!("failed to decode observation {}: {detail}", path.display()),
+            key,
+            &[
+                ("path", &path.to_string_lossy()),
+                ("line", &error.line().to_string()),
+                ("column", &error.column().to_string()),
+            ],
         )
     };
-    let decode_error = |error: serde_json::Error| invalid(&error.to_string());
     // The two closed objects have disjoint keys. Peek only at the first key,
     // then decode the entire document once, without retrying the other format.
     #[derive(serde::Deserialize)]
@@ -326,10 +352,11 @@ fn load_scan_report(path: &Path) -> Result<ScanReport, ApplicationError> {
         Envelope,
     }
     let Some(fields) = bytes.trim_ascii_start().strip_prefix(b"{") else {
-        return Err(invalid("expected a scan report or a clean.scan V1 object"));
+        return Err(invalid_report("clean.v1.error.scan_object"));
     };
     let mut header = serde_json::Deserializer::from_slice(fields);
-    let first: FirstKey = serde::Deserialize::deserialize(&mut header).map_err(decode_error)?;
+    let first: FirstKey = serde::Deserialize::deserialize(&mut header)
+        .map_err(|_| invalid_report("clean.v1.error.scan_object"))?;
     let report = if matches!(first, FirstKey::Report) {
         serde_json::from_slice(&bytes).map_err(decode_error)?
     } else {
@@ -343,23 +370,25 @@ fn load_scan_report(path: &Path) -> Result<ScanReport, ApplicationError> {
             || envelope.command != "clean.scan"
             || envelope.outcome != expected
         {
-            return Err(invalid("expected a matching clean.scan V1 envelope"));
+            return Err(invalid_report("clean.v1.error.scan_envelope"));
         }
         envelope.data
     };
     if !report.has_supported_version() {
-        return Err(invalid(&format!(
-            "unsupported scan report version {}",
-            report.version
-        )));
+        return Err(failed(
+            "invalid_observation",
+            "clean.v1.error.scan_version",
+            &[
+                ("path", &path.to_string_lossy()),
+                ("version", &report.version.to_string()),
+            ],
+        ));
     }
     if report.plan.version != CLEANUP_PLAN_VERSION {
-        return Err(ApplicationError::failed(
+        return Err(failed(
             "invalid_plan",
-            format!(
-                "unsupported cleanup plan version {}; re-run `devsweep clean scan` and `devsweep clean plan`",
-                report.plan.version
-            ),
+            "clean.v1.error.plan_version",
+            &[("version", &report.plan.version.to_string())],
         ));
     }
     let mut ids = HashSet::with_capacity(report.plan.targets.len());
@@ -367,27 +396,26 @@ fn load_scan_report(path: &Path) -> Result<ScanReport, ApplicationError> {
     for target in &report.plan.targets {
         let id = target.id.as_str();
         if id.trim().is_empty() {
-            return Err(invalid("cleanup target id must not be empty"));
+            return Err(invalid_report("clean.v1.error.empty_target_id"));
         }
         if !ids.insert(id) {
-            return Err(ApplicationError::failed(
+            return Err(failed(
                 "ambiguous_target",
-                format!("multiple observations for cleanup target: {id}"),
+                "clean.v1.error.ambiguous_target",
+                &[("id", id)],
             ));
         }
         totals.record_size(target.estimated_bytes, target.size_complete);
     }
     if report.health.totals != totals {
-        return Err(invalid("scan totals do not match target measurements"));
+        return Err(invalid_report("clean.v1.error.scan_totals"));
     }
     if report.health.is_complete()
         && (totals.unknown_target_count != 0
             || totals.partial_lower_bound_bytes != 0
             || !report.health.diagnostics.is_empty())
     {
-        return Err(invalid(
-            "complete scan contains incomplete measurements or diagnostics",
-        ));
+        return Err(invalid_report("clean.v1.error.scan_health"));
     }
     Ok(report)
 }

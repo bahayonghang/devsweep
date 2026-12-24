@@ -172,7 +172,7 @@ pub(super) fn run(
     command: &CleanReviewCommand,
     locale: Locale,
 ) -> Result<(), ApplicationError> {
-    let report = super::load_scan_report(&command.observation)?;
+    let report = super::load_scan_report(&command.observation, locale)?;
     let page = Page::select(&report, command)?;
     let complete = report.health.is_complete();
     if cli.result_format() == ResultFormat::Human {

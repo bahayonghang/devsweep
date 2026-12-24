@@ -2006,6 +2006,8 @@ pub fn software_version_label(locale: Locale, version: &str) -> String {
     }
 }
 
+pub(crate) const SOFTWARE_IDENTITY_CHANGED: &str = "software_identity_changed";
+
 /// A Software review line as shown on the page. The review model keeps
 /// failures as `code: detail`, where the detail is the core error's English
 /// text. English shows the line as it is. zh-CN shows a sentence for the code
@@ -2013,6 +2015,14 @@ pub fn software_version_label(locale: Locale, version: &str) -> String {
 /// detail is one; an English sentence detail stays in the model and the text
 /// projection. Lines without a known code pass through.
 pub fn software_review_line(locale: Locale, line: &str) -> String {
+    if line == SOFTWARE_IDENTITY_CHANGED {
+        return pick(
+            locale,
+            "A previous item is no longer in these results or its version changed. Review the current list.",
+            "本次结果中找不到原条目，或版本已变化。请重新核对当前列表。",
+        )
+        .into();
+    }
     if locale == Locale::En {
         return line.to_string();
     }
