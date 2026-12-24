@@ -2,10 +2,13 @@
 //! selection. Recycle reports that selection only; it does not delete, move,
 //! or preview.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{Arc, OnceLock},
+};
 
 use devsweep_core::analysis::{
-    AnalyzeEvidence, AnalyzeNodeKind, AnalyzeNodeV1, AnalyzeWarningClass,
+    AnalyzeEvidence, AnalyzeNodeKind, AnalyzeNodeV1, AnalyzeSnapshotV1, AnalyzeWarningClass,
 };
 
 /// Face word shown for one snapshot node.
@@ -30,7 +33,9 @@ impl NodeFace {
 /// not walk a filesystem.
 #[derive(Clone, Debug)]
 pub struct AnalyzeBoard {
-    nodes: Arc<[AnalyzeNodeV1]>,
+    snapshot: Arc<AnalyzeSnapshotV1>,
+    sparse: HashMap<u32, usize>,
+    selected_bytes: OnceLock<u64>,
     selection: Option<u32>,
     checked: BTreeSet<u32>,
     clean_ancestors: Arc<BTreeSet<u32>>,
@@ -39,9 +44,15 @@ pub struct AnalyzeBoard {
 
 impl AnalyzeBoard {
     #[must_use]
-    pub fn new(nodes: Vec<AnalyzeNodeV1>) -> Self {
+    pub fn new(snapshot: Arc<AnalyzeSnapshotV1>) -> Self {
         let mut clean_ancestors = BTreeSet::new();
-        for node in nodes.iter().rev() {
+        let mut sparse = HashMap::new();
+        for (index, node) in snapshot.nodes.iter().enumerate().rev() {
+            // Dense walker ids need no index. Sparse ids must not trigger
+            // a full snapshot scan for each visible row.
+            if node.id as usize != index {
+                sparse.insert(node.id, index);
+            }
             if (node.clean_rule_id.is_some() || clean_ancestors.contains(&node.id))
                 && let Some(parent) = node.parent_id
             {
@@ -50,7 +61,9 @@ impl AnalyzeBoard {
         }
         Self {
             clean_ancestors: Arc::new(clean_ancestors),
-            nodes: nodes.into(),
+            snapshot,
+            sparse,
+            selected_bytes: OnceLock::new(),
             selection: None,
             checked: BTreeSet::new(),
             anchor: None,
@@ -108,10 +121,11 @@ impl AnalyzeBoard {
     }
 
     pub fn node(&self, id: u32) -> Option<&AnalyzeNodeV1> {
-        self.nodes
+        let nodes = &self.snapshot.nodes;
+        nodes
             .get(id as usize)
             .filter(|node| node.id == id)
-            .or_else(|| self.nodes.iter().find(|node| node.id == id))
+            .or_else(|| self.sparse.get(&id).map(|&index| &nodes[index]))
     }
 
     pub fn eligible(&self, id: u32) -> bool {
@@ -134,6 +148,7 @@ impl AnalyzeBoard {
         if self.node(id).is_some() {
             self.selection = Some(id);
             self.anchor = Some(id);
+            self.selected_bytes.take();
             self.checked.clear();
             if self.eligible(id) {
                 self.checked.insert(id);
@@ -145,6 +160,7 @@ impl AnalyzeBoard {
         if self.eligible(id) {
             self.selection = Some(id);
             self.anchor = Some(id);
+            self.selected_bytes.take();
             if !self.checked.remove(&id) {
                 self.checked.insert(id);
             }
@@ -171,30 +187,33 @@ impl AnalyzeBoard {
         if self.checked == next {
             return false;
         }
+        self.selected_bytes.take();
         self.checked = next;
         true
     }
 
     /// Count overlapping directories once when displaying selected logical bytes.
     pub fn selected_bytes(&self) -> u64 {
-        self.checked
-            .iter()
-            .filter_map(|id| self.node(*id))
-            .filter(|node| {
-                let mut parent = node.parent_id;
-                while let Some(id) = parent {
-                    if self.checked.contains(&id) {
-                        return false;
+        *self.selected_bytes.get_or_init(|| {
+            self.checked
+                .iter()
+                .filter_map(|id| self.node(*id))
+                .filter(|node| {
+                    let mut parent = node.parent_id;
+                    while let Some(id) = parent {
+                        if self.checked.contains(&id) {
+                            return false;
+                        }
+                        parent = self.node(id).and_then(|ancestor| ancestor.parent_id);
                     }
-                    parent = self.node(id).and_then(|ancestor| ancestor.parent_id);
-                }
-                true
-            })
-            .fold(0u64, |sum, node| sum.saturating_add(node.bytes))
+                    true
+                })
+                .fold(0u64, |sum, node| sum.saturating_add(node.bytes))
+        })
     }
 
     fn node_ids(&self) -> Vec<u32> {
-        self.nodes.iter().map(|node| node.id).collect()
+        self.snapshot.nodes.iter().map(|node| node.id).collect()
     }
 }
 
@@ -264,6 +283,7 @@ pub struct Projection {
 impl Projection {
     pub fn folder(board: &AnalyzeBoard, parent: u32) -> Self {
         let mut children: Vec<_> = board
+            .snapshot
             .nodes
             .iter()
             .filter(|node| node.parent_id == Some(parent))
@@ -441,7 +461,18 @@ mod tests {
             Vec::new(),
         );
 
-        let mut board = AnalyzeBoard::new(vec![empty, unreadable, present]);
+        let mut board = AnalyzeBoard::new(Arc::new(AnalyzeSnapshotV1 {
+            version: 1,
+            root: devsweep_core::analysis::AnalyzeRootIdentity {
+                input: "root".into(),
+                normalized: "root".into(),
+                volume: "test".into(),
+            },
+            nodes: vec![empty, unreadable, present],
+            warnings: vec![],
+            completeness: devsweep_core::analysis::AnalyzeCompleteness::Complete,
+            accounted_owned_bytes: 0,
+        }));
         assert_eq!(board.list_ids(), vec![empty_id, unreadable_id, file_id]);
 
         board.select_from_list(empty_id);
@@ -537,7 +568,7 @@ mod tests {
             .expect("complete keep.bin file node");
         let file_id = file_node.id;
 
-        let mut board = AnalyzeBoard::new(snapshot.nodes.clone());
+        let mut board = AnalyzeBoard::new(Arc::new(snapshot));
         board.select_from_list(file_id);
         assert_eq!(board.recycle_ids(), vec![file_id]);
 
@@ -614,7 +645,7 @@ mod tests {
             .expect("complete keep.bin file node");
         let file_id = file_node.id;
 
-        let mut board = AnalyzeBoard::new(snapshot.nodes.clone());
+        let mut board = AnalyzeBoard::new(Arc::new(snapshot));
         board.select_from_list(file_id);
         assert_eq!(board.recycle_ids(), vec![file_id]);
 

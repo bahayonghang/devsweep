@@ -186,6 +186,26 @@ fn analyze_navigation_follows_the_list_past_the_map_and_the_old_cutoff() {
 }
 
 #[test]
+fn checked_capacity_tracks_node_identity_and_does_not_double_count_descendants() {
+    let mut session = open();
+    let mib = 1024 * 1024;
+    session.analyze_mark(1, false);
+    assert_eq!(session.analyze_board().unwrap().selected_bytes(), 203 * mib);
+    session.activate_mode_row(Mode::Analyze, "1");
+    session.analyze_mark(206, false);
+    assert_eq!(session.analyze_board().unwrap().checked_count(), 2);
+    assert_eq!(session.analyze_board().unwrap().selected_bytes(), 203 * mib);
+    session.analyze_go_up();
+    session.analyze_mark(4, false);
+    assert_eq!(session.analyze_board().unwrap().selected_bytes(), 403 * mib);
+    session.analyze_mark(5, true);
+    assert_eq!(session.analyze_board().unwrap().recycle_ids(), [4, 5]);
+    assert_eq!(session.analyze_board().unwrap().selected_bytes(), 399 * mib);
+    session.analyze_select(5);
+    assert_eq!(session.analyze_board().unwrap().selected_bytes(), 199 * mib);
+}
+
+#[test]
 fn analyze_navigation_keeps_the_checked_set_across_folders_and_ranking() {
     let mut session = open();
     session.analyze_mark(4, false);

@@ -1816,9 +1816,9 @@ pub fn analyze_treemap_title(locale: Locale) -> &'static str {
 pub fn analyze_treemap_description(locale: Locale) -> &'static str {
     match locale {
         Locale::En => {
-            "Rectangle area represents only observed lower-bound bytes. Unknown-size entries appear in the list only."
+            "Area uses the positive sizes shown, including lower bounds. Zero and unknown sizes stay in the list."
         }
-        Locale::ZhCn => "矩形面积仅表示已观测的容量下限；容量未知的条目只在列表中显示。",
+        Locale::ZhCn => "面积按图中正数容量（含下界）计算，零值和未知项保留在列表中。",
     }
 }
 

@@ -94,7 +94,8 @@ impl AnalyzeWindow {
     }
 
     pub(crate) fn from_snapshot(snapshot: AnalyzeSnapshotV1) -> Result<Self, String> {
-        let board = AnalyzeBoard::new(snapshot.nodes.clone());
+        let snapshot = Arc::new(snapshot);
+        let board = AnalyzeBoard::new(snapshot.clone());
         let parent_id = snapshot.root_node().map(|node| node.id).unwrap_or(0);
         let largest = devsweep_core::analysis::largest_analyze_files(
             &snapshot,
@@ -115,7 +116,7 @@ impl AnalyzeWindow {
             largest,
             largest_active: false,
             explanation: None,
-            snapshot: Arc::new(snapshot),
+            snapshot,
             comparison_generation: 0,
             comparison: None,
             board,
@@ -554,20 +555,13 @@ impl AnalyzeWindow {
 pub fn window_lines(window: &AnalyzeWindow, locale: Locale, visible: &[String]) -> Vec<String> {
     let mut lines = Vec::new();
     let selected = window.board.list_selection();
-    let ids: Vec<u32> = if visible.is_empty() {
-        window.board.list_ids()
-    } else {
-        visible.iter().filter_map(|id| id.parse().ok()).collect()
-    };
-    for id in ids {
+    for id in visible.iter().filter_map(|id| id.parse().ok()) {
         let Some(face) = window.board.face(id) else {
             continue;
         };
         let name = window
-            .snapshot
-            .nodes
-            .iter()
-            .find(|node| node.id == id)
+            .board
+            .node(id)
             .map(|node| node.name.as_str())
             .unwrap_or("");
         let mark = if selected == Some(id) { "> " } else { "" };
@@ -576,7 +570,6 @@ pub fn window_lines(window: &AnalyzeWindow, locale: Locale, visible: &[String]) 
             face.as_str(),
             copy::analyze_face_label(locale, face.as_str())
         ));
-        lines.push(format!("treemap {id} {}", face.as_str()));
     }
     if let Some(line) = window.recycle_line() {
         lines.push(line.to_string());
@@ -589,16 +582,11 @@ pub fn window_lines(window: &AnalyzeWindow, locale: Locale, visible: &[String]) 
         window.breadcrumb(),
         window.parent_id()
     ));
-    if let Some(id) = window.board.list_selection() {
-        lines.push(window.explain_line(id));
-    }
     for rect in window.treemap() {
-        if visible.is_empty() || visible.iter().any(|item| item == &rect.id.to_string()) {
-            lines.push(format!(
-                "treemap-rect {} x={:.1} y={:.1} w={:.1} h={:.1}",
-                rect.id, rect.x, rect.y, rect.width, rect.height
-            ));
-        }
+        lines.push(format!(
+            "treemap-rect {} x={:.1} y={:.1} w={:.1} h={:.1}",
+            rect.id, rect.x, rect.y, rect.width, rect.height
+        ));
     }
     lines
 }
