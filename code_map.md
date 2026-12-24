@@ -214,8 +214,11 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `desktop-gpui/src/shell/workers.rs` - owned worker terminals, cancellation and deadline handling for queued jobs and Clean/AI; `shell/workers/tests.rs` drives controlled failures, retries and late delivery.
 - `desktop-gpui/src/clean_workbench.rs` - Clean requested/effective scope, cached
   grouped recycle-only selection, preview authority and per-target completion.
-- `desktop-gpui/src/clean_ai.rs`, `clean_map.rs` - Clean AI subview and
-  confidence-qualified disk-map projection; no execution authority.
+- `desktop-gpui/src/clean.rs`, `clean_ai.rs` - isolated AI home gate, category
+  selection snapshots, worker preview and separate execution/recovery evidence.
+  `shell/workers/tests.rs` hosts the synthetic native AI receipt.
+- `desktop-gpui/src/clean_map.rs` - confidence-qualified disk-map projection;
+  no execution authority.
 - `desktop-gpui/src/software_review.rs`, `optimize_board.rs`, `workbench_review.rs` - Software/Optimize review models; host reads only in `load_host`.
 - `desktop-gpui/src/host_review.rs`, `view/host_review.rs` - immutable host review,
   core previews, explicit confirmation, results and fixed actions for the

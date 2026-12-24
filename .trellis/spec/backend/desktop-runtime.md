@@ -42,6 +42,20 @@ matches across pages, preserve hidden selections, and disclose the complete
 selection before confirmation. Keep the AI entry visible but explain and
 disable scanning outside the isolated environment.
 
+Desktop AI requires an explicit `DEVSWEEP_AI_REVIEW_HOME`: an existing absolute
+folder beneath the temporary root with a `devsweep-gpui-c11-` directory component.
+Reject traversal and links. Never discover a provider home when this check fails.
+Only the current category is confirmed; disclose other selections and list every
+planned path. An edited selection, new observation or superseded worker cannot
+reuse confirmation. A recovery listing or restore plan never changes the recorded
+move outcome or asserts a restore.
+
+For the isolated Windows full-window receipt, run the ignored `ai_native_window`
+test alone with `DEVSWEEP_NATIVE_CONFIRM_RECEIPT=ai` (fake tray),
+`DEVSWEEP_AI_SCENE=<en|zh>:<light|dark|system>:<100|110|125>:<unset|refused|ready>`
+and `DEVSWEEP_CONFIRM_WINDOW=720x560`, `720x820`, `1240x560` or `1240x820`.
+The test creates its own home and uses a recording adapter, not the system trash.
+
 The linked spec owns the offline report interface, acceptance matrix and
 performance gates. These are delivery requirements, not measured results.
 
