@@ -49,7 +49,7 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 
 | 命令 | 选项和默认值 |
 | --- | --- |
-| `clean scan` | 可重复 `--root <PATH>`（默认 `.`）；`--scope <projects|global|all|downloads>`（默认 `all`）；可选 `--rescan-target <TARGET_ID>`；`--format <human|json>`；可选 `--output`。重新测量要求一个 root 且 scope 包含 projects。 |
+| `clean scan` | 可重复 `--root <PATH>`（默认 `.`）；`--scope <projects\|global\|all\|downloads>`（默认 `all`）；可选 `--rescan-target <TARGET_ID>`；`--format <human\|json>`；可选 `--output`。复测要求恰好一个根目录，范围为 `projects` 或 `all`。先扫描所选范围，再仅对本次发现的指定 ID 加大预算复测。人读和 JSON 报告都按更新后的估算值排名。 |
 | `clean review` | 必需 `--observation <FILE>`。可选 `--project <PATH>`（项目根绝对路径）、`--offset <N>`（默认 `0`）、`--limit <N>`（`1..1000`，默认 `100`）、`--format <human\|json>`（默认 `human`）和 `--output <FILE>`（只新建文件，不能与输入同路径）。 |
 | `clean plan` | 必需 `--observation <FILE>`、一个或多个 `--select <TARGET_ID>` 和新建的 `--output <FILE>`；只生成版本化计划。 |
 | `clean preview` | 必需 `--plan <FILE>`；`--format <human|json>`；可选 `--output`。 |

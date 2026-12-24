@@ -70,7 +70,7 @@ records before deciding whether to run it again.
 
 | Command | Options and defaults |
 | --- | --- |
-| `clean scan` | Repeat `--root <PATH>` (default `.`); `--scope <projects|global|all|downloads>` (default `all`); optional `--rescan-target <TARGET_ID>`; `--format <human|json>`; optional `--output`. A rescan requires one root and a project-containing scope. |
+| `clean scan` | Repeat `--root <PATH>` (default `.`); `--scope <projects\|global\|all\|downloads>` (default `all`); optional `--rescan-target <TARGET_ID>`; `--format <human\|json>`; optional `--output`. With one root and `projects` or `all`, a rescan first scans that scope, then gives only the matching live ID a larger sizing budget. Both formats rank targets by the updated estimates. |
 | `clean review` | Required `--observation <FILE>`. Optional `--project <PATH>` (absolute project root), `--offset <N>` (default `0`), `--limit <N>` (`1..1000`, default `100`), `--format <human\|json>` (default `human`) and create-new `--output <FILE>` distinct from the input. |
 | `clean plan` | Required `--observation <FILE>`, one or more `--select <TARGET_ID>`, and create-new `--output <FILE>`. Emits only a versioned plan. |
 | `clean preview` | Required `--plan <FILE>`; `--format <human|json>`; optional `--output`. |
