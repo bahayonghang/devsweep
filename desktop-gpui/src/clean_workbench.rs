@@ -1718,6 +1718,7 @@ impl CleanWorkbench {
                 | "scanning-global"
                 | "scanned"
                 | "review"
+                | "occupancy"
                 | "inherited"
                 | "pages"
                 | "results-pages"
@@ -1736,43 +1737,53 @@ impl CleanWorkbench {
             return true;
         }
         let count = match state {
+            "occupancy" => 5,
             "pages" => 100,
             "results-pages" => 101,
             _ => 4,
         };
         let rows = (0..count)
-            .map(|index| CleanRow {
-                id: format!("fixture-{index}"),
-                plan_index: index,
-                rule_id: if index == count - 1 {
-                    "rust.target"
-                } else {
-                    "python.pytest_cache"
+            .map(|index| {
+                if state == "occupancy" {
+                    return occupancy_fixture_row(index);
                 }
-                .to_string(),
-                provider: if index == count - 1 { "rust" } else { "python" }.to_string(),
-                scope: CleanRowScope::Project {
-                    root: "C:/review-fixture".to_string(),
-                },
-                path: Some(format!("C:/review-fixture/project-{index}/.pytest_cache")),
-                bytes: 4096 * (u64::from(index) + 1),
-                size_complete: index != 2,
-                inspect_only: false,
-                occupancy: None,
-                ecosystem: if index == count - 1 {
-                    Ecosystem::Rust
-                } else {
-                    Ecosystem::Python
-                },
-                kind: TargetKind::TestCache,
-                recycle_eligible: index != count - 1,
-                selected_by_default: true,
+                CleanRow {
+                    id: format!("fixture-{index}"),
+                    plan_index: index,
+                    rule_id: if index == count - 1 {
+                        "rust.target"
+                    } else {
+                        "python.pytest_cache"
+                    }
+                    .to_string(),
+                    provider: if index == count - 1 { "rust" } else { "python" }.to_string(),
+                    scope: CleanRowScope::Project {
+                        root: "C:/review-fixture".to_string(),
+                    },
+                    path: Some(format!("C:/review-fixture/project-{index}/.pytest_cache")),
+                    bytes: 4096 * (u64::from(index) + 1),
+                    size_complete: index != 2,
+                    inspect_only: false,
+                    occupancy: None,
+                    ecosystem: if index == count - 1 {
+                        Ecosystem::Rust
+                    } else {
+                        Ecosystem::Python
+                    },
+                    kind: TargetKind::TestCache,
+                    recycle_eligible: index != count - 1,
+                    selected_by_default: true,
+                }
             })
-            .collect::<Vec<_>>();
+            .collect();
         self.on_scan_result(CleanScanPayload {
             rows,
             plan: None,
-            outcome: CleanScanOutcome::Completed,
+            outcome: if state == "occupancy" {
+                CleanScanOutcome::Partial
+            } else {
+                CleanScanOutcome::Completed
+            },
             detail: None,
         });
         self.last_scope = Some(CleanScope::Project);
@@ -1789,7 +1800,7 @@ impl CleanWorkbench {
                 progress.observe(ScanPhase::Global, None);
             }
             self.on_scan_progress(progress);
-        } else if matches!(state, "pages" | "inherited") {
+        } else if matches!(state, "pages" | "inherited" | "occupancy") {
             if state == "inherited" {
                 self.set_protected_paths(vec!["C:/review-fixture/project-0".into()]);
             }
@@ -1889,6 +1900,45 @@ impl CleanWorkbench {
         self.selected = Arc::default();
         self.retire_preview();
         self.set_notice(None);
+    }
+}
+
+fn occupancy_fixture_row(index: u32) -> CleanRow {
+    let base = if cfg!(windows) {
+        "C:/review-fixture"
+    } else {
+        "/review-fixture"
+    };
+    let (owner, path, mib, rule) = [
+        ("a", "shared-target", 400, "rust.target.shared"),
+        ("a", "a/.pytest_cache", 50, "python.pytest_cache"),
+        ("b", "shared-target", 400, "rust.target.shared"),
+        ("b", "b/target", 10, "rust.target"),
+        ("b", "b/target/.pytest_cache", 100, "python.pytest_cache"),
+    ][index as usize];
+    let recycle_eligible = rule == "python.pytest_cache";
+    let (ecosystem, kind) = if recycle_eligible {
+        (Ecosystem::Python, TargetKind::TestCache)
+    } else {
+        (Ecosystem::Rust, TargetKind::BuildArtifacts)
+    };
+    CleanRow {
+        id: format!("fixture-{index}"),
+        plan_index: index,
+        rule_id: rule.into(),
+        provider: provider_of(rule).into(),
+        scope: CleanRowScope::Project {
+            root: format!("{base}/{owner}"),
+        },
+        path: Some(format!("{base}/{path}")),
+        bytes: mib << 20,
+        size_complete: rule != "rust.target",
+        inspect_only: rule == "rust.target.shared",
+        occupancy: None,
+        ecosystem,
+        kind,
+        recycle_eligible,
+        selected_by_default: false,
     }
 }
 
@@ -3494,6 +3544,24 @@ mod tests {
         );
         assert_eq!(moved_bytes, execution.moved.bytes);
         assert!(!execution.history_incomplete);
+    }
+
+    #[test]
+    fn clean_native_occupancy_scene_separates_shared_storage_from_project_bounds() {
+        let mut workbench = CleanWorkbench::new();
+        assert!(workbench.install_native_fixture("occupancy"));
+        assert!(workbench.by_project());
+        let first = workbench.row(&workbench.row_ids()[0]).unwrap();
+        let CleanRowScope::Project { root } = &first.scope else {
+            panic!("expected the largest project first");
+        };
+        assert_eq!(workbench.project_capacity(root).unwrap().partial, 100 << 20);
+        assert_eq!(workbench.shared_capacity().unwrap().bytes, 400 << 20);
+        assert_eq!(workbench.capacity().bytes, 550 << 20);
+        assert_eq!(workbench.selected_count(), 0);
+        workbench.select_matching();
+        assert_eq!(workbench.selected_capacity().bytes, 150 << 20);
+        assert!(!workbench.preview_selection());
     }
 
     #[test]

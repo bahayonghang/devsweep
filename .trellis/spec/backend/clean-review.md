@@ -100,13 +100,16 @@ preview snapshot; view code only projects that state.
   semantics to these Toggle controls or make the focused node its own active
   descendant. Verify Mixed as native UIA Indeterminate, not only a painted dash.
 - `DEVSWEEP_CLEAN_REVIEW_FIXTURE` is an optional explicit native review hook.
-  Its closed value is `<en|zh>:<empty|landing|session|missing|long|scanning|scanning-global|scanned|review|inherited|pages|previewed|complete|late-stop|mixed|canceled|audit-failed|results-pages>`,
+  Its closed value is `<en|zh>:<empty|landing|session|missing|long|scanning|scanning-global|scanned|review|occupancy|inherited|pages|previewed|complete|late-stop|mixed|canceled|audit-failed|results-pages>`,
   optionally followed by `:100`, `:110` or `:125` for text scale. `landing`
   has one saved path, `empty` none, `session` a temporary path, `missing`
   an unavailable path, and `long` two paths including a long Unicode name.
   These scenes never probe their synthetic paths or offer home suggestions.
   `scanning-global` enters global discovery without a new snapshot after
   observing three project targets.
+  `occupancy` shows 400 MiB shared by two projects. Project `b` has a 10 MiB
+  incomplete parent with a 100 MiB child, so it ranks above project `a`
+  (50 MiB). Only the two test caches are selectable, totaling 150 MiB.
   `inherited` shows the first Windows target covered by a protected parent.
   `late-stop` returns all successful moves despite a stop request; `canceled`
   returns only pre-dispatch cancellation skips.
