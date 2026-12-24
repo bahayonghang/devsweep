@@ -90,16 +90,19 @@ That file is suitable as `--observation` for [`clean plan`](/guide/clean). It is
 
 ## Re-estimate one target
 
-If a scan reports an incomplete size estimate, request a higher-budget
-re-estimation for a target from that live scan. Rescan requires exactly one
-`--root` and a scope that includes projects:
+If a target has an incomplete estimate, copy its exact ID from the report.
+Use one root and choose `projects` or `all`. DevSweep scans the selected
+scope again, including global providers if you choose `all`. Only the target
+with that ID gets a second measurement with a larger budget:
 
 ```powershell
 devsweep clean scan --root C:\code --scope projects --rescan-target "python.__pycache__:C:/code/app/__pycache__"
 ```
 
-The target ID must be present in the current scan. This option is not a way to
-ask DevSweep to inspect an arbitrary path.
+The current scan must find the ID and a measurable path. A saved path alone
+is not enough. Both human and JSON reports use the new estimate for ranking
+and totals. Remeasurement does not select an item or make an Inspect Only
+target eligible for cleanup. Other incomplete observations remain visible.
 
 ## Read the result conservatively
 
