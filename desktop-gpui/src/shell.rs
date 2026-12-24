@@ -361,6 +361,10 @@ pub enum MailEvent {
         id: u64,
         payload: CleanAiScanPayload,
     },
+    CleanAiPreview {
+        id: u64,
+        payload: Result<Box<crate::clean_ai::AiPreviewState>, AiError>,
+    },
     CleanAiExecute {
         id: u64,
         payload: CleanAiExecutePayload,
@@ -1133,6 +1137,7 @@ impl ShellState {
             MailEvent::CleanScan { .. }
             | MailEvent::CleanExecute { .. }
             | MailEvent::CleanAiScan { .. }
+            | MailEvent::CleanAiPreview { .. }
             | MailEvent::CleanAiExecute { .. }
             | MailEvent::CleanAiRecovery { .. }
             | MailEvent::CleanAiRestore { .. } => {}
@@ -1298,6 +1303,7 @@ pub struct Session {
     status_live_fault: Option<StatusLiveFault>,
     clean: CleanWorkbench,
     clean_ai: CleanAiView,
+    ai_preview_job: Option<u64>,
     clean_cancel: Option<Arc<FlagCancelObserver>>,
     /// Out-of-band scan progress. Progress never occupies the mailbox, so the
     /// only event a woken drain can observe is a terminal payload.
@@ -1693,6 +1699,7 @@ impl Session {
             status_live_fault: None,
             clean,
             clean_ai: CleanAiView::new(),
+            ai_preview_job: None,
             clean_cancel: None,
             clean_progress: None,
             clean_observations: None,
@@ -2139,6 +2146,11 @@ impl Session {
             }
         }
         self.shell.apply_key(key);
+        if mode_before == Mode::Clean
+            && (self.shell.mode() != mode_before || self.shell.surface() != before)
+        {
+            self.retire_ai_preview();
+        }
         if mode_before == Mode::Optimize
             && (self.shell.mode() != mode_before
                 || self.shell.surface() != before
@@ -3969,6 +3981,7 @@ impl Session {
     pub fn begin_clean_screen(&mut self) {
         self.cancel_uninstall_review();
         self.leave_batch();
+        self.retire_ai_preview();
         self.shell.begin_clean_screen();
     }
 
@@ -3985,6 +3998,7 @@ impl Session {
             return;
         }
         if mode != self.shell.mode() {
+            self.retire_ai_preview();
             self.leave_batch();
             self.host_cancel();
         }
@@ -4011,6 +4025,7 @@ impl Session {
         let before = self.shell.surface();
         self.cancel_uninstall_review();
         self.leave_batch();
+        self.retire_ai_preview();
         self.shell.open_menu_item(index);
         self.note_history_opened(before);
     }
@@ -4346,14 +4361,16 @@ impl Session {
 
     /// True only when a scan or an execution accepted cooperative cancellation.
     pub fn clean_request_cancel(&mut self) -> bool {
-        let active = matches!(
-            self.clean.phase(),
-            CleanPhase::Scanning | CleanPhase::Cleaning
-        ) || (self.clean_ai.open()
-            && matches!(
-                self.clean_ai.phase(),
-                AiSubviewPhase::Scanning | AiSubviewPhase::Cleaning
-            ));
+        let active = self.ai_preview_job.is_some()
+            || matches!(
+                self.clean.phase(),
+                CleanPhase::Scanning | CleanPhase::Cleaning
+            )
+            || (self.clean_ai.open()
+                && matches!(
+                    self.clean_ai.phase(),
+                    AiSubviewPhase::Scanning | AiSubviewPhase::Cleaning
+                ));
         if !active {
             return false;
         }
@@ -4393,9 +4410,10 @@ impl Session {
             if self.clean_ai.phase() != AiSubviewPhase::Review {
                 return false;
             }
-            if self.clean_ai.row(id).is_none() {
+            if !self.clean_ai.row(id).is_some_and(|row| row.selectable()) {
                 return false;
             }
+            self.retire_ai_preview();
             self.shell.select(Mode::Clean, id.to_string());
             return self.clean_ai.toggle_selected(id);
         }
@@ -4447,6 +4465,7 @@ impl Session {
 
     /// Closes the AI review subview and restores the Clean row projection.
     pub fn clean_ai_close(&mut self) -> bool {
+        self.retire_ai_preview();
         if self.shell.operation_id().is_some() {
             return false;
         }
@@ -4471,6 +4490,7 @@ impl Session {
 
     /// Cycles the closed provider set the next explicit scan will use.
     pub fn clean_ai_cycle_provider(&mut self) -> bool {
+        self.retire_ai_preview();
         if !self.clean_ai.open() || self.shell.operation_id().is_some() {
             return false;
         }
@@ -4487,6 +4507,7 @@ impl Session {
         if !self.clean_ai.set_category(category) {
             return false;
         }
+        self.retire_ai_preview();
         self.reload_clean_ai_rows();
         true
     }
@@ -4503,6 +4524,7 @@ impl Session {
     /// Scans one explicit temporary AI home on a worker. A real profile is
     /// refused before any provider directory is opened.
     pub fn clean_ai_scan_home(&mut self, home: PathBuf) -> bool {
+        self.retire_ai_preview();
         if self.shell.operation_id().is_some() || !self.clean_ai.open() {
             return false;
         }
@@ -4534,13 +4556,38 @@ impl Session {
         })
     }
 
-    /// Computes the live AI preview digest over the active selection.
+    pub fn ai_preview_pending(&self) -> bool {
+        self.ai_preview_job.is_some()
+    }
+
+    /// Retire only a read. The worker remains owned until joined, but its
+    /// generation can no longer install authority or release a newer task.
+    fn retire_ai_preview(&mut self) {
+        self.clean_ai.invalidate_preview();
+        if let Some(id) = self.ai_preview_job.take()
+            && self.shell.operation_id() == Some(id)
+        {
+            if let Some(cancel) = &self.clean_cancel {
+                cancel.request_cancel();
+            }
+            self.finish_clean(id);
+        }
+    }
+
     pub fn clean_ai_preview(&mut self) -> bool {
-        if !self.clean_ai.open() {
+        if !self.clean_ai.open() || self.shell.operation_id().is_some() {
             return false;
         }
+        let Some(read) = self.clean_ai.prepare_preview() else {
+            return false;
+        };
         self.preview_generation = self.preview_generation.wrapping_add(1);
-        self.clean_ai.preview_selection()
+        let id = self.shell.begin_operation(OperationClass::ReadOnly);
+        self.ai_preview_job = Some(id);
+        self.start_mail(Kind::AiPreview, id, move |_| MailEvent::CleanAiPreview {
+            id,
+            payload: read().map(Box::new).map_err(ai_failure),
+        })
     }
 
     /// Clears the active AI category's selection. Other categories keep theirs.
@@ -4548,6 +4595,7 @@ impl Session {
         if !self.clean_ai.open() {
             return false;
         }
+        self.retire_ai_preview();
         self.clean_ai.clear_selected();
         true
     }
@@ -4967,6 +5015,9 @@ impl Session {
     }
 
     fn finish_clean(&mut self, id: u64) {
+        if self.ai_preview_job == Some(id) {
+            self.ai_preview_job = None;
+        }
         self.clean_cancel = None;
         self.clean_progress = None;
         self.clean_observations = None;
@@ -4979,6 +5030,7 @@ impl Session {
             MailEvent::CleanScan { id, .. }
             | MailEvent::CleanExecute { id, .. }
             | MailEvent::CleanAiScan { id, .. }
+            | MailEvent::CleanAiPreview { id, .. }
             | MailEvent::CleanAiExecute { id, .. }
             | MailEvent::CleanAiRecovery { id, .. }
             | MailEvent::CleanAiRestore { id, .. } => *id,
@@ -5009,6 +5061,10 @@ impl Session {
             MailEvent::CleanAiScan { payload, .. } => {
                 self.clean_ai.on_scan_result(payload);
                 self.reload_clean_ai_rows();
+            }
+            MailEvent::CleanAiPreview { payload, .. } => {
+                self.clean_ai
+                    .on_preview_result(payload.map(|preview| *preview));
             }
             MailEvent::CleanAiExecute { payload, .. } => {
                 self.clean_ai.on_execute_result(payload);
@@ -8648,6 +8704,7 @@ mod tests {
 
         // The live digest comes from the shared core service and is painted.
         assert!(session.clean_ai_preview());
+        assert!(drain_until_idle(&mut session) > 0);
         let preview = session.clean_ai().preview().expect("preview").clone();
         assert!(preview.digest.starts_with("sha256:"));
         assert_eq!(preview.count, 1);
@@ -8667,6 +8724,8 @@ mod tests {
 
         let prior = session.confirmation().unwrap();
         assert!(session.clean_ai_preview());
+        assert!(session.confirmation().is_none());
+        assert!(drain_until_idle(&mut session) > 0);
         assert_ne!(session.confirmation(), Some(prior));
         session.clean_set_search("regen-a");
         for _ in 0..3 {

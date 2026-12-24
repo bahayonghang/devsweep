@@ -260,6 +260,66 @@ fn ai_review_latency() {
 }
 
 #[test]
+fn ai_preview_late_success_cannot_rearm_confirmation_after_an_edit_or_navigation() {
+    use crate::clean_ai::{AiCategory, isolated_ai_review_home};
+    let home = isolated_ai_review_home();
+    for action in ["edit", "close", "provider", "category", "mode", "rescan"] {
+        let mut session = Session::unbacked();
+        assert!(session.clean_ai_open());
+        assert!(session.clean_ai_scan_home(home.clone()));
+        flush(&mut session);
+        let id = session
+            .clean_ai()
+            .active_row_ids()
+            .iter()
+            .find(|id| id.ends_with("cache/regen-a"))
+            .unwrap()
+            .clone();
+        assert!(session.clean_click_row(&id));
+        assert!(session.clean_ai_preview());
+        assert!(
+            session.workers_pending(),
+            "preview must not read on the caller"
+        );
+        flush(&mut session);
+        let prior = session.confirmation().unwrap();
+        // Run a real second read, but withhold delivery until after the edit.
+        assert!(session.clean_ai_preview());
+        assert!(!session.clean_ai_preview(), "no duplicate read");
+        assert!(session.clean_set_search("regen-a"));
+        assert_eq!(session.shell().visible_row_ids(Mode::Clean), [id.clone()]);
+        assert!(!session.confirm(prior));
+        match action {
+            "edit" => {
+                assert!(!session.clean_click_row(&id));
+                assert!(session.clean_click_row(&id));
+            }
+            "close" => {
+                assert!(session.clean_ai_close());
+                assert!(session.open_ai_with(crate::clean::ExplicitAiHome::Isolated(home.clone())));
+            }
+            "provider" => assert!(session.clean_ai_cycle_provider()),
+            "category" => {
+                assert!(session.clean_ai_set_category(AiCategory::Sessions));
+                assert!(session.clean_ai_set_category(AiCategory::Cache));
+            }
+            "mode" => {
+                session.show_mode(Mode::Optimize);
+                session.show_mode(Mode::Clean);
+            }
+            "rescan" => assert!(session.clean_ai_scan()),
+            _ => unreachable!(),
+        }
+        flush(&mut session);
+        assert_eq!(session.shell().activity(), Activity::Idle);
+        assert!(session.confirmation().is_none(), "{action}");
+        assert!(!session.confirm(prior));
+        assert!(home.join("cache/regen-a/data.bin").is_file());
+    }
+    crate::clean::cleanup(&home);
+}
+
+#[test]
 fn terminal_ai_recovery_refusal_and_interrupted_change_leave_the_isolated_files_intact() {
     use crate::clean_ai::{AiCategory, isolated_ai_review_home};
     let home = isolated_ai_review_home();
@@ -290,6 +350,7 @@ fn terminal_ai_recovery_refusal_and_interrupted_change_leave_the_isolated_files_
         .clone();
     assert!(session.clean_click_row(&id));
     assert!(session.clean_ai_preview());
+    flush(&mut session);
     crash(&mut session);
     assert!(session.clean_ai_confirm_execute());
     assert_eq!(flush(&mut session), 1);

@@ -15,6 +15,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use devsweep_core::ai::{
@@ -225,7 +226,7 @@ pub struct AiPreviewState {
     /// The selected subset of the class plan.
     pub plan: AiPlanV1,
     /// Selected id snapshot the digest was computed for.
-    pub selected_snapshot: BTreeSet<String>,
+    pub selected_snapshot: Arc<BTreeSet<String>>,
     /// Accepted-observation epoch the digest was computed for.
     pub observation_epoch: u64,
 }
@@ -250,13 +251,13 @@ pub struct CleanAiView {
     phase: AiSubviewPhase,
     category: AiCategory,
     gate: crate::clean::ExplicitAiHome,
-    observation: Option<AiObservationV1>,
+    observation: Option<Arc<AiObservationV1>>,
     rows: Vec<AiRowView>,
     row_index: HashMap<String, usize>,
     category_ids: BTreeMap<AiCategory, Vec<String>>,
     sensitive_count: usize,
     hidden_tool_rows: usize,
-    selected: BTreeMap<AiCategory, BTreeSet<String>>,
+    selected: BTreeMap<AiCategory, Arc<BTreeSet<String>>>,
     observation_epoch: u64,
     preview: Option<AiPreviewState>,
     notice: Option<CleanOutcomeNotice>,
@@ -439,12 +440,12 @@ impl CleanAiView {
 
     /// Selected rows in the active section.
     pub fn selected_count(&self) -> usize {
-        self.selected.get(&self.category).map_or(0, BTreeSet::len)
+        self.selection_for(self.category).len()
     }
 
     /// Selected rows across every section.
     pub fn total_selected_count(&self) -> usize {
-        self.selected.values().map(BTreeSet::len).sum()
+        self.selected.values().map(|ids| ids.len()).sum()
     }
 
     pub fn selection_for(&self, category: AiCategory) -> &BTreeSet<String> {
@@ -482,7 +483,10 @@ impl CleanAiView {
         self.preview.as_ref().is_some_and(|preview| {
             preview.class == self.category
                 && preview.observation_epoch == self.observation_epoch
-                && &preview.selected_snapshot == self.selection_for(self.category)
+                && self
+                    .selected
+                    .get(&self.category)
+                    .is_some_and(|ids| Arc::ptr_eq(ids, &preview.selected_snapshot))
         })
     }
 
@@ -585,7 +589,7 @@ impl CleanAiView {
                     .push(row.id.clone());
             }
         }
-        self.observation = Some(observation);
+        self.observation = Some(Arc::new(observation));
         self.observation_epoch += 1;
         self.failure_detail = None;
         // A bounded session enumeration is a truthful partial result; the
@@ -609,7 +613,7 @@ impl CleanAiView {
             return false;
         }
         self.preview = None;
-        let bucket = self.selected.entry(self.category).or_default();
+        let bucket = Arc::make_mut(self.selected.entry(self.category).or_default());
         if bucket.remove(id) {
             false
         } else {
@@ -624,67 +628,64 @@ impl CleanAiView {
         self.selected.remove(&self.category);
     }
 
-    /// Builds the class plan restricted to the active selection.
-    fn build_selected_plan(&self) -> Result<Option<AiPlanV1>, AiError> {
-        let Some(class) = self.category.class() else {
-            return Ok(None);
-        };
-        let selected = self.selected.get(&self.category);
-        let Some(selected) = selected.filter(|set| !set.is_empty()) else {
-            return Ok(None);
-        };
-        let Some(observation) = self.observation.as_ref() else {
-            return Ok(None);
-        };
-        let mut plan = crate::clean::ai_plan(observation, class)?;
-        plan.targets.retain(|target| selected.contains(&target.id));
-        if plan.targets.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(plan))
+    pub fn invalidate_preview(&mut self) {
+        self.preview = None;
     }
 
-    /// Computes the live preview digest over the selected subset plan. The
-    /// digest comes from the shared core AI preview service; this never hashes.
-    pub fn preview_selection(&mut self) -> bool {
-        if self.phase != AiSubviewPhase::Review {
-            return false;
+    /// Capture immutable inputs only. Both plan construction and live reads
+    /// run on the owning worker. A concurrent edit detaches the selected IDs.
+    pub fn prepare_preview(
+        &mut self,
+    ) -> Option<impl FnOnce() -> anyhow::Result<AiPreviewState> + Send + 'static> {
+        if self.phase != AiSubviewPhase::Review || self.selected_count() == 0 {
+            return None;
         }
-        let plan = match self.build_selected_plan() {
-            Ok(Some(plan)) => plan,
-            Ok(None) => {
-                self.preview = None;
-                return false;
+        let category = self.category;
+        let class = category.class()?;
+        let selected = self.selected.get(&category)?.clone();
+        let observation = self.observation.clone()?;
+        let observation_epoch = self.observation_epoch;
+        self.preview = None;
+        self.failure_detail = None;
+        self.notice = None;
+        Some(move || {
+            let mut plan = crate::clean::ai_plan(&observation, class)?;
+            plan.targets.retain(|target| selected.contains(&target.id));
+            if plan.targets.len() != selected.len() {
+                return Err(AiError {
+                    exit: devsweep_core::ai::AiExit::Stale,
+                    code: "changed_identity",
+                    message: "The selected targets are no longer eligible.".into(),
+                }
+                .into());
+            }
+            let preview = crate::clean::ai_preview_digest(&plan)?;
+            Ok(AiPreviewState {
+                class: category,
+                count: plan.targets.len(),
+                plan,
+                digest: preview.digest,
+                selected_snapshot: selected,
+                observation_epoch,
+            })
+        })
+    }
+
+    pub fn on_preview_result(&mut self, result: Result<AiPreviewState, AiError>) {
+        match result {
+            Ok(preview) => {
+                self.preview = Some(preview);
+                if !self.preview_matches_current() {
+                    self.preview = None;
+                    self.notice = Some(CleanOutcomeNotice::StalePreview);
+                }
             }
             Err(error) => {
                 self.preview = None;
                 self.failure_detail = Some(bounded_detail(&error.message));
-                self.set_notice(Some(
-                    CleanOutcomeNotice::from_ai_error(&error)
-                        .unwrap_or(CleanOutcomeNotice::Unavailable),
-                ));
-                return false;
-            }
-        };
-        match crate::clean::ai_preview_digest(&plan) {
-            Ok(preview) => {
-                let snapshot = self.selection_for(self.category).clone();
-                self.preview = Some(AiPreviewState {
-                    class: self.category,
-                    digest: preview.digest,
-                    count: plan.targets.len(),
-                    plan,
-                    selected_snapshot: snapshot,
-                    observation_epoch: self.observation_epoch,
-                });
-                self.set_notice(None);
-                true
-            }
-            Err(error) => {
-                self.preview = None;
-                self.failure_detail = Some(bounded_detail(&error.to_string()));
-                self.set_notice(Some(CleanOutcomeNotice::Unavailable));
-                false
+                self.notice = Some(
+                    CleanOutcomeNotice::from_ai_error(&error).unwrap_or(CleanOutcomeNotice::Failed),
+                );
             }
         }
     }
@@ -708,11 +709,11 @@ impl CleanAiView {
             self.set_notice(Some(CleanOutcomeNotice::StalePreview));
             return None;
         }
-        let preview = self.preview.as_ref().expect("preview survived the gate");
+        let preview = self.preview.take()?;
         let start = AiExecutionStart {
             class: preview.class,
-            plan: preview.plan.clone(),
-            digest: preview.digest.clone(),
+            plan: preview.plan,
+            digest: preview.digest,
         };
         self.phase = AiSubviewPhase::Cleaning;
         self.failure_detail = None;
@@ -1177,7 +1178,8 @@ mod tests {
 
         // The preview digest comes from the shared core preview over the
         // selected subset plan.
-        assert!(view.preview_selection());
+        let result = view.prepare_preview().unwrap()().map_err(ai_error);
+        view.on_preview_result(result);
         let preview = view.preview().expect("preview").clone();
         assert!(preview.digest.starts_with("sha256:"));
         assert_eq!(preview.count, 1);
@@ -1197,7 +1199,8 @@ mod tests {
         assert!(view.preview().is_none());
 
         // Preview again over both targets and pass the gate.
-        assert!(view.preview_selection());
+        let result = view.prepare_preview().unwrap()().map_err(ai_error);
+        view.on_preview_result(result);
         let preview = view.preview().expect("second preview").clone();
         assert_eq!(preview.count, 2);
         let start = view.begin_execute().expect("gate passes");

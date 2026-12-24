@@ -579,8 +579,8 @@ impl ShellView {
     }
 
     fn clean_ai_preview(&mut self, cx: &mut Context<Self>) {
-        self.session.clean_ai_preview();
-        cx.notify();
+        let started = self.session.clean_ai_preview();
+        self.after_clean_action(started, cx);
     }
 
     fn clean_ai_clear_selection(&mut self, cx: &mut Context<Self>) {

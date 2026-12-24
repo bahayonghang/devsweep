@@ -1546,7 +1546,8 @@ impl ShellView {
         let phase = view.phase();
         let busy = matches!(phase, AiSubviewPhase::Scanning | AiSubviewPhase::Cleaning);
         let eligible = view.home().is_some();
-        let available = !busy && self.session.shell().operation_id().is_none();
+        let available = !busy
+            && (self.session.shell().operation_id().is_none() || self.session.ai_preview_pending());
         let bar = self.page_title(
             t,
             copy::clean_ai_title(locale),
