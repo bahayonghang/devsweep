@@ -68,6 +68,14 @@ pub(super) fn install(main: WindowHandle<ShellView>, cx: &mut App) {
     .detach();
 }
 
+/// The only live reader may be the popup. Do not invalidate the main
+/// window just to wake an observer in another window.
+pub(super) fn refresh(cx: &mut App) {
+    if let Some(panel) = cx.try_global::<Runtime>().and_then(|runtime| runtime.panel) {
+        let _ = panel.update(cx, |_, _, cx| cx.notify());
+    }
+}
+
 fn event_received(event: Event, cx: &mut App) {
     let runtime = cx.global::<Runtime>();
     let main = runtime.main;

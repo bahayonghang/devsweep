@@ -1530,8 +1530,23 @@ impl ShellView {
                         if !this.session.status_poll_current(generation) {
                             return true;
                         }
-                        if this.session.poll_status_live() {
-                            cx.notify();
+                        let session = &mut this.session;
+                        let picked = session.status_picked_process().is_some();
+                        let previous = picked.then(|| session.status_process_action_error());
+                        if session.poll_status_live() {
+                            let main = session.status_main_visible()
+                                && (!session.status_paused()
+                                    || session.status_live_fault().is_some()
+                                    || previous.is_some_and(|e| {
+                                        e != session.status_process_action_error()
+                                    }));
+                            if main {
+                                // The visible tray also observes shell changes.
+                                cx.notify();
+                            } else {
+                                #[cfg(windows)]
+                                tray_panel::refresh(cx);
+                            }
                         }
                         !this.session.status_poll_current(generation)
                     })
@@ -2207,22 +2222,24 @@ pub(crate) fn panel_entries(session: &Session, save_error: Option<&str>) -> Vec<
                 }
             }
             if mode == Mode::Status {
-                let phase = if session.status_phase() == crate::status_panel::StatusPhase::Live {
-                    copy::status_phase_live(locale)
-                } else if session.status_paused() {
+                let live = !session.status_paused()
+                    && session.status_phase() == crate::status_panel::StatusPhase::Live;
+                let phase = if session.status_paused() {
                     copy::status_phase_paused(locale)
+                } else if live {
+                    copy::status_phase_live(locale)
                 } else {
                     copy::status_phase_landing(locale)
                 };
                 entries.push(PanelEntry::Text(format!("phase={phase}")));
-                if session.status_phase() == crate::status_panel::StatusPhase::Live {
+                if live {
                     entries.push(PanelEntry::Text(copy::status_live_started(
                         locale,
                         crate::shell::STATUS_LIVE_INTERVAL_MS / 1_000,
                         crate::shell::STATUS_PROCESS_LIMIT,
                     )));
                 }
-                if let Some(snapshot) = session.status_snapshot() {
+                if let Some(snapshot) = session.status_main_snapshot() {
                     for line in crate::status_panel::group_lines(snapshot, locale) {
                         entries.push(PanelEntry::Text(line));
                     }

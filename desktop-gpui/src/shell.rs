@@ -1279,7 +1279,9 @@ pub struct Session {
     analyze_landing_prepared: bool,
     analyze_overview: Option<devsweep_core::analysis::AnalyzeOverviewV1>,
     status_phase: StatusPhase,
-    status_snapshot: Option<StatusSnapshotV1>,
+    status_snapshot: Option<Arc<StatusSnapshotV1>>,
+    status_frozen: Option<Arc<StatusSnapshotV1>>,
+    status_received: bool,
     status_query: String,
     status_sort: ProcessSort,
     status_pick: Option<crate::status_panel::ProcessPick>,
@@ -1321,6 +1323,7 @@ pub struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.status_close_subscription();
         self.finish_workers();
         // A pending status-query worker may still hold an executor Arc. Clear
         // and join explicitly instead of relying on the last Arc being dropped
@@ -1678,6 +1681,8 @@ impl Session {
             analyze_overview: None,
             status_phase: StatusPhase::Landing,
             status_snapshot: None,
+            status_frozen: None,
+            status_received: false,
             status_query: String::new(),
             status_sort: ProcessSort::Name,
             status_pick: None,
@@ -2445,6 +2450,19 @@ impl Session {
     }
 
     fn status_enter(&mut self) {
+        // Enter cannot launch a competing one-shot probe while either
+        // surface already owns live sampling.
+        if self.status_subscribed {
+            if self.status_paused() {
+                self.status_frozen = self.status_snapshot.clone();
+            }
+            return;
+        }
+        #[cfg(test)]
+        if let Some(sample) = &self.status_fixture {
+            self.apply_status_capture(Ok(sample.clone()));
+            return;
+        }
         if self.background_jobs {
             if self.status_job.is_none() {
                 let generation = self.next_generation();
@@ -2471,7 +2489,6 @@ impl Session {
         match result {
             Ok(snapshot) => {
                 self.status_lines = crate::status_panel::snapshot_lines(&snapshot);
-                self.apply_status_snapshot(snapshot.clone());
                 if self
                     .status_lines
                     .iter()
@@ -2487,6 +2504,10 @@ impl Session {
                         .request_kill_displayed_pid()
                         .expect_err("displayed pid is not a kill");
                     self.status_lines.push(error.to_string());
+                }
+                self.apply_status_snapshot(snapshot);
+                if panel.paused() {
+                    self.status_frozen = self.status_snapshot.clone();
                 }
             }
             Err(error) => {
@@ -3499,7 +3520,25 @@ impl Session {
     }
 
     pub fn status_snapshot(&self) -> Option<&StatusSnapshotV1> {
-        self.status_snapshot.as_ref()
+        self.status_snapshot.as_deref()
+    }
+
+    pub fn status_main_snapshot(&self) -> Option<&StatusSnapshotV1> {
+        if self.status_paused() {
+            self.status_frozen.as_deref()
+        } else {
+            self.status_snapshot()
+        }
+    }
+
+    pub fn status_main_visible(&self) -> bool {
+        self.status_panel
+            .as_ref()
+            .is_some_and(StatusPanel::main_visible)
+    }
+
+    pub fn status_received(&self) -> bool {
+        self.status_received
     }
 
     pub fn status_set_query(&mut self, query: impl Into<String>) {
@@ -3646,7 +3685,7 @@ impl Session {
         {
             self.invalidate_process_review();
         }
-        self.status_snapshot = Some(snapshot);
+        self.status_snapshot = Some(Arc::new(snapshot));
     }
 
     /// One live sample: it becomes the shown snapshot and, unless the main
@@ -3654,7 +3693,10 @@ impl Session {
     pub fn status_receive_live(&mut self, snapshot: StatusSnapshotV1) -> bool {
         // Delivery may repeat the last observation. Equal values at a new
         // sample time still belong in the trend.
-        let changed = self.status_job.take().is_some() || !self.status_lines.is_empty();
+        let changed = self.status_job.take().is_some()
+            || !self.status_lines.is_empty()
+            || !self.status_received;
+        self.status_received = true;
         self.status_lines.clear();
         if self.status_snapshot() == Some(&snapshot) {
             return changed;
@@ -3685,6 +3727,10 @@ impl Session {
         let panel = self.status_panel.get_or_insert_with(StatusPanel::new);
         if let Some(visible) = main {
             panel.set_main_visible(visible);
+            if !visible && self.shell.mode() != Mode::Status {
+                panel.set_paused(false);
+                self.status_frozen = None;
+            }
         }
         if let Some(visible) = tray {
             panel.set_tray_visible(visible);
@@ -3737,6 +3783,7 @@ impl Session {
             self.status_poll_request = Some(self.status_poll_generation);
         }
         self.status_live_fault = None;
+        self.status_received = false;
         self.status_subscribed = true;
         self.status_subscription_starts = self.status_subscription_starts.saturating_add(1);
         #[cfg(test)]
@@ -3754,10 +3801,17 @@ impl Session {
         }
         self.status_receiver = None;
         self.status_poll_request = None;
-        if let Some(snapshot) = self.status_snapshot.as_mut() {
+        self.status_received = false;
+        if let Some(snapshot) = self.status_snapshot.as_mut()
+            && crate::status_panel::value_of(&snapshot.processes).is_some_and(|rows| {
+                rows.items
+                    .iter()
+                    .any(|row| row.sustained_cpu_since_unix_ms.is_some())
+            })
+        {
             use devsweep_core::status::AvailabilityV1;
             if let AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. } =
-                &mut snapshot.processes
+                &mut Arc::make_mut(snapshot).processes
             {
                 for row in &mut value.items {
                     row.sustained_cpu_since_unix_ms = None;
@@ -3809,16 +3863,20 @@ impl Session {
         self.status_subscription_stops
     }
 
-    /// Pause the main panel: the sampler stops and the trends stop growing.
+    /// Keep the main page on one observation even if the tray keeps sampling.
     pub fn status_pause(&mut self) {
-        self.status_panel
-            .get_or_insert_with(StatusPanel::new)
-            .set_paused(true);
-        self.status_reconcile();
+        if !self.status_paused() {
+            self.status_panel
+                .get_or_insert_with(StatusPanel::new)
+                .set_paused(true);
+            self.status_reconcile();
+            self.status_frozen = self.status_snapshot.clone();
+        }
     }
 
     /// Resume after a pause, a failed start or a producer that ended.
     pub fn status_resume(&mut self) {
+        self.status_frozen = None;
         let ended = self.status_live_fault.is_some();
         if ended {
             self.status_close_subscription();
@@ -3865,21 +3923,19 @@ impl Session {
             return self.status_receive_live(snapshot);
         }
         let mut applied = false;
-        while let Some(event) = self
-            .status_receiver
-            .as_ref()
-            .and_then(|receiver| receiver.recv_timeout(std::time::Duration::ZERO).ok())
-        {
-            match event {
-                StatusEventV1::Snapshot { data, .. } => {
+        while let Some(receiver) = self.status_receiver.as_ref() {
+            use std::sync::mpsc::RecvTimeoutError;
+            match receiver.recv_timeout(std::time::Duration::ZERO) {
+                Ok(StatusEventV1::Snapshot { data, .. }) => {
                     applied |= self.status_receive_live(*data);
                 }
-                StatusEventV1::Terminal { .. } => {
-                    self.status_phase = StatusPhase::Landing;
+                Ok(StatusEventV1::Terminal { .. }) | Err(RecvTimeoutError::Disconnected) => {
+                    self.status_close_subscription();
                     self.status_live_fault = Some(StatusLiveFault::Ended);
-                    applied = true;
+                    return true;
                 }
-                _ => {}
+                Err(RecvTimeoutError::Timeout) => break,
+                Ok(_) => {}
             }
         }
         applied

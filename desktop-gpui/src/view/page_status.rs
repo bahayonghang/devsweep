@@ -685,14 +685,15 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let locale = self.session.locale();
-        let live = self.session.status_phase() == StatusPhase::Live;
+        let live =
+            !self.session.status_paused() && self.session.status_phase() == StatusPhase::Live;
         let fault = self.session.status_live_fault();
         let samples = self
             .session
             .status_trends()
             .map_or(0, |trends| trends.len());
         let state = if live {
-            if self.session.status_snapshot().is_some() {
+            if self.session.status_received() {
                 StatusLiveState::Live
             } else {
                 StatusLiveState::Starting
@@ -730,54 +731,57 @@ impl ShellView {
                 }),
             ),
         ));
-        if live {
+        let (id, icon, label, kind) = if live {
+            (
+                "status-pause",
+                "pause",
+                copy::status_action_pause(locale),
+                ButtonKind::Secondary,
+            )
+        } else {
+            (
+                "status-resume",
+                "play",
+                copy::status_action_resume(locale),
+                ButtonKind::Primary,
+            )
+        };
+        let change_sampling = move |this: &mut ShellView, cx: &mut Context<ShellView>| {
+            if live {
+                this.session.status_pause();
+            } else {
+                this.session.status_resume();
+                if let Some(generation) = this.session.take_status_poll_request() {
+                    this.start_status_poll(generation, cx);
+                }
+            }
+            cx.notify();
+        };
+        actions.push(ui::any(
+            ui::icon_button(t, id, icon, label, kind)
+                .accessibility_id(id)
+                .on_click(cx.listener(move |this, _, _, cx| change_sampling(this, cx)))
+                .on_a11y_action(
+                    gpui::AccessibleAction::Click,
+                    on_view_a11y(cx, change_sampling),
+                ),
+        ));
+        if !live && fault.is_none() {
             actions.push(ui::any(
                 ui::icon_button(
                     t,
-                    "status-pause",
-                    "pause",
-                    copy::status_action_pause(locale),
+                    "status-snapshot",
+                    "refresh",
+                    copy::status_action_snapshot(locale),
                     ButtonKind::Secondary,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.status_pause();
-                    cx.notify();
-                })),
+                .accessibility_id("status-snapshot")
+                .on_click(cx.listener(|this, _, _, cx| this.status_refresh(cx)))
+                .on_a11y_action(
+                    gpui::AccessibleAction::Click,
+                    on_view_a11y(cx, |this, cx| this.status_refresh(cx)),
+                ),
             ));
-        } else {
-            actions.push(ui::any(
-                ui::icon_button(
-                    t,
-                    "status-resume",
-                    "play",
-                    copy::status_action_resume(locale),
-                    ButtonKind::Primary,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.status_resume();
-                    if let Some(generation) = this.session.take_status_poll_request() {
-                        this.start_status_poll(generation, cx);
-                    }
-                    cx.notify();
-                })),
-            ));
-            if fault.is_none() {
-                actions.push(ui::any(
-                    ui::icon_button(
-                        t,
-                        "status-snapshot",
-                        "refresh",
-                        copy::status_action_snapshot(locale),
-                        ButtonKind::Secondary,
-                    )
-                    .accessibility_id("status-snapshot")
-                    .on_click(cx.listener(|this, _, _, cx| this.status_refresh(cx)))
-                    .on_a11y_action(
-                        gpui::AccessibleAction::Click,
-                        on_view_a11y(cx, |this, cx| this.status_refresh(cx)),
-                    ),
-                ));
-            }
         }
         let bar = page_bar(
             t,
@@ -835,7 +839,7 @@ impl ShellView {
         }
         let error = self.session.snapshot_failure();
         if let Some(reason) = error
-            && self.session.status_snapshot().is_some()
+            && self.session.status_main_snapshot().is_some()
         {
             page = page.child(ui::banner(
                 t,
@@ -850,7 +854,7 @@ impl ShellView {
                 ),
             ));
         }
-        let Some(snapshot) = self.session.status_snapshot() else {
+        let Some(snapshot) = self.session.status_main_snapshot() else {
             let waiting = error.is_none()
                 && matches!(state, StatusLiveState::Starting | StatusLiveState::Snapshot);
             let mut empty = ui::card(t).items_center().gap(ui::SPACE_2).child(ui::empty_state(
@@ -880,11 +884,10 @@ impl ShellView {
             let body = page.child(empty).into_any_element();
             return sheet_frame(bar, body, self.host_review_bar(t, cx));
         };
-        let snapshot = snapshot.clone();
         let body = page
-            .child(self.status_grid(t, &snapshot, grid_columns(window)))
-            .child(self.status_processes(t, &snapshot, cx))
-            .child(self.status_volumes(t, &snapshot))
+            .child(self.status_grid(t, snapshot, grid_columns(window)))
+            .child(self.status_processes(t, snapshot, cx))
+            .child(self.status_volumes(t, snapshot))
             .into_any_element();
         sheet_frame(bar, body, self.host_review_bar(t, cx))
     }

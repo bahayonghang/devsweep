@@ -277,8 +277,7 @@ pub fn trend_segments(
 pub struct StatusPanel {
     main_visible: bool,
     tray_visible: bool,
-    /// The user paused sampling on the main panel. Entering the panel again
-    /// clears it, so every visit starts sampling.
+    /// Pausing belongs to the current visit, not to HWND visibility.
     paused: bool,
     running: bool,
     sensor_line: Option<String>,
@@ -301,10 +300,11 @@ impl StatusPanel {
     }
 
     pub fn set_main_visible(&mut self, visible: bool) {
-        if visible && !self.main_visible {
-            self.paused = false;
-        }
         self.main_visible = visible;
+    }
+
+    pub fn main_visible(&self) -> bool {
+        self.main_visible
     }
 
     pub fn set_tray_visible(&mut self, visible: bool) {
@@ -1021,9 +1021,10 @@ mod tests {
         assert!(!panel.record_live_sample(&snapshot));
         assert_eq!(panel.trends(), &before);
 
-        // Entering the panel again clears the pause.
+        // Restoring a minimized window preserves a deliberate pause.
         panel.set_main_visible(true);
-        assert!(!panel.paused());
+        assert!(panel.paused());
+        panel.set_paused(false);
         assert!(panel.record_live_sample(&snapshot));
         assert_eq!(panel.trends().len(), TREND_CAPACITY);
         assert_eq!(
@@ -1152,6 +1153,23 @@ mod tests {
         assert_eq!(session.status_subscription_starts(), 1);
         assert_eq!(session.status_subscription_stops(), 0);
 
+        session.status_set_main_visible(false);
+        session.status_set_main_visible(true);
+        assert!(
+            session.status_paused(),
+            "restoring does not unpause the page"
+        );
+        assert_eq!(
+            session.status_main_snapshot().unwrap().snapshot_id,
+            "snapshot-fixture"
+        );
+        session.status_resume();
+        assert_eq!(
+            session.status_main_snapshot().unwrap().snapshot_id,
+            "tray-while-paused"
+        );
+        assert_eq!(session.status_subscription_starts(), 1);
+        session.status_set_main_visible(false);
         session.status_set_tray_visible(false);
         assert_eq!(session.status_subscription_stops(), 1);
     }
