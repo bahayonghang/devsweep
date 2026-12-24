@@ -196,6 +196,11 @@ mod status;
 #### 3. Contracts
 
 - `clean preview` is always dry-run and must not call command or trash runners.
+- Render human preview rows from `ExecutionReport.outcomes` in order. Match
+  each ID to its plan details without including unselected rows. Show all
+  three `estimated_recoverable` fields, the selected count, dry-run skips and
+  the full `sha256:` digest in both languages. A valid zero-selection preview
+  still succeeds and returns the digest, with no actions listed.
 - `clean execute` requires `--plan`, the matching live `--preview-digest`, and
   `--confirm`; execution must never discover new targets.
 - The CLI/TUI validates a v2 `UntrustedPlan` once before the executor sees it.

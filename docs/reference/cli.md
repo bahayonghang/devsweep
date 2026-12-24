@@ -79,6 +79,29 @@ records before deciding whether to run it again.
 | `clean rules list` | `--format <human|json>`; optional `--output`. |
 | `clean rules show` | Required `--id <RULE_ID>`; `--format <human|json>`; optional `--output`. |
 
+### Choosing targets from a scan
+
+`clean plan --observation` accepts a saved `clean.scan` V1 JSON envelope or its
+bare Scan Report V1, both with a V2 Cleanup Plan. Partial reports and older
+reports without coverage are supported. A scan preview is not a report.
+
+Repeat `--select` in the order you want the targets saved. Only those IDs go
+into the new V2 plan. Unknown IDs, repeated selections and Inspect Only targets
+are refused. If the report contains two rows with the same ID, rescan rather
+than choosing between them. DevSweep validates the selected actions and paths
+before creating the file and never replaces an existing plan.
+
+`clean preview` lists only selected targets in plan order. Each row is marked
+`Skipped (dry run)`: no cleanup command ran, no path moved and no execution
+audit was written. A valid plan with nothing selected still returns a live
+digest and exits 0. Compare the human output with `data.report.outcomes`,
+`data.report.estimated_recoverable` and `data.digest` in JSON:
+
+```powershell
+devsweep --language en clean preview --plan plan.json
+devsweep clean preview --plan plan.json --format json
+```
+
 ## AI tool versions
 
 Use `clean ai scan --provider github-copilot-cli` for the Windows Copilot CLI package cache, or `--provider cursor-agent` for the standalone Cursor Agent installation. An absolute `--home` overrides the default. Both providers offer the `superseded_version` class. Scan saves observations with `--output`. Use `clean ai plan --scan FILE --class superseded_version --output PLAN`, preview the saved plan, then supply its live digest and confirmation to `clean ai execute`. Use `clean ai recovery-list` and `clean ai restore-plan` to review a recovery bundle and preview its separate restore plan.

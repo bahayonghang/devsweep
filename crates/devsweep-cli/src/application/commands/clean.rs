@@ -1,10 +1,17 @@
 //! Frozen-grammar Clean handler.
 
-use std::{fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+    fs,
+    path::Path,
+};
 
 use devsweep_core::{
     execution::{ConfirmationDigest, ExecutionError, ExecutionReport, ExecutionRequest, Executor},
-    model::{CleanupIntent, ScanReport, TargetId, UntrustedPlan},
+    model::{
+        CLEANUP_PLAN_VERSION, CleanupIntent, ScanReport, TargetId, UntrustedPlan, UntrustedTarget,
+    },
     plan::validate_plan,
     scan::{ScanOptions, ScanProgressPolicy, Sweeper},
 };
@@ -19,7 +26,7 @@ use super::super::{
     },
     presentation,
 };
-use crate::i18n::{Locale, catalogue, occupancy_message};
+use crate::i18n::{Locale, catalogue, occupancy_message, sanitize_terminal_data};
 
 #[path = "clean_ai.rs"]
 mod clean_ai;
@@ -96,26 +103,44 @@ fn run_scan(command: &CleanScanCommand, locale: Locale, cli: &Cli) -> Result<(),
 
 fn run_plan(command: &CleanPlanCommand, locale: Locale) -> Result<(), ApplicationError> {
     let observation = load_scan_report(&command.observation)?;
-    let mut selected = Vec::new();
+    // Borrow the argument strings and move only requested observations into the index.
+    let mut requested = HashMap::with_capacity(command.select.len());
     for id in &command.select {
-        let target = observation
-            .plan
-            .targets
-            .iter()
-            .find(|target| target.id.as_str() == id)
-            .ok_or_else(|| {
-                ApplicationError::failed("unknown_target", format!("unknown cleanup target: {id}"))
-            })?;
+        requested.insert(id.as_str(), None);
+    }
+    for target in observation.plan.targets {
+        if let Some(slot) = requested.get_mut(target.id.as_str()) {
+            *slot = Some(target);
+        }
+    }
+
+    let mut selected = Vec::with_capacity(requested.len());
+    let mut duplicate = None;
+    for id in &command.select {
+        let Some(slot) = requested.remove(id.as_str()) else {
+            // As before, unknown and Inspect Only errors precede plan validation.
+            duplicate.get_or_insert(id);
+            continue;
+        };
+        let mut target = slot.ok_or_else(|| {
+            ApplicationError::failed("unknown_target", format!("unknown cleanup target: {id}"))
+        })?;
         if matches!(target.intent, CleanupIntent::InspectOnly { .. }) {
             let message = catalogue(locale)
                 .render("clean.v1.error.inspect_only", &[], None)
                 .unwrap_or_else(|_| "inspect-only".to_string());
             return Err(ApplicationError::failed("inspect_only_target", message));
         }
-        let mut selected_target = target.clone();
-        selected_target.selected_by_default = true;
-        selected.push(selected_target);
+        target.selected_by_default = true;
+        selected.push(target);
     }
+    if let Some(id) = duplicate {
+        return Err(ApplicationError::failed(
+            "invalid_plan",
+            format!("duplicate cleanup target id: {id}"),
+        ));
+    }
+    drop(requested);
     let plan = UntrustedPlan {
         version: observation.plan.version,
         targets: selected,
@@ -243,23 +268,64 @@ fn load_scan_report(path: &Path) -> Result<ScanReport, ApplicationError> {
             format!("failed to read {}: {error}", path.display()),
         )
     })?;
-    if let Ok(envelope) = serde_json::from_slice::<serde_json::Value>(&bytes)
-        && envelope.get("schema_version") == Some(&serde_json::json!(1))
-        && let Some(data) = envelope.get("data")
-    {
-        return serde_json::from_value(data.clone()).map_err(|error| {
-            ApplicationError::failed(
-                "invalid_observation",
-                format!("failed to decode observation {}: {error}", path.display()),
-            )
-        });
+    // Decode envelope data directly into the closed core DTO. Only a top-level
+    // report version identifies a bare report; never retry a rejected envelope.
+    #[derive(serde::Deserialize)]
+    struct Document {
+        version: Option<u32>,
+        schema_version: Option<u32>,
+        command: Option<String>,
+        data: Option<ScanReport>,
     }
-    serde_json::from_slice(&bytes).map_err(|error| {
+
+    let invalid = |detail: &str| {
         ApplicationError::failed(
             "invalid_observation",
-            format!("failed to decode observation {}: {error}", path.display()),
+            format!("failed to decode observation {}: {detail}", path.display()),
         )
-    })
+    };
+    let decode_error = |error: serde_json::Error| invalid(&error.to_string());
+    let document: Document = serde_json::from_slice(&bytes).map_err(decode_error)?;
+    let report = match (
+        document.version,
+        document.schema_version,
+        document.command.as_deref(),
+        document.data,
+    ) {
+        (Some(_), None, None, None) => serde_json::from_slice(&bytes).map_err(decode_error)?,
+        (None, Some(1), Some("clean.scan"), Some(report)) => report,
+        _ => {
+            return Err(invalid(
+                "expected a scan report or a clean.scan V1 envelope",
+            ));
+        }
+    };
+    if !report.has_supported_version() {
+        return Err(invalid(&format!(
+            "unsupported scan report version {}",
+            report.version
+        )));
+    }
+    if report.plan.version != CLEANUP_PLAN_VERSION {
+        return Err(ApplicationError::failed(
+            "invalid_plan",
+            format!(
+                "unsupported cleanup plan version {}; re-run `devsweep clean scan` and `devsweep clean plan`",
+                report.plan.version
+            ),
+        ));
+    }
+    let mut ids = HashSet::with_capacity(report.plan.targets.len());
+    for target in &report.plan.targets {
+        let id = target.id.as_str();
+        if !ids.insert(id) {
+            return Err(ApplicationError::failed(
+                "ambiguous_target",
+                format!("multiple observations for cleanup target: {id}"),
+            ));
+        }
+    }
+    Ok(report)
 }
 
 fn load_validated_selection(
@@ -367,32 +433,53 @@ fn emit_preview(
 ) -> Result<(), ApplicationError> {
     match cli.result_format() {
         ResultFormat::Human => {
-            let count = report.selected.to_string();
-            let text = presentation::render(
-                locale,
-                "clean.v1.preview.digest",
-                &[("digest", digest), ("count", &count)],
-                None,
-            )
-            .or_else(|_| {
-                presentation::render(
-                    locale,
-                    "clean.v1.preview.digest",
-                    &[("digest", digest)],
-                    None,
+            let mut text =
+                presentation::clean::preview(locale, report, digest).map_err(|error| {
+                    ApplicationError::failed("catalogue_render_failed", error.to_string())
+                })?;
+            if report.outcomes.is_empty() {
+                write!(
+                    text,
+                    "\n{}",
+                    human_message(locale, "clean.v1.preview.empty")
                 )
-            })
-            .map_err(|error| {
-                ApplicationError::failed("catalogue_render_failed", error.to_string())
-            })?;
-            write_human(
-                cli,
-                &format!(
-                    "{text}{}\n{}",
-                    render_targets(locale, plan),
-                    human_message(locale, "clean.v1.detail.preview_note")
-                ),
+                .unwrap();
+                return write_human(cli, &text);
+            }
+            let skipped = human_message(locale, "clean.v1.preview.skipped");
+            write!(
+                text,
+                "\n{}",
+                human_message(locale, "clean.v1.detail.columns")
             )
+            .unwrap();
+            // Outcomes are in validated plan order. Advance once, even across unselected rows.
+            let mut targets = plan.targets.iter();
+            for outcome in &report.outcomes {
+                let target = targets
+                    .find(|target| target.id == outcome.target_id)
+                    .expect("each preview outcome belongs to the validated plan");
+                append_target(&mut text, locale, target);
+                if let Some(note) =
+                    devsweep_core::rules::project_artifact_note(&target.rule_id, locale.into())
+                        .or_else(|| {
+                            devsweep_core::rules::owner_command_description(
+                                &target.rule_id,
+                                locale.into(),
+                            )
+                        })
+                {
+                    write!(text, "\n  {note}").unwrap();
+                }
+                write!(text, "\n  {skipped}").unwrap();
+            }
+            write!(
+                text,
+                "\n{}",
+                human_message(locale, "clean.v1.detail.preview_note")
+            )
+            .unwrap();
+            write_human(cli, &text)
         }
         _ => write_envelope(
             cli,
@@ -489,53 +576,64 @@ fn human_message(locale: Locale, key: &str) -> String {
 fn render_targets(locale: Locale, plan: &UntrustedPlan) -> String {
     let mut result = format!("\n{}", human_message(locale, "clean.v1.detail.columns"));
     for target in &plan.targets {
-        let action = match target.intent {
-            CleanupIntent::InspectOnly { .. } => "clean.v1.detail.inspect",
-            CleanupIntent::RunBuiltInAction { .. } => "clean.v1.detail.command",
-            _ => "clean.v1.detail.trash",
-        };
-        let size = if target.size_complete {
-            crate::i18n::format_binary_bytes(target.estimated_bytes)
-        } else if target.estimated_bytes > 0 {
-            format!(
-                "≥ {}",
-                crate::i18n::format_binary_bytes(target.estimated_bytes)
-            )
-        } else {
-            human_message(locale, "clean.v1.detail.unknown")
-        };
-        let risk = serde_json::to_value(&target.risk).unwrap();
-        result.push_str(&format!(
-            "\n{}\n  {} | {} | {} | {}\n  {}",
-            target.id.as_str(),
-            target.rule_id,
-            size,
-            human_message(locale, &format!("clean.v1.risk.{}", risk.as_str().unwrap())),
-            human_message(locale, action),
-            target
-                .path
-                .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| human_message(locale, "clean.v1.detail.unknown"))
-        ));
-        if let Some(cost) =
-            devsweep_core::rules::windows_cache_rebuild_cost(&target.rule_id, locale.into())
-        {
-            result.push_str(&format!("\n  {cost}"));
-        }
-        for evidence in &target.evidence {
-            if target.rule_id == "mise.cache.clear"
-                && let devsweep_core::model::Evidence::KnownCacheDir { path, .. } = evidence
-                && target.path.as_ref() != Some(path)
-            {
-                result.push_str(&format!("\n  {}", path.display()));
-            }
-            if let devsweep_core::model::Evidence::ProjectOccupancy { observation } = evidence {
-                result.push_str(&format!("\n  {}", occupancy_message(locale, observation)));
-            }
-        }
+        append_target(&mut result, locale, target);
     }
     result
+}
+
+fn append_target(result: &mut String, locale: Locale, target: &UntrustedTarget) {
+    let action = match target.intent {
+        CleanupIntent::InspectOnly { .. } => "clean.v1.detail.inspect",
+        CleanupIntent::RunBuiltInAction { .. } => "clean.v1.detail.command",
+        _ => "clean.v1.detail.trash",
+    };
+    let size = if target.size_complete {
+        crate::i18n::format_binary_bytes(target.estimated_bytes)
+    } else if target.estimated_bytes > 0 {
+        format!(
+            "≥ {}",
+            crate::i18n::format_binary_bytes(target.estimated_bytes)
+        )
+    } else {
+        human_message(locale, "clean.v1.detail.unknown")
+    };
+    let risk = serde_json::to_value(&target.risk).unwrap();
+    write!(
+        result,
+        "\n{}\n  {} | {} | {} | {}\n  {}",
+        sanitize_terminal_data(target.id.as_str()),
+        sanitize_terminal_data(&target.rule_id),
+        size,
+        human_message(locale, &format!("clean.v1.risk.{}", risk.as_str().unwrap())),
+        human_message(locale, action),
+        target
+            .path
+            .as_ref()
+            .map(|path| sanitize_terminal_data(&path.to_string_lossy()))
+            .unwrap_or_else(|| human_message(locale, "clean.v1.detail.unknown"))
+    )
+    .unwrap();
+    if let Some(cost) =
+        devsweep_core::rules::windows_cache_rebuild_cost(&target.rule_id, locale.into())
+    {
+        result.push_str(&format!("\n  {cost}"));
+    }
+    for evidence in &target.evidence {
+        if target.rule_id == "mise.cache.clear"
+            && let devsweep_core::model::Evidence::KnownCacheDir { path, .. } = evidence
+            && target.path.as_ref() != Some(path)
+        {
+            write!(
+                result,
+                "\n  {}",
+                sanitize_terminal_data(&path.to_string_lossy())
+            )
+            .unwrap();
+        }
+        if let devsweep_core::model::Evidence::ProjectOccupancy { observation } = evidence {
+            result.push_str(&format!("\n  {}", occupancy_message(locale, observation)));
+        }
+    }
 }
 
 fn write_human(cli: &Cli, text: &str) -> Result<(), ApplicationError> {
@@ -574,7 +672,6 @@ fn map_anyhow(code: &'static str, error: anyhow::Error) -> ApplicationError {
 mod tests {
     use super::*;
     use clap::Parser;
-    use devsweep_core::model::UntrustedTarget;
     use tempfile::TempDir;
 
     fn parse(args: &[&str]) -> Cli {
