@@ -1935,7 +1935,7 @@ impl Session {
                 if let Some(load) = load {
                     let locale = self.locale();
                     self.software_review.apply_host_load(load, locale);
-                    self.sync_software_rows();
+                    self.finish_software_refresh();
                 } else {
                     self.software_review.host_load_failed(crate::copy::pick(
                         self.locale(),
@@ -2364,6 +2364,27 @@ impl Session {
             return true;
         }
         false
+    }
+
+    fn finish_software_refresh(&mut self) {
+        let memory = &mut self.shell.memories[Mode::Software.index()];
+        let missing = |id: &str| self.software_review.item(id).is_none();
+        let lost_selection = memory.selection.as_deref().is_some_and(missing);
+        let lost_cursor = memory
+            .cursor_id()
+            .or_else(|| memory.suspended_cursor.as_ref().map(|(id, _)| id.as_str()))
+            .is_some_and(missing);
+        if lost_selection {
+            memory.selection = None;
+        }
+        if lost_cursor {
+            memory.cursor = None;
+            memory.suspended_cursor = None;
+        }
+        if lost_selection || lost_cursor {
+            self.software_review.note_missing_identity(self.locale());
+        }
+        self.sync_software_rows();
     }
 
     fn sync_software_rows(&mut self) {
@@ -3528,7 +3549,7 @@ impl Session {
             self.software_icons.invalidate();
         }
         self.software_review.refresh(locale);
-        self.sync_software_rows();
+        self.finish_software_refresh();
     }
 
     pub fn optimize_board(&self) -> &OptimizeBoard {

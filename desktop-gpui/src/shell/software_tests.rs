@@ -104,6 +104,47 @@ fn software_tabs_restore_their_cursor_query_and_checks_but_not_preview_authority
 }
 
 #[test]
+fn refresh_retires_the_missing_identity_and_reports_failure_instead_of_an_empty_list() {
+    use crate::software_review::SoftwareHostLoad;
+    let before = inventory(1);
+    let id = before.entries[0].id.clone();
+    let mut session = installed(before);
+    session.enable_background_jobs();
+    session.select_mode_row(Mode::Software, &id);
+    session.software_refresh();
+    let generation = session.software_job.unwrap();
+    let mut after = inventory(2);
+    after.entries.remove(0);
+    after.entries[0].display_name = Some("Evidence Fixture".into());
+    seal_inventory(&mut after).unwrap();
+    assert!(session.apply_job(JobResult::SoftwareHost {
+        generation,
+        load: Some(SoftwareHostLoad::Inventory(Ok(after))),
+    }));
+    assert_eq!(session.shell().selection(Mode::Software), None);
+    assert_ne!(
+        session.shell().focused_row(Mode::Software),
+        Some(id.as_str())
+    );
+    assert!(
+        session
+            .software_review()
+            .lines()
+            .join(" ")
+            .contains("no longer")
+    );
+    assert!(session.confirmation().is_none());
+    session.software_refresh();
+    assert!(session.apply_job(JobResult::SoftwareHost {
+        generation: session.software_job.unwrap(),
+        load: Some(SoftwareHostLoad::Inventory(Err("access_denied".into()))),
+    }));
+    let failure = session.software_review().lines().join(" ");
+    assert!(!failure.contains(crate::copy::software_empty_title(Locale::En)));
+    assert!(failure.contains("access_denied"));
+}
+
+#[test]
 #[ignore = "Release Software projection measurement on synthetic evidence"]
 fn measure_software_projection() {
     use std::{hint::black_box, time::Instant};

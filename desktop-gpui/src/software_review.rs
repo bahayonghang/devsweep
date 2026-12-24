@@ -235,6 +235,7 @@ pub struct SoftwareReview {
     positions: HashMap<String, usize>,
     query: String,
     selected_updates: Vec<String>,
+    refreshing_updates: Vec<SoftwareUpdateRowV1>,
     sort: SoftwareSort,
     filter: SoftwareFilter,
     source_filter: SoftwareSourceFilter,
@@ -268,6 +269,7 @@ impl SoftwareReview {
             positions: HashMap::new(),
             query: String::new(),
             selected_updates: Vec::new(),
+            refreshing_updates: Vec::new(),
             sort: SoftwareSort::Name,
             filter: SoftwareFilter::All,
             source_filter: SoftwareSourceFilter::All,
@@ -313,6 +315,13 @@ impl SoftwareReview {
 
     /// Opens `segment` in its loading state before a worker reads the host.
     pub fn begin_host_load(&mut self, segment: SoftwareSegment, locale: Locale) {
+        if let ReviewSource::Updates { rows, .. } = &self.source {
+            self.refreshing_updates = self
+                .selected_updates
+                .iter()
+                .filter_map(|id| rows.get(*self.positions.get(id)?).cloned())
+                .collect();
+        }
         self.segment = Some(segment);
         self.source = ReviewSource::None;
         self.clear_items();
@@ -348,7 +357,12 @@ impl SoftwareReview {
                 self.source = ReviewSource::None;
                 self.clear_items();
                 self.lines = vec![
-                    copy::software_empty_title(locale).to_string(),
+                    copy::pick(
+                        locale,
+                        "Could not read installed apps. Refresh to try again.",
+                        "无法读取已安装应用，请刷新重试。",
+                    )
+                    .into(),
                     format!("inventory_unavailable: {error}"),
                 ];
             }
@@ -356,6 +370,17 @@ impl SoftwareReview {
                 self.segment = Some(SoftwareSegment::Updates);
                 self.source = ReviewSource::Updates { path: None, rows };
                 self.rebuild_items(locale);
+                for previous in std::mem::take(&mut self.refreshing_updates) {
+                    if self.item(&previous.id).is_some_and(|item| {
+                        item.source == previous.source
+                            && item.version == previous.available_version
+                            && item.installed_version.as_ref() == Some(&previous.installed_version)
+                    }) {
+                        self.selected_updates.push(previous.id);
+                    } else {
+                        self.note_missing_identity(locale);
+                    }
+                }
             }
             SoftwareHostLoad::Updates(SoftwareUpdatesV1::Unavailable { reason_code, .. }) => {
                 self.segment = Some(SoftwareSegment::Updates);
@@ -371,6 +396,17 @@ impl SoftwareReview {
                 self.source = ReviewSource::Startup { list };
                 self.rebuild_items(locale);
             }
+        }
+    }
+
+    pub(crate) fn note_missing_identity(&mut self, locale: Locale) {
+        let message = copy::pick(
+            locale,
+            "A previous item is no longer in these results or its version changed. Review the current list.",
+            "本次结果中找不到原条目，或版本已变化。请重新核对当前列表。",
+        );
+        if self.lines.last().is_none_or(|line| line != message) {
+            self.lines.push(message.into());
         }
     }
 
