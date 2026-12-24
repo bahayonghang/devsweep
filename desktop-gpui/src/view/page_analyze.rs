@@ -386,6 +386,15 @@ impl ShellView {
             .flex_col()
             .gap(ui::SPACE_4)
             .children(self.shared_banners(t));
+        if !detail && let Some(line) = self.session.analyze_recycle_status() {
+            page = page.child(
+                ui::notice(t, Tone::Neutral, line.to_owned())
+                    .id("analyze-recycle-status")
+                    .accessibility_id("analyze-recycle-status")
+                    .role(gpui::Role::Status)
+                    .aria_label(SharedString::from(line.to_owned())),
+            );
+        }
         if let Some(notice) = self.session.analyze_notice() {
             page = page.child(ui::banner(
                 t,
@@ -1350,6 +1359,7 @@ impl ShellView {
             copy::Locale::ZhCn => format!("已选 {count} 项 · {bytes}"),
         };
         let checking = window.pending_preview().is_some();
+        let moving = self.session.analyze_moving();
         let armed = window.recycle_digest().is_some();
         ui::overlay(t)
             .p(ui::SPACE_2)
@@ -1372,6 +1382,7 @@ impl ShellView {
                             && !window.stale()
                             && !armed
                             && !checking
+                            && !moving
                             && self.session.analyze_scanning().is_none(),
                         |bar| {
                             bar.child(
@@ -1404,46 +1415,40 @@ impl ShellView {
                             cx,
                         ))
                     })
-                    .when(armed || checking, |bar| {
-                        bar.child(
-                            ui::button(
-                                t,
-                                "analyze-cancel-recycle",
-                                copy::clean_cancel_action(locale),
-                                ButtonKind::Ghost,
+                    .when(
+                        armed || checking || (moving && !self.session.analyze_cancel_requested()),
+                        |bar| {
+                            bar.child(
+                                ui::button(
+                                    t,
+                                    "analyze-cancel-recycle",
+                                    copy::clean_cancel_action(locale),
+                                    ButtonKind::Ghost,
+                                )
+                                .accessibility_id("analyze-cancel-recycle")
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.session.analyze_cancel_recycle();
+                                        cx.notify();
+                                    },
+                                )),
                             )
-                            .accessibility_id("analyze-cancel-recycle")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.session.analyze_cancel_recycle();
-                                cx.notify();
-                            })),
-                        )
-                    }),
+                        },
+                    ),
             )
-            .when_some(
-                if checking {
-                    Some(copy::pick(
-                        locale,
-                        "Checking the selection…",
-                        "正在复核所选项…",
-                    ))
-                } else {
-                    window.recycle_line()
-                },
-                |bar, line| {
-                    let status = SharedString::from(line.to_owned());
-                    bar.child(
-                        div()
-                            .id("analyze-recycle-status")
-                            .accessibility_id("analyze-recycle-status")
-                            .role(gpui::Role::Status)
-                            .aria_label(status.clone())
-                            .max_h(rems(5.0))
-                            .overflow_y_scroll()
-                            .child(ui::muted(t, status)),
-                    )
-                },
-            )
+            .when_some(self.session.analyze_recycle_status(), |bar, line| {
+                let status = SharedString::from(line.to_owned());
+                bar.child(
+                    div()
+                        .id("analyze-recycle-status")
+                        .accessibility_id("analyze-recycle-status")
+                        .role(gpui::Role::Status)
+                        .aria_label(status.clone())
+                        .max_h(rems(5.0))
+                        .overflow_y_scroll()
+                        .child(ui::muted(t, status)),
+                )
+            })
             .into_any_element()
     }
 }

@@ -1,10 +1,7 @@
 //! Analyze list and treemap projection for the native window.
 //!
-//! Node ids come from the snapshot the walker stored. Recycle preview calls
-//! the same plan and live digest the CLI uses. The only move is
-//! [`AnalyzeWindow::execute_confirmed`], which hands the plan and the digest
-//! the user saw to the same core executor `analyze trash-execute --confirm`
-//! calls. It never deletes; the executor only moves to the Recycle Bin.
+//! The window owns the snapshot, selection and review. Session workers call
+//! the same strict preview and Recycle Bin executor as the CLI.
 
 pub(crate) mod recycle;
 
@@ -173,56 +170,8 @@ impl AnalyzeWindow {
         self.recycle = recycle::Recycle::default();
     }
 
-    /// Moves the previewed node to the Recycle Bin.
-    ///
-    /// Requires a preview plan and the digest painted with it. A stale
-    /// snapshot refuses here; the core executor then rebuilds the live
-    /// digest and refuses on any mismatch before a side effect, exactly as
-    /// the CLI does. A successful move marks the snapshot stale so a second
-    /// confirm cannot reuse it.
-    pub fn execute_confirmed(&mut self, locale: Locale) -> Result<String, String> {
-        self.execute_confirmed_with(locale, |plan, digest| {
-            devsweep_core::analysis::execute_analyze_trash_plan(plan, digest, true, None)
-        })
-    }
-
-    pub(crate) fn execute_confirmed_with(
-        &mut self,
-        locale: Locale,
-        execute: impl FnOnce(
-            &AnalyzeTrashPlanV1,
-            &str,
-        ) -> Result<
-            devsweep_core::analysis::AnalyzeTrashStrictReportV1,
-            AnalyzeSavedError,
-        >,
-    ) -> Result<String, String> {
-        let review = self
-            .take_review()
-            .map_err(|error| recycle_error_line(locale, &error))?;
-        match execute(&review.plan, &review.digest) {
-            Ok(report) => {
-                let failed = report.report.as_ref().map_or(0, |item| item.failed);
-                self.stale = true;
-                let moved = report.moved_node_ids.len();
-                let line = match locale {
-                    Locale::En => format!(
-                        "Moved {moved} item(s) to the Recycle Bin, {failed} failed. Rescan to refresh sizes."
-                    ),
-                    Locale::ZhCn => {
-                        format!("已移到回收站 {moved} 项，失败 {failed} 项。重新扫描以刷新大小。")
-                    }
-                };
-                self.recycle.line = Some(line.clone());
-                if failed > 0 { Err(line) } else { Ok(line) }
-            }
-            Err(error) => {
-                self.cancel_recycle();
-                let line = recycle_error_line(locale, &error);
-                self.recycle.line = Some(line.clone());
-                Err(line)
-            }
-        }
+    pub(crate) fn snapshot_handle(&self) -> Arc<AnalyzeSnapshotV1> {
+        self.snapshot.clone()
     }
 
     /// Moves the list parent when `id` is a directory. File ids stay selected.
@@ -531,7 +480,7 @@ pub fn localized_error(locale: Locale, reason: &str) -> String {
     .into()
 }
 
-fn recycle_error_line(locale: Locale, error: &AnalyzeSavedError) -> String {
+pub(crate) fn recycle_error_line(locale: Locale, error: &AnalyzeSavedError) -> String {
     match locale {
         Locale::En => format!("{}: {error}", error.code()),
         Locale::ZhCn => localized_error(locale, error.code()),
@@ -773,7 +722,7 @@ mod tests {
         let window = session.analyze_window().unwrap();
         assert_eq!(window.board().recycle_ids(), vec![order[0]]);
         assert!(window.recycle_digest().is_none());
-        assert!(session.analyze_confirm_recycle().is_err());
+        assert!(!session.confirm(previous));
         session.analyze_mark(order[2], true);
         assert_eq!(
             session.analyze_window().unwrap().board().recycle_ids(),
@@ -784,7 +733,7 @@ mod tests {
         assert!(session.apply_job(job.run()));
         session.analyze_mark(order[1], false);
         assert!(session.analyze_window().unwrap().recycle_digest().is_none());
-        assert!(session.analyze_confirm_recycle().is_err());
+        assert!(!session.confirm(previous));
         assert_eq!(fs::read_dir(&fixture).unwrap().count(), 4);
         fs::remove_dir_all(fixture).unwrap();
     }
@@ -888,9 +837,7 @@ mod tests {
         let mut window = AnalyzeWindow::scan(&root).expect("scan");
         let file_id = window.first_file_id().expect("file");
         window.select(file_id);
-        let refused = window
-            .execute_confirmed(Locale::En)
-            .expect_err("no preview means no move");
+        let refused = window.take_review().unwrap_err().code();
         assert!(refused.contains("empty_selection"), "{refused}");
         assert!(window.recycle_digest().is_none());
         assert!(root.join("keep.bin").is_file());
@@ -899,7 +846,7 @@ mod tests {
         // reuse a digest painted for a different row.
         window.select(window.parent_id());
         assert!(window.recycle_digest().is_none());
-        assert!(window.execute_confirmed(Locale::ZhCn).is_err());
+        assert!(window.take_review().is_err());
         assert!(root.join("keep.bin").is_file());
         let _ = fs::remove_dir_all(&root);
     }
@@ -941,9 +888,10 @@ mod tests {
             .open(&path)
             .and_then(|file| file.set_modified(written + std::time::Duration::from_secs(5)))
             .expect("advance mtime");
-        let refused = window
-            .execute_confirmed(Locale::En)
-            .expect_err("a changed file must refuse");
+        let review = window.take_review().unwrap();
+        let refused = preview_analyze_trash_plan(&review.plan)
+            .expect_err("a changed file must refuse")
+            .code();
         assert!(!refused.contains("Moved"), "{refused}");
         assert!(refused.contains("changed_since_snapshot"), "{refused}");
         assert!(root.join("keep.bin").is_file());
@@ -957,8 +905,9 @@ mod tests {
         window.preview_selected(Locale::En).expect("preview again");
         window.arm_stale();
         let stale = window
-            .execute_confirmed(Locale::En)
-            .expect_err("stale snapshot refuses");
+            .take_review()
+            .expect_err("stale snapshot refuses")
+            .code();
         assert!(stale.contains("stale_confirmation"), "{stale}");
         assert!(root.join("keep.bin").is_file());
         let _ = fs::remove_dir_all(&root);

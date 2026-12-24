@@ -28,13 +28,18 @@ pub(super) enum Kind {
     Overview,
     Analyze,
     AnalyzePreview,
+    AnalyzeExecute,
 }
 
 impl Kind {
     fn writes(self) -> bool {
         matches!(
             self,
-            Self::CleanExecute | Self::AiExecute | Self::HostExecute | Self::BatchExecute
+            Self::CleanExecute
+                | Self::AiExecute
+                | Self::HostExecute
+                | Self::BatchExecute
+                | Self::AnalyzeExecute
         )
     }
 }
@@ -64,6 +69,7 @@ impl TaskId {
             Overview => session.overview_job,
             Analyze => session.analyze_job.as_ref().map(|job| job.0),
             AnalyzePreview => session.analyze_pending_preview(),
+            AnalyzeExecute => session.recycle_generation(),
         };
         slot == Some(self.generation)
     }
@@ -91,6 +97,7 @@ impl BackgroundJob {
             Self::AnalyzeOverview { generation } => (Overview, generation),
             Self::AnalyzeScan { generation, .. } => (Analyze, generation),
             Self::AnalyzePreview(request) => (AnalyzePreview, &request.generation),
+            Self::AnalyzeExecute(execute) => (AnalyzeExecute, &execute.generation),
         };
         TaskId {
             kind,
@@ -100,6 +107,7 @@ impl BackgroundJob {
 
     fn cancel_flag(&self) -> Arc<FlagCancelObserver> {
         match self {
+            Self::AnalyzeExecute(execute) => execute.cancel.clone(),
             Self::HostPreview { cancel, .. }
             | Self::HostExecute { cancel, .. }
             | Self::OptimizeBatch(BatchJob::Execute { cancel, .. })
@@ -441,6 +449,10 @@ impl Session {
             Overview => {
                 self.overview_job = None;
                 self.overview_failure = Some(fault);
+                return;
+            }
+            AnalyzeExecute => {
+                self.recycle_fault(fault);
                 return;
             }
             AnalyzePreview => {

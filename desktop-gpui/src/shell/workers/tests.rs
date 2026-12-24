@@ -603,6 +603,67 @@ fn terminal_inventory_failure_explicitly_distinguishes_an_absent_result_from_a_l
 
 #[cfg(windows)]
 #[test]
+fn analyze_execution_holds_close_until_the_single_real_terminal_even_after_cancel() {
+    let root = std::env::temp_dir().join(format!("devsweep-dispatch-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("sample.bin"), b"sample").unwrap();
+    let mut session = Session::unbacked();
+    session.show_mode(Mode::Analyze);
+    assert!(session.analyze_open_isolated_root(root.clone()));
+    let id = session.analyze_window().unwrap().first_file_id().unwrap();
+    session.analyze_mark(id, false);
+    session.enable_background_jobs();
+    let (started, calls) = mpsc::channel();
+    let (release, waiting) = mpsc::channel();
+    let waiting = Mutex::new(waiting);
+    session.recycle_executor = Some(Arc::new(move |plan, digest, cancel| {
+        let live = devsweep_core::analysis::preview_analyze_trash_plan(plan)?;
+        assert_eq!(live.digest, digest);
+        let moved: Vec<_> = live.items.iter().map(|item| item.node_id).collect();
+        started.send((moved.clone(), cancel)).unwrap();
+        waiting
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(15))
+            .unwrap();
+        Ok(devsweep_core::analysis::AnalyzeTrashStrictReportV1 {
+            version: 1,
+            operation_id: plan.operation_id.clone(),
+            moved_node_ids: moved,
+            report: None,
+        })
+    }));
+    assert!(session.analyze_preview_recycle());
+    let preview = session.take_jobs().pop().unwrap().run();
+    assert!(session.apply_job(preview));
+    let ticket = session.confirmation().unwrap();
+    assert!(session.confirm(ticket));
+    assert!(!session.confirm(ticket));
+    assert_eq!(session.request_window_close(true), WindowClose::Wait);
+    session.dispatch_queued();
+    let (targets, cancel) = calls.recv_timeout(Duration::from_secs(45)).unwrap();
+    assert_eq!(targets, [id]);
+    session.poll_workers(Instant::now() + WORKER_DEADLINE);
+    assert!(session.worker_wait_message().is_some());
+    assert!(!cancel.is_cancel_requested());
+    session.analyze_cancel_recycle();
+    assert!(cancel.is_cancel_requested());
+    session.show_mode(Mode::Clean);
+    assert_eq!(session.request_window_close(false), WindowClose::Wait);
+    release.send(()).unwrap();
+    assert_eq!(flush(&mut session), 1);
+    assert_eq!(session.shell().mode(), Mode::Clean);
+    assert_eq!(session.request_window_close(false), WindowClose::Exit);
+    assert!(calls.try_recv().is_err());
+    assert!(session.shell().history().last().unwrap()[0].contains("Moved 1"));
+    session.show_mode(Mode::Analyze);
+    assert!(session.analyze_window().unwrap().stale());
+    assert_eq!(std::fs::read(root.join("sample.bin")).unwrap(), b"sample");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
 #[ignore = "opens the full Windows shell with isolated worker delivery"]
 fn native_terminal_inventory_retry() {
     let scene = std::env::var("DEVSWEEP_WORKER_SCENE").expect("language:theme:scale");

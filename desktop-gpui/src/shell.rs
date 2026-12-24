@@ -4,6 +4,7 @@
 //! authority. A completion applies only when its operation id is still current
 //! and has not been canceled.
 
+mod analyze_recycle;
 mod confirmation;
 mod optimize_batch;
 mod workers;
@@ -1254,6 +1255,10 @@ pub struct Session {
     notices: Vec<StoreName>,
     analyze_board: Option<AnalyzeBoard>,
     analyze_window: Option<AnalyzeWindow>,
+    recycle_dispatch: Option<analyze_recycle::Dispatch>,
+    recycle_receipt: Option<String>,
+    #[cfg(test)]
+    recycle_executor: Option<analyze_recycle::TestExecutor>,
     status_panel: Option<StatusPanel>,
     status_lines: Vec<String>,
     workbench_review: WorkbenchReview,
@@ -1381,6 +1386,7 @@ pub enum BackgroundJob {
         generation: u64,
     },
     AnalyzePreview(recycle::PreviewRequest),
+    AnalyzeExecute(analyze_recycle::Execute),
     AnalyzeOverview {
         generation: u64,
     },
@@ -1439,6 +1445,13 @@ pub enum JobResult {
         result: Result<Box<StatusSnapshotV1>, String>,
     },
     AnalyzePreview(recycle::PreviewDelivery),
+    AnalyzeExecute {
+        generation: u64,
+        result: Result<
+            Box<devsweep_core::analysis::AnalyzeTrashStrictReportV1>,
+            devsweep_core::analysis::AnalyzeSavedError,
+        >,
+    },
     AnalyzeOverview {
         generation: u64,
         report: devsweep_core::analysis::AnalyzeOverviewV1,
@@ -1556,6 +1569,7 @@ impl BackgroundJob {
                 .map_err(|error| error.to_string()),
             },
             Self::AnalyzePreview(request) => JobResult::AnalyzePreview(request.run(flag)),
+            Self::AnalyzeExecute(execute) => execute.run(),
             Self::AnalyzeOverview { generation } => JobResult::AnalyzeOverview {
                 generation,
                 report: devsweep_core::analysis::analyze_overview(),
@@ -1655,6 +1669,10 @@ impl Session {
             notices,
             analyze_board: None,
             analyze_window: None,
+            recycle_dispatch: None,
+            recycle_receipt: None,
+            #[cfg(test)]
+            recycle_executor: None,
             status_panel: None,
             status_lines: Vec::new(),
             workbench_review: WorkbenchReview::new(),
@@ -1770,6 +1788,7 @@ impl Session {
             || self.status_job.is_some()
             || self.analyze_job.is_some()
             || self.analyze_pending_preview().is_some()
+            || self.analyze_moving()
     }
 
     /// True while a Status snapshot is being sampled off the UI thread.
@@ -1946,6 +1965,9 @@ impl Session {
                 self.status_job = None;
                 self.apply_status_capture(result.map(|snapshot| *snapshot));
                 true
+            }
+            JobResult::AnalyzeExecute { generation, result } => {
+                self.finish_recycle(generation, result)
             }
             JobResult::AnalyzePreview(delivery) => self
                 .analyze_window
@@ -2152,7 +2174,7 @@ impl Session {
         if mode_before == Mode::Analyze
             && (self.shell.mode() != mode_before || self.shell.surface() != before)
         {
-            self.analyze_cancel_recycle();
+            self.retire_analyze_review();
         }
         if mode_before == Mode::Optimize
             && (self.shell.mode() != mode_before
@@ -2810,6 +2832,7 @@ impl Session {
             || self.clean.native_fixture().is_some()
             || self.analyze_job.is_some()
             || self.analyze_pending_preview().is_some()
+            || self.analyze_moving()
         {
             return false;
         }
@@ -2822,26 +2845,15 @@ impl Session {
         else {
             return false;
         };
+        self.recycle_receipt = None;
         self.jobs.push(BackgroundJob::AnalyzePreview(request));
         true
     }
 
-    /// Drops the preview. Nothing moves.
-    pub fn analyze_cancel_recycle(&mut self) {
+    fn retire_analyze_review(&mut self) {
         if let Some(window) = self.analyze_window.as_mut() {
             window.cancel_recycle();
         }
-    }
-
-    /// Explicit confirm from the reviewed preview. The digest the user saw
-    /// goes to the same core executor the CLI's `--confirm` path calls; a
-    /// stale snapshot or a changed file refuses before any move.
-    pub fn analyze_confirm_recycle(&mut self) -> Result<String, String> {
-        let locale = self.locale();
-        let Some(window) = self.analyze_window.as_mut() else {
-            return Err("analyze snapshot is not open".to_string());
-        };
-        window.execute_confirmed(locale)
     }
 
     /// Shows the selected node in Explorer. Program and argv stay separate;
@@ -2879,7 +2891,7 @@ impl Session {
     }
 
     fn install_analyze_scan(&mut self, path: &Path) -> bool {
-        self.analyze_cancel_recycle();
+        self.retire_analyze_review();
         if self.background_jobs {
             if let Some((_, _, cancel)) = self.analyze_job.take() {
                 cancel.request_cancel();
@@ -2967,9 +2979,11 @@ impl Session {
     // A cancellation can dismiss the UI review before the worker finishes.
     // Follow the actual dispatch slot, not the visible page or review phase.
     fn mutation_running(&self) -> bool {
-        self.host_job
-            .as_ref()
-            .is_some_and(|(id, _)| Some(*id) == self.host_execute_generation)
+        self.analyze_moving()
+            || self
+                .host_job
+                .as_ref()
+                .is_some_and(|(id, _)| Some(*id) == self.host_execute_generation)
             || self.optimize_batch.running()
             || self
                 .shell
@@ -4003,7 +4017,7 @@ impl Session {
             return;
         }
         if mode != self.shell.mode() {
-            self.analyze_cancel_recycle();
+            self.retire_analyze_review();
             self.leave_batch();
             self.host_cancel();
         }
@@ -4030,7 +4044,7 @@ impl Session {
         let before = self.shell.surface();
         self.cancel_uninstall_review();
         self.leave_batch();
-        self.analyze_cancel_recycle();
+        self.retire_analyze_review();
         self.shell.open_menu_item(index);
         self.note_history_opened(before);
     }
@@ -4077,7 +4091,7 @@ impl Session {
         }
         self.cancel_uninstall_review();
         self.leave_batch();
-        self.analyze_cancel_recycle();
+        self.retire_analyze_review();
         self.shell.open_surface(Surface::Settings);
     }
 
@@ -6895,25 +6909,23 @@ mod tests {
             assert!(session.analyze_preview_recycle());
             let job = session.take_jobs().pop().unwrap();
             assert!(session.apply_job(job.run()));
-            let mut moved = Vec::new();
-            let locale = session.locale();
-            session
-                .analyze_window
-                .as_mut()
-                .unwrap()
-                .execute_confirmed_with(locale, |plan, digest| {
-                    let preview = devsweep_core::analysis::preview_analyze_trash_plan(plan)?;
-                    assert_eq!(preview.digest, digest);
-                    moved.extend(preview.items.into_iter().map(|item| item.node_id));
-                    Ok(devsweep_core::analysis::AnalyzeTrashStrictReportV1 {
-                        version: 1,
-                        operation_id: plan.operation_id.clone(),
-                        moved_node_ids: moved.clone(),
-                        report: None,
-                    })
+            let (tx, rx) = std::sync::mpsc::channel();
+            session.recycle_executor = Some(Arc::new(move |plan, digest, _| {
+                let preview = devsweep_core::analysis::preview_analyze_trash_plan(plan)?;
+                assert_eq!(preview.digest, digest);
+                let moved: Vec<_> = preview.items.into_iter().map(|item| item.node_id).collect();
+                tx.send(moved.clone()).unwrap();
+                Ok(devsweep_core::analysis::AnalyzeTrashStrictReportV1 {
+                    version: 1,
+                    operation_id: plan.operation_id.clone(),
+                    moved_node_ids: moved,
+                    report: None,
                 })
-                .unwrap();
-            assert_eq!(moved, vec![plain_id]);
+            }));
+            assert!(session.confirm(session.confirmation().unwrap()));
+            let job = session.take_jobs().pop().unwrap();
+            assert!(session.apply_job(job.run()));
+            assert_eq!(rx.try_recv().unwrap(), vec![plain_id]);
         }
         assert!(
             project.join("node_modules/pkg").is_dir() && root.join("plain/node_modules").is_dir()

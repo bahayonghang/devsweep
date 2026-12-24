@@ -82,7 +82,7 @@ impl Session {
         match expected {
             Confirmation::Clean(_) => self.clean_confirm_execute(),
             Confirmation::Ai(_) => self.clean_ai_confirm_execute(),
-            Confirmation::Analyze(_) => self.analyze_confirm_recycle().is_ok(),
+            Confirmation::Analyze(id) => self.analyze_confirm_recycle(id),
             Confirmation::Host(_) => self.host_confirm(true),
             Confirmation::Batch(id) => {
                 self.confirm_batch(id);
