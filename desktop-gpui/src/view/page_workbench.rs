@@ -93,18 +93,16 @@ impl ShellView {
             )
             .accessibility_id(id)
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.session.software_open_segment(value);
-                cx.notify();
+                this.open_software_tab(value, cx);
             }))
             .on_a11y_action(
                 gpui::AccessibleAction::Click,
                 on_view_a11y(cx, move |this, cx| {
-                    this.session.software_open_segment(value);
-                    cx.notify();
+                    this.open_software_tab(value, cx);
                 }),
             )
         });
-        let status = software_status(&self.session, loading);
+        let status = software_status(&self.session, self.session.software_review().loading());
         let bar = page_bar(t, Some(status), None, vec![ui::any(refresh)]);
         let mut page = div()
             .flex()
@@ -147,6 +145,16 @@ impl ShellView {
             self.host_review_bar(t, cx),
             Some(&self.paging.page),
         )
+    }
+
+    fn open_software_tab(&mut self, segment: SoftwareSegment, cx: &mut Context<Self>) {
+        if self.session.software_review().segment() != Some(segment) {
+            self.session.software_open_segment(segment);
+            self.paging.page.set_offset(Default::default());
+            self.paging.rows.set_offset(Default::default());
+            self.paging.request_focus = self.session.shell().focused_row(Mode::Software).is_some();
+            cx.notify();
+        }
     }
 
     fn software_review_card(
@@ -194,10 +202,12 @@ impl ShellView {
                             copy::pick(locale, "Review selected", "审阅所选更新"),
                             selected.len()
                         ),
-                        if selectable_batch {
-                            ButtonKind::Primary
-                        } else {
+                        if !selectable_batch {
                             ButtonKind::Disabled
+                        } else if self.session.confirmation().is_some() {
+                            ButtonKind::Secondary
+                        } else {
+                            ButtonKind::Primary
                         },
                     )
                     .accessibility_id("software-review-selected-updates")

@@ -2602,6 +2602,10 @@ impl Session {
         if self.shell.mode() != mode || self.shell.surface() != Surface::Mode {
             return;
         }
+        let id = id.into();
+        if mode == Mode::Software && !self.shell.focus_visible_row(mode, &id) {
+            return;
+        }
         self.select_mode_row(mode, id);
         if mode == Mode::Analyze {
             self.sync_analyze_board_selection();
@@ -3357,6 +3361,9 @@ impl Session {
         true
     }
     pub fn preview_selected_updates(&mut self) -> bool {
+        if self.shell.mode() != Mode::Software || self.shell.surface() != Surface::Mode {
+            return false;
+        }
         self.software_review
             .batch_intent()
             .is_some_and(|intent| self.host_preview(vec![intent]))
@@ -3482,6 +3489,7 @@ impl Session {
 
     pub fn software_cycle_source_filter(&mut self) {
         self.host_cancel();
+        self.software_review.cancel_review(self.locale());
         self.software_review.cycle_source_filter();
         self.sync_software_rows();
     }
@@ -3570,7 +3578,11 @@ impl Session {
     }
 
     pub fn software_cycle_filter(&mut self) {
+        if self.software_review.segment() != Some(crate::workbench::SoftwareSegment::Uninstall) {
+            return;
+        }
         self.host_cancel();
+        self.software_review.cancel_review(self.locale());
         self.software_review.cycle_filter();
         self.sync_software_rows();
     }

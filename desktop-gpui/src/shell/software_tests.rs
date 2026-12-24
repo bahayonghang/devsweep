@@ -268,6 +268,23 @@ fn same_name_evidence_is_distinguishable_and_ambiguous_updates_never_join_a_batc
 }
 
 #[test]
+fn obsolete_detail_cannot_request_review_for_the_new_cursor() {
+    let mut session = installed(inventory(104));
+    let old = session.shell().visible_row_ids(Mode::Software)[0].clone();
+    session.select_mode_row(Mode::Software, &old);
+    session.set_mode_row_window(Mode::Software, 96);
+    let current = session.shell().visible_row_ids(Mode::Software)[1].clone();
+    session.select_mode_row(Mode::Software, &current);
+    session.activate_mode_row(Mode::Software, old);
+    assert_eq!(
+        session.shell().selection(Mode::Software),
+        Some(current.as_str())
+    );
+    assert_eq!(session.host_review.phase, HostPhase::Idle);
+    assert!(session.take_jobs().is_empty());
+}
+
+#[test]
 #[ignore = "Release Software projection measurement on synthetic evidence"]
 fn measure_software_projection() {
     use std::{hint::black_box, time::Instant};
