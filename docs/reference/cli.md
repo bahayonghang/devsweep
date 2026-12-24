@@ -57,6 +57,9 @@ preflight (`output_open_failed` on stderr, exit 6). Argument errors still
 take precedence. For example, passing the same new path to `--backup` and
 `--output` is a usage error (exit 2).
 
+`software leftovers execute` reads both the plan and `--inventory` first.
+A missing or malformed inventory still exits 6 if the stdout reader has closed.
+
 Without `--output`, Windows checks whether the stdout reader has already
 closed the pipe. If detected, DevSweep reports `broken_pipe` on stderr and
 exits 0 without starting the action. Other platforms detect a closed pipe

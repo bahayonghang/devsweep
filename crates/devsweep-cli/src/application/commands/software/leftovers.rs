@@ -78,8 +78,8 @@ pub(super) fn run_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    preflight_action_output(cli)?;
     let inventory = super::inventory::load_inventory(&command.inventory)?;
+    preflight_action_output(cli)?;
     let report = execute_software_leftover_plan(
         &inventory,
         &plan,
@@ -574,6 +574,12 @@ mod tests {
         let plan = fixture.path().join("plan.json");
         let output = fixture.path().join("out.json");
         fs::write(&plan, serde_json::to_vec(&sample_plan()).unwrap()).unwrap();
+        let inventory = fixture.path().join("inventory.json");
+        let data = serde_json::json!({
+            "version":1, "observed_at_unix_ms":1, "sources":[], "entries":[],
+            "fingerprint":format!("sha256:{}", "0".repeat(64))
+        });
+        fs::write(&inventory, data.to_string()).unwrap();
         fs::write(&output, b"keep").unwrap();
         let digest = format!("sha256:{}", "d".repeat(64));
         let cli = parse(&[
@@ -582,11 +588,7 @@ mod tests {
             "leftovers",
             "execute",
             "--inventory",
-            fixture
-                .path()
-                .join("missing-inventory.json")
-                .to_str()
-                .unwrap(),
+            inventory.to_str().unwrap(),
             "--plan",
             plan.to_str().unwrap(),
             "--preview-digest",

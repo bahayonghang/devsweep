@@ -105,7 +105,8 @@ explicitly adds cleanup support.
 - Existing named output -> `output_exists`, exit 6, and the existing bytes are
   unchanged.
 - [Action output](https://github.com/bahayonghang/devsweep/issues/39): after
-  CLI input decoding and before mutation, execution audit or external dispatch,
+  decoding all CLI inputs (including the Software leftover plan and inventory)
+  and before mutation, execution audit or external dispatch,
   call `preflight_action_output`. Inspect the leaf without following symlinks
   and require an inspectable parent directory. Do not reserve an empty file.
   Check stdout only without a named destination. Windows can detect an already

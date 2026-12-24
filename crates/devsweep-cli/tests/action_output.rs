@@ -448,6 +448,14 @@ fn leftover_plan() -> Value {
         "uninstall_operation_id":"fixture","selected_candidate_ids":["fixture"]})
 }
 
+fn write_inventory(home: &Path) {
+    let inventory = json!({
+        "version":1, "observed_at_unix_ms":1, "sources":[], "entries":[],
+        "fingerprint":format!("sha256:{}", "0".repeat(64))
+    });
+    fs::write(home.join("inventory"), inventory.to_string()).unwrap();
+}
+
 #[test]
 fn software_support_output_cannot_take_either_journal_or_the_shared_lock() {
     let dir = isolated();
@@ -455,17 +463,12 @@ fn software_support_output_cannot_take_either_journal_or_the_shared_lock() {
     let audit = home.join("DevSweep/audit/v1");
     fs::create_dir_all(&audit).unwrap();
     fs::write(home.join("plan"), leftover_plan().to_string()).unwrap();
-    let args = "software leftovers execute --inventory missing";
+    write_inventory(home);
+    let args = "software leftovers execute --inventory inventory";
     let execute = || unconfirmed_digest_action(home, args);
     for name in ["software.jsonl", "software.lock", "software-support.jsonl"] {
         refuses_action_file(&mut execute(), &audit.join(name));
     }
-    let other = execute()
-        .arg("--output")
-        .arg(audit.join("result"))
-        .output()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&other.stderr).contains("inventory_read_failed"));
     assert!(audit.read_dir().unwrap().next().is_none());
 }
 
@@ -589,7 +592,7 @@ fn optimize_startup_backup_and_directory_are_not_result_files() {
 }
 
 #[test]
-fn leftover_preflight_follows_confirmation_and_plan_but_precedes_inventory_lookup() {
+fn leftover_preflight_follows_confirmation_plan_and_inventory_decoding() {
     let dir = isolated();
     let home = dir.path();
     let digest = format!("sha256:{}", "0".repeat(64));
@@ -600,7 +603,7 @@ fn leftover_preflight_follows_confirmation_and_plan_but_precedes_inventory_looku
             "leftovers",
             "execute",
             "--inventory",
-            "missing",
+            "inventory",
             "--plan",
             "plan",
             "--preview-digest",
@@ -623,6 +626,23 @@ fn leftover_preflight_follows_confirmation_and_plan_but_precedes_inventory_looku
     assert_eq!(missing.status.code(), Some(6));
     assert!(String::from_utf8_lossy(&missing.stderr).contains("inventory_read_failed"));
     assert!(!home.join("new").exists());
+    for code in ["inventory_read_failed", "invalid_software_inventory"] {
+        if code == "invalid_software_inventory" {
+            fs::write(home.join("inventory"), b"{").unwrap();
+        }
+        for format in ["human", "json"] {
+            let out = confirmed()
+                .args(["--format", format])
+                .stdout(closed_pipe())
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(6), "{format}: {out:?}");
+            if format == "human" {
+                assert!(String::from_utf8_lossy(&out.stderr).contains(code), "{out:?}");
+            }
+        }
+    }
+    write_inventory(home);
     refused_outputs(home, confirmed);
 
     fs::write(&plan, b"{").unwrap();
@@ -644,14 +664,7 @@ fn action_inputs_are_decoded_before_preflight_but_no_executor_or_audit_starts() 
     let key = home.join("DevSweepResidue");
     fs::write(&key, b"before").unwrap();
     fs::write(home.join("hive"), b"fixture").unwrap();
-    fs::write(
-        home.join("inventory"),
-        serde_json::to_vec(&json!({
-            "version":1, "observed_at_unix_ms":1, "sources":[], "entries":[], "fingerprint":digest
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    write_inventory(home);
     let action = |args: &str| unconfirmed_digest_action(home, args);
     let package = |id| json!({"package_id":id, "source":"winget", "installed_version":"1", "available_version":"2"});
     let toggle = json!({"version":1,"entry_id":"fixture", "requested_enabled":false,
