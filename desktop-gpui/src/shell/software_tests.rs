@@ -130,8 +130,8 @@ fn refresh_retires_the_missing_identity_and_reports_failure_instead_of_an_empty_
         session
             .software_review()
             .lines()
-            .join(" ")
-            .contains("no longer")
+            .iter()
+            .any(|line| crate::copy::software_review_line(Locale::En, line).contains("no longer"))
     );
     assert!(session.confirmation().is_none());
     session.software_refresh();
@@ -190,8 +190,8 @@ fn finished_refresh_focuses_a_neighbour_without_selecting_it_when_the_last_page_
         session
             .software_review()
             .lines()
-            .join(" ")
-            .contains("no longer")
+            .iter()
+            .any(|line| crate::copy::software_review_line(Locale::En, line).contains("no longer"))
     );
 }
 
@@ -456,6 +456,78 @@ fn startup_permission_failure_is_not_an_empty_inventory() {
     }
 }
 
+// The initial snapshot has both vendors. Refresh removes Atlas without
+// changing the identity or version of the surviving Boreal row.
+fn identity_load(segment: crate::workbench::SoftwareSegment, refreshed: bool) -> SoftwareHostLoad {
+    use crate::workbench::SoftwareSegment;
+    use devsweep_core::software::*;
+
+    let vendors = ["Atlas", "Boreal"];
+    let remaining = &vendors[usize::from(refreshed)..];
+    match segment {
+        SoftwareSegment::Uninstall => {
+            let mut rows = inventory(2);
+            for (entry, vendor) in rows.entries.iter_mut().zip(vendors) {
+                entry.display_name = Some(format!("{vendor} Editor"));
+            }
+            if refreshed {
+                rows.entries.remove(0);
+            }
+            seal_inventory(&mut rows).unwrap();
+            SoftwareHostLoad::Inventory(Ok(rows))
+        }
+        SoftwareSegment::Updates => SoftwareHostLoad::Updates(SoftwareUpdatesV1::Available {
+            version: 1,
+            observed_at_unix_ms: 1_700_000_000_000,
+            rows: remaining
+                .iter()
+                .map(|vendor| SoftwareUpdateRowV1 {
+                    id: format!("{vendor}.Editor"),
+                    name: format!("{vendor} Editor"),
+                    name_truncated: false,
+                    installed_version: "1".into(),
+                    available_version: "2".into(),
+                    source: "winget".into(),
+                    matched_software_ids: vec![],
+                })
+                .collect(),
+        }),
+        SoftwareSegment::Startup => SoftwareHostLoad::Startup(SoftwareStartupListV1 {
+            version: 1,
+            observed_at_unix_ms: 1_700_000_000_000,
+            sources: vec![],
+            entries: remaining
+                .iter()
+                .map(|vendor| SoftwareStartupEntryV1 {
+                    id: format!("fixture-{vendor}"),
+                    location: SoftwareStartupLocation::CurrentUserRun,
+                    scope: SoftwareScope::CurrentUser,
+                    name: format!("{vendor} Agent"),
+                    state: SoftwareStartupState::Enabled,
+                    toggle: SoftwareStartupToggle::Allowed,
+                })
+                .collect(),
+        }),
+        SoftwareSegment::Leftovers => unreachable!(),
+    }
+}
+
+pub(crate) fn deliver_identity_snapshot(session: &mut Session, refreshed: bool) {
+    let jobs = session.take_jobs();
+    let [BackgroundJob::SoftwareHost {
+        generation,
+        segment,
+        ..
+    }] = jobs.as_slice()
+    else {
+        panic!("expected only a Software inventory request")
+    };
+    assert!(session.apply_job(JobResult::SoftwareHost {
+        generation: *generation,
+        load: Some(identity_load(*segment, refreshed)),
+    }));
+}
+
 // Full window, but no preference files, live inventory, icon paths, host
 // executor or tray installation. Only simulated observations reach the view.
 #[cfg(windows)]
@@ -468,7 +540,10 @@ fn native_software_workspace() {
     let [language, palette, size, scenario] = parts.as_slice() else {
         panic!("scene")
     };
-    assert!(matches!(*scenario, "ready" | "partial" | "retry" | "many"));
+    assert!(matches!(
+        *scenario,
+        "ready" | "partial" | "retry" | "many" | "gone"
+    ));
     for segment in [
         SoftwareSegment::Uninstall,
         SoftwareSegment::Updates,
@@ -493,6 +568,16 @@ fn native_software_workspace() {
     session.software_fixture = true;
     session.enable_background_jobs();
     session.show_mode(Mode::Software);
+    if *scenario == "gone" {
+        for segment in [
+            SoftwareSegment::Uninstall,
+            SoftwareSegment::Startup,
+            SoftwareSegment::Updates,
+        ] {
+            session.software_open_segment(segment);
+            deliver_identity_snapshot(&mut session, false);
+        }
+    }
     assert!(session.host_executor.is_none());
     crate::view::run(session);
 }
@@ -512,6 +597,7 @@ pub(super) fn deliver(job: BackgroundJob) -> JobResult {
         } => {
             let scene = std::env::var("DEVSWEEP_SOFTWARE_SCENE").unwrap();
             let load = match segment {
+                _ if scene.ends_with(":gone") => identity_load(segment, true),
                 SoftwareSegment::Uninstall if scene.ends_with(":retry") && generation == 1 => {
                     SoftwareHostLoad::Inventory(Err("access_denied".into()))
                 }

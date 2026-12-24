@@ -386,7 +386,7 @@ impl SoftwareReview {
                     }) {
                         self.selected_updates.push(previous.id);
                     } else {
-                        self.note_missing_identity(locale);
+                        self.note_missing_identity();
                     }
                 }
             }
@@ -458,14 +458,16 @@ impl SoftwareReview {
         }
     }
 
-    pub(crate) fn note_missing_identity(&mut self, locale: Locale) {
-        let message = copy::pick(
-            locale,
-            "A previous item is no longer in these results or its version changed. Review the current list.",
-            "本次结果中找不到原条目，或版本已变化。请重新核对当前列表。",
-        );
-        if self.lines.last().is_none_or(|line| line != message) {
-            self.lines.push(message.into());
+    pub(crate) fn missing_identity_notice(&self) -> &[String] {
+        match self.lines.last() {
+            Some(line) if line == copy::SOFTWARE_IDENTITY_CHANGED => std::slice::from_ref(line),
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn note_missing_identity(&mut self) {
+        if self.missing_identity_notice().is_empty() {
+            self.lines.push(copy::SOFTWARE_IDENTITY_CHANGED.into());
         }
     }
 
