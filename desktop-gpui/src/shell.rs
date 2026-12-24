@@ -6,6 +6,7 @@
 
 mod confirmation;
 mod optimize_batch;
+mod settings;
 mod workers;
 pub(crate) use confirmation::Confirmation;
 pub(crate) use optimize_batch::{BatchDelivery, BatchError, BatchJob, BatchState};
@@ -554,7 +555,7 @@ struct LiveOperation {
     canceled: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Draft {
     close_to_tray: bool,
     committed: DesktopPreferences,
@@ -569,20 +570,24 @@ struct Draft {
 impl Draft {
     /// Rebase untouched fields after every successful patch, including when a
     /// later patch fails and the user retries Save. Keep remaining user edits.
-    fn commit_desktop(&mut self, saved: DesktopPreferences) {
-        if self.font == self.committed.font {
+    fn commit_desktop(&mut self, saved: DesktopPreferences, submitted: &Draft) {
+        if self.font == self.committed.font && self.font == submitted.font {
             self.font = saved.font.clone();
         }
-        if self.theme == self.committed.theme {
+        if self.theme == self.committed.theme && self.theme == submitted.theme {
             self.theme = saved.theme;
         }
-        if self.text_scale_percent == self.committed.text_scale_percent {
+        if self.text_scale_percent == self.committed.text_scale_percent
+            && self.text_scale_percent == submitted.text_scale_percent
+        {
             self.text_scale_percent = saved.text_scale_percent;
         }
-        if self.motion == self.committed.motion {
+        if self.motion == self.committed.motion && self.motion == submitted.motion {
             self.motion = saved.motion;
         }
-        if self.close_to_tray != self.committed.close_behavior.is_exit() {
+        if self.close_to_tray != self.committed.close_behavior.is_exit()
+            && self.close_to_tray == submitted.close_to_tray
+        {
             self.close_to_tray = !saved.close_behavior.is_exit();
         }
         self.committed = saved;
@@ -1240,6 +1245,7 @@ pub struct Session {
     pub(crate) activation_release: Option<std::sync::mpsc::Sender<&'static str>>,
     files: Option<PreferenceFiles>,
     draft: Draft,
+    saves: settings::Saves,
     desktop_blocked: bool,
     language_blocked: bool,
     scan_blocked: bool,
@@ -1334,8 +1340,12 @@ impl Drop for Session {
 }
 
 /// One slow operation run on a worker. Host dispatch holds an immutable
-/// reviewed plan; the other variants carry read-only observations.
+/// reviewed plan. Preference writes carry only explicit settings changes.
 pub enum BackgroundJob {
+    Save {
+        generation: u64,
+        request: Box<settings::Save>,
+    },
     CleanRoots {
         generation: u64,
         roots: Vec<String>,
@@ -1392,6 +1402,10 @@ pub enum BackgroundJob {
 
 /// The finished result of one [`BackgroundJob`].
 pub enum JobResult {
+    Saved {
+        generation: u64,
+        result: Result<settings::Receipt, Fault>,
+    },
     Clean(MailEvent),
     CleanRoots {
         generation: u64,
@@ -1455,6 +1469,13 @@ impl BackgroundJob {
 
     fn run_with_cancel(self, flag: &Arc<FlagCancelObserver>) -> JobResult {
         match self {
+            Self::Save {
+                generation,
+                request,
+            } => JobResult::Saved {
+                generation,
+                result: Ok(request.write()),
+            },
             Self::CleanRoots { generation, roots } => JobResult::CleanRoots {
                 generation,
                 result: Ok(roots
@@ -1621,6 +1642,7 @@ impl Session {
         Self {
             shell,
             workers: Workers::default(),
+            saves: settings::Saves::default(),
             diagnostics_failure: None,
             overview_job: None,
             overview_failure: None,
@@ -1762,6 +1784,7 @@ impl Session {
             || self.optimize_batch.previewing()
             || self.overview_job.is_some()
             || self.diagnostics_job.is_some()
+            || self.saves.generation().is_some()
             || self.software_related_job.is_some()
             || self.software_job.is_some()
             || self.status_job.is_some()
@@ -1792,6 +1815,7 @@ impl Session {
     /// the outstanding request (superseded or canceled) are dropped.
     pub fn apply_job(&mut self, result: JobResult) -> bool {
         match result {
+            JobResult::Saved { generation, result } => self.finish_save(generation, result),
             JobResult::Clean(event) => self.apply_clean_mail(event),
             JobResult::CleanRoots { generation, result } => {
                 if self.root_check != Some(generation) {
@@ -5091,102 +5115,6 @@ impl Session {
         self.clean.toggle_ignored(id).unwrap_or_default()
     }
 
-    /// Write dirty appearance and language fields. An unchanged draft does not migrate.
-    pub fn save_settings(&mut self) -> Result<bool, StoreError> {
-        let Some(files) = self.files.clone() else {
-            return Err(StoreError::Unavailable);
-        };
-        if self.desktop_blocked && self.draft_desktop_dirty() {
-            return Err(StoreError::Blocked);
-        }
-        if self.language_blocked && self.draft.language != self.draft.committed_language {
-            return Err(StoreError::Blocked);
-        }
-        let mut wrote = false;
-        // Snapshot intent before the first patch rereads concurrent preferences.
-        // A refreshed committed snapshot must not turn an untouched draft field
-        // into another write that overwrites the other process's change.
-        let font_dirty = self.draft.font != self.draft.committed.font;
-        let theme_dirty = self.draft.theme != self.draft.committed.theme;
-        let scale_dirty = self.draft.text_scale_percent != self.draft.committed.text_scale_percent;
-        let motion_dirty = self.draft.motion != self.draft.committed.motion;
-        let close_dirty = self.draft.close_to_tray == self.draft.committed.close_behavior.is_exit();
-        if font_dirty {
-            let saved = preferences::save_desktop_patch(
-                &files,
-                DesktopPatch::Font {
-                    value: self.draft.font.clone(),
-                },
-            )?;
-            self.draft.commit_desktop(saved);
-            self.shell.motion = self.draft.motion;
-            wrote = true;
-        }
-        if theme_dirty {
-            let saved = preferences::save_desktop_patch(
-                &files,
-                DesktopPatch::Theme {
-                    value: self.draft.theme,
-                },
-            )?;
-            self.draft.commit_desktop(saved);
-            self.shell.motion = self.draft.motion;
-            wrote = true;
-        }
-        if scale_dirty {
-            let saved = preferences::save_desktop_patch(
-                &files,
-                DesktopPatch::TextScalePercent {
-                    value: self.draft.text_scale_percent,
-                },
-            )?;
-            self.draft.commit_desktop(saved);
-            self.shell.motion = self.draft.motion;
-            wrote = true;
-        }
-        if motion_dirty {
-            let saved = preferences::save_desktop_patch(
-                &files,
-                DesktopPatch::Motion {
-                    value: self.draft.motion,
-                },
-            )?;
-            self.draft.commit_desktop(saved);
-            self.shell.motion = self.draft.motion;
-            wrote = true;
-        }
-        if close_dirty {
-            let saved = preferences::save_desktop_patch(
-                &files,
-                DesktopPatch::CloseBehavior {
-                    value: if self.draft.close_to_tray {
-                        devsweep_core::desktop_preferences::CloseBehavior::StayInTray
-                    } else {
-                        devsweep_core::desktop_preferences::CloseBehavior::Exit
-                    },
-                },
-            )?;
-            self.draft.commit_desktop(saved);
-            wrote = true;
-        }
-        if wrote {
-            self.draft.font = self.draft.committed.font.clone();
-            self.draft.theme = self.draft.committed.theme;
-            self.draft.text_scale_percent = self.draft.committed.text_scale_percent;
-            self.draft.motion = self.draft.committed.motion;
-            self.shell.motion = self.draft.motion;
-        }
-        if self.draft.language != self.draft.committed_language {
-            let Some(language) = self.draft.language else {
-                return Ok(wrote);
-            };
-            preferences::save_language(&files, language)?;
-            self.draft.committed_language = Some(language);
-            wrote = true;
-        }
-        Ok(wrote)
-    }
-
     pub fn save_scan_roots(&mut self) -> Result<(), StoreError> {
         let Some(files) = self.files.clone() else {
             return Err(StoreError::Unavailable);
@@ -5316,6 +5244,47 @@ mod tests {
     }
 
     #[test]
+    fn support_save_serializes_explicit_snapshots_and_preserves_newer_edits() {
+        let root = env::temp_dir().join(format!("devsweep-support-save-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let files = PreferenceFiles::new(root.join("settings"), root.join("protected.json"));
+        let mut session = Session::launch(files.clone());
+        session.enable_background_jobs();
+        session.open_settings();
+        session.set_theme(DesktopTheme::Light);
+        assert!(session.save_settings().unwrap());
+        let mut jobs = session.take_jobs();
+        assert_eq!(jobs.len(), 1, "Save must queue, not write on the UI thread");
+        assert!(!files.settings_dir.exists());
+        session.set_theme(DesktopTheme::Dark);
+        session.set_text_scale(110);
+        assert!(session.save_settings().unwrap());
+        assert!(session.take_jobs().is_empty());
+        session.set_text_scale(125);
+        session.apply_key(NavKey::Escape);
+        preferences::save_desktop_patch(
+            &files,
+            DesktopPatch::Motion {
+                value: DesktopMotion::Reduced,
+            },
+        )
+        .unwrap();
+        assert!(session.apply_job(jobs.pop().unwrap().run()));
+        assert_eq!(session.theme(), DesktopTheme::Dark);
+        assert_eq!(session.text_scale(), 125);
+        assert_eq!(session.motion(), DesktopMotion::Reduced);
+        let next = session.take_jobs().pop().unwrap();
+        assert!(session.apply_job(next.run()));
+        let restored = Session::launch(files);
+        assert_eq!(restored.theme(), DesktopTheme::Dark);
+        assert_eq!(restored.text_scale(), 110);
+        assert_eq!(restored.motion(), DesktopMotion::Reduced);
+        assert!(session.settings_dirty());
+        assert_eq!(session.text_scale(), 125);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn partial_save_rebases_concurrent_untouched_fields_before_retry() {
         let mut session = Session::unbacked();
         session.draft.font = DesktopFont::Installed {
@@ -5328,7 +5297,8 @@ mod tests {
         saved.motion = DesktopMotion::Reduced;
         // The font patch succeeded; a later scale patch may fail. Concurrent
         // theme/motion changes must already be rebased for the next Save.
-        session.draft.commit_desktop(saved.clone());
+        let submitted = session.draft.clone();
+        session.draft.commit_desktop(saved.clone(), &submitted);
         assert_eq!(session.draft.font, saved.font);
         assert_eq!(session.draft.theme, saved.theme);
         assert_eq!(session.draft.motion, saved.motion);
@@ -5336,7 +5306,7 @@ mod tests {
         assert_ne!(session.draft.text_scale_percent, saved.text_scale_percent);
         assert!(session.draft_desktop_dirty());
         saved.text_scale_percent = 125;
-        session.draft.commit_desktop(saved);
+        session.draft.commit_desktop(saved, &submitted);
         assert!(!session.draft_desktop_dirty());
     }
 

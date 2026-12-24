@@ -16,6 +16,7 @@ pub(super) enum Kind {
     AiRecovery,
     AiRestore,
     Doctor,
+    Save,
     Awake,
     HostPreview,
     HostExecute,
@@ -33,7 +34,11 @@ impl Kind {
     fn writes(self) -> bool {
         matches!(
             self,
-            Self::CleanExecute | Self::AiExecute | Self::HostExecute | Self::BatchExecute
+            Self::CleanExecute
+                | Self::AiExecute
+                | Self::HostExecute
+                | Self::BatchExecute
+                | Self::Save
         )
     }
 }
@@ -53,6 +58,7 @@ impl TaskId {
             }
             CleanRoots => session.root_check,
             Doctor => session.diagnostics_job,
+            Save => session.saves.generation(),
             Awake => session.awake_poll_job,
             HostPreview | HostExecute => session.host_job.as_ref().map(|job| job.0),
             BatchPreview | BatchExecute => return session.batch_generation() == self.generation,
@@ -73,6 +79,7 @@ impl BackgroundJob {
         let (kind, generation) = match self {
             Self::CleanRoots { generation, .. } => (CleanRoots, generation),
             Self::Doctor { generation, .. } => (Doctor, generation),
+            Self::Save { generation, .. } => (Save, generation),
             Self::AwakeStatus { generation, .. } => (Awake, generation),
             Self::HostPreview { generation, .. } => (HostPreview, generation),
             Self::HostExecute { generation, .. } => (HostExecute, generation),
@@ -377,6 +384,10 @@ impl Session {
             CleanRoots => JobResult::CleanRoots {
                 generation,
                 result: Err(fault.code().into()),
+            },
+            Save => JobResult::Saved {
+                generation,
+                result: Err(fault),
             },
             Doctor => {
                 self.diagnostics_failure = Some(fault);
