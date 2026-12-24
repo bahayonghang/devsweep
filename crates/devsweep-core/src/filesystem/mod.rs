@@ -45,16 +45,41 @@ impl ProposedFile {
     /// A destination may need this name for itself or as a directory.
     pub fn conflicts_with(&self, destination: &std::path::Path) -> bool {
         let destination = normalize_path_for_compare(destination);
-        #[cfg(windows)]
-        {
-            let proposed = self.0.as_os_str();
-            destination
+        self.conflicts_on(&destination, std::env::consts::OS)
+    }
+
+    fn conflicts_on(&self, destination: &std::path::Path, os: &str) -> bool {
+        // Missing components retain their spelling after canonicalization. Assume
+        // default case-insensitive APFS rather than writing a probe on the volume.
+        match os {
+            "windows" => destination
                 .ancestors()
-                .any(|path| path.as_os_str().eq_ignore_ascii_case(proposed))
+                .any(|path| path.as_os_str().eq_ignore_ascii_case(self.0.as_os_str())),
+            "macos" => {
+                let mut names = destination.iter();
+                self.0.iter().all(|proposed| {
+                    names
+                        .next()
+                        .is_some_and(|name| Self::macos_name_eq(proposed, name))
+                })
+            }
+            _ => destination.starts_with(&self.0),
         }
-        #[cfg(not(windows))]
-        {
-            destination.starts_with(&self.0)
+    }
+
+    fn macos_name_eq(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {
+        fn folded(name: &str) -> impl Iterator<Item = char> {
+            name.chars()
+                .flat_map(char::to_lowercase)
+                .flat_map(char::to_uppercase)
+        }
+
+        if left.eq_ignore_ascii_case(right) {
+            return true;
+        }
+        match (left.to_str(), right.to_str()) {
+            (Some(a), Some(b)) => folded(a).eq(folded(b)),
+            _ => false,
         }
     }
 }
@@ -70,5 +95,34 @@ pub(crate) fn local_disk_root(path: &std::path::Path) -> Option<[u16; 4]> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod proposed_file_tests {
+    use super::ProposedFile;
+    use std::path::Path;
+
+    #[test]
+    fn macos_compares_non_ascii_missing_names_without_confusing_siblings() {
+        let report = ProposedFile("sessions/RÉSUMÉ.json".into());
+        let reserved = Path::new("sessions/résumé.json");
+        assert!(report.conflicts_on(reserved, "macos"));
+        assert!(!report.conflicts_on(Path::new("sessions/resume.json"), "macos"));
+        assert!(!report.conflicts_on(reserved, "linux"));
+    }
+
+    #[test]
+    fn missing_protection_store_and_directories_respect_platform_case() {
+        let store = Path::new("devsweep/protected-paths.json");
+        let alias = ProposedFile("devsweep/PROTECTED-PATHS.JSON".into());
+        let directory = ProposedFile("DevSweep".into());
+        let sibling = ProposedFile("devsweep/protected-paths".into());
+        for os in ["macos", "windows", "linux"] {
+            assert!(ProposedFile(store.into()).conflicts_on(store, os));
+            assert!(!sibling.conflicts_on(store, os));
+            assert_eq!(alias.conflicts_on(store, os), os != "linux", "{os}");
+            assert_eq!(directory.conflicts_on(store, os), os != "linux", "{os}");
+        }
     }
 }
