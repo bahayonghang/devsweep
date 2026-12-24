@@ -1835,25 +1835,20 @@ fn disk_map_active(session: &Session) -> bool {
 
 fn map_inputs(session: &Session) -> Vec<MapInput<'_>> {
     let workbench = session.clean_workbench();
-    session
-        .shell()
-        .filtered_row_ids(Mode::Clean)
-        .iter()
-        .filter(|id| !workbench.covered_in_map(id))
-        .filter_map(|id| {
-            let row = workbench.row(id)?;
-            Some(MapInput {
-                group_id: workbench.group_for_row(id).map(|group| group.id.as_str()),
-                id: row.id.as_str(),
-                rule_id: row.rule_id.as_str(),
-                path: row.path.as_deref(),
-                bytes: row.bytes,
-                size_complete: row.size_complete,
-                selected_by_default: row.selected_by_default,
-                selectable: workbench.row_selectable(row),
-            })
-        })
-        .collect()
+    let mut inputs = Vec::with_capacity(session.shell().filtered_row_ids(Mode::Clean).len());
+    workbench.map_footprints(|row, bytes, size_complete| {
+        inputs.push(MapInput {
+            group_id: workbench.group_for_row(&row.id).map(|group| group.id.as_str()),
+            id: row.id.as_str(),
+            rule_id: row.rule_id.as_str(),
+            path: row.path.as_deref(),
+            bytes,
+            size_complete,
+            selected_by_default: row.selected_by_default,
+            selectable: workbench.row_selectable(row),
+        });
+    });
+    inputs
 }
 
 fn map_capacity(

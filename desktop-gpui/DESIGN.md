@@ -756,6 +756,9 @@ product keeps one named weight per role.
   Keep the filtered map separate from the selection estimate. Name verified
   capacity, lower bounds and unknown observations; never equate them with
   disk space released.
+  Rank projects by exclusive measurements. Show shared and unattributed
+  capacity separately, once for the report. A project with no exclusive
+  measurement does not have a verified zero.
 - Pair the list with a scrollable evidence well when both columns fit; stack
   them at narrow widths or large text sizes. Long paths, rules, risk,
   rebuild cost, refusals and the live digest must remain readable in full.

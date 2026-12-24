@@ -48,7 +48,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-core/src/rules/windows_caches.rs` - closed current-user browser, editor and versioned JetBrains IDE cache discovery and temporary-entry eligibility.
 - `crates/devsweep-core/src/scan_preferences.rs` - explicit desktop scan-root validation and atomic persistence.
 - `crates/devsweep-core/src/test_support.rs` - test-only fixture helpers, including a temp dir without symlinked ancestors.
-- `crates/devsweep-core/src/project_footprints.rs` - pure per-owner logical occupancy and overlap projection over completed observations.
+- `crates/devsweep-core/src/project_footprints.rs` - shared lexical footprint index, per-owner attribution and subset lower bounds for advisories and desktop Clean.
 - `crates/devsweep-core/src/clean_advisories/` - pure project capacity advice, confidence-aware subtotals and the separate whole-GiB threshold store.
 - `crates/devsweep-core/src/filesystem/mod.rs` - shared filesystem safety and sizing interface.
 - `crates/devsweep-core/src/filesystem/identity.rs` - lexical normalization and live file identity.

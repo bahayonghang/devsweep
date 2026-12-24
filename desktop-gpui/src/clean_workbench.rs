@@ -328,8 +328,6 @@ fn project_clean_groups(
     rows: &[CleanRow],
     selected: &BTreeSet<String>,
     blocked: &BTreeSet<String>,
-    footprints: &Footprints,
-    row_index: &HashMap<String, usize>,
 ) -> Vec<CleanGroup> {
     let mut groups: Vec<CleanGroup> = Vec::new();
     let mut index = HashMap::new();
@@ -353,18 +351,8 @@ fn project_clean_groups(
         });
         let group = &mut groups[position];
         group.ids.push(row.id.clone());
-        if !footprints.covered(&row.id, |_| true) {
-            group.capacity.add(row.bytes, row.size_complete);
-        }
         if row.selectable() && !blocked.contains(&row.id) {
             group.selectable_ids.push(row.id.clone());
-            if row.selected_by_default
-                && !footprints.covered(&row.id, |id| {
-                    !blocked.contains(id) && rows[row_index[id]].selected_by_default
-                })
-            {
-                group.recommended.add(row.bytes, row.size_complete);
-            }
         }
     }
     for group in &mut groups {
@@ -635,7 +623,7 @@ pub struct CleanWorkbench {
     groups: Vec<CleanGroup>,
     group_index: HashMap<String, usize>,
     footprints: Footprints,
-    projects: HashMap<String, CleanCapacity>,
+    projects: projection::ProjectTotals,
     by_project: bool,
     partial_report: bool,
     pub(crate) overview: OnceCell<Overview>,
@@ -677,7 +665,7 @@ impl CleanWorkbench {
             groups: Vec::new(),
             group_index: HashMap::new(),
             footprints: Footprints::default(),
-            projects: HashMap::new(),
+            projects: projection::ProjectTotals::default(),
             by_project: false,
             partial_report: false,
             overview: OnceCell::new(),
@@ -759,15 +747,23 @@ impl CleanWorkbench {
     }
 
     pub fn can_group_projects(&self) -> bool {
-        !self.projects.is_empty()
+        !self.projects.owned.is_empty()
     }
 
     pub fn by_project(&self) -> bool {
         self.by_project
     }
 
-    pub fn project_capacity(&self, root: &str) -> CleanCapacity {
-        self.projects[root]
+    pub fn project_capacity(&self, root: &str) -> Option<CleanCapacity> {
+        self.projects.owned[root]
+    }
+
+    pub fn shared_capacity(&self) -> Option<CleanCapacity> {
+        self.projects.shared
+    }
+
+    pub fn unresolved_capacity(&self) -> Option<CleanCapacity> {
+        self.projects.unresolved
     }
 
     pub fn target(&self, row: &CleanRow) -> Option<&UntrustedTarget> {
@@ -797,9 +793,9 @@ impl CleanWorkbench {
             let mut rows: Vec<_> = self.rows.iter().collect();
             rows.sort_by(|a, b| match (&a.scope, &b.scope) {
                 (CleanRowScope::Project { root: a }, CleanRowScope::Project { root: b }) => self
-                    .projects[b]
-                    .bytes
-                    .cmp(&self.projects[a].bytes)
+                    .project_capacity(b)
+                    .map(|total| total.bytes)
+                    .cmp(&self.project_capacity(a).map(|total| total.bytes))
                     .then_with(|| a.cmp(b)),
                 (CleanRowScope::Project { .. }, _) => std::cmp::Ordering::Less,
                 (_, CleanRowScope::Project { .. }) => std::cmp::Ordering::Greater,
@@ -856,28 +852,29 @@ impl CleanWorkbench {
     pub fn selected_capacity(&self) -> CleanCapacity {
         *self.estimate.get_or_init(|| {
             let mut estimate = CleanCapacity::default();
-            for id in self.selected.iter() {
-                if !self
-                    .footprints
-                    .covered(id, |parent| self.is_selected(parent))
-                    && let Some(row) = self.row(id)
-                {
-                    estimate.add(row.bytes, row.size_complete);
-                }
-            }
+            self.footprints.measure(
+                &self.rows,
+                |row| self.is_selected(&row.id),
+                |_, bytes, complete| estimate.add(bytes, complete),
+            );
             estimate
         })
     }
 
-    pub fn covered_in_map(&self, id: &str) -> bool {
-        self.footprints.covered(id, |parent| {
-            if self.selected_only {
-                self.is_selected(parent)
-            } else {
-                parent.contains(&self.query)
-            }
-        })
+    pub fn map_footprints<'a>(&'a self, emit: impl FnMut(&'a CleanRow, u64, bool)) {
+        self.footprints.measure(
+            &self.rows,
+            |row| {
+                if self.selected_only {
+                    self.is_selected(&row.id)
+                } else {
+                    row.id.contains(&self.query)
+                }
+            },
+            emit,
+        );
     }
+
     fn rebuild_groups(&mut self) {
         let blocked = self
             .rows
@@ -887,13 +884,7 @@ impl CleanWorkbench {
             .collect();
         self.estimate.take();
         self.overview.take();
-        self.groups = project_clean_groups(
-            &self.rows,
-            &self.selected,
-            &blocked,
-            &self.footprints,
-            &self.row_index,
-        );
+        self.groups = project_clean_groups(&self.rows, &self.selected, &blocked);
         if !self.query.is_empty() || self.selected_only {
             self.refresh_selection();
         }
@@ -903,6 +894,24 @@ impl CleanWorkbench {
                 self.group_index.insert(id.clone(), index);
             }
         }
+        self.footprints.measure(
+            &self.rows,
+            |_| true,
+            |row, bytes, complete| {
+                self.groups[self.group_index[&row.id]]
+                    .capacity
+                    .add(bytes, complete);
+            },
+        );
+        self.footprints.measure(
+            &self.rows,
+            |row| row.selected_by_default && !blocked.contains(&row.id),
+            |row, bytes, complete| {
+                self.groups[self.group_index[&row.id]]
+                    .recommended
+                    .add(bytes, complete);
+            },
+        );
         self.order_for_review();
     }
     pub fn toggle_group(&mut self, id: &str) {
@@ -1337,23 +1346,15 @@ impl CleanWorkbench {
                 .rows
                 .sort_by_key(|row| (std::cmp::Reverse(row.bytes), row.plan_index)),
         }
+        self.footprints.reordered(&self.rows);
         self.rebuild_row_projections();
     }
 
     /// Installs one row set and rebuilds the id index and the id projection
     /// exactly once.
     fn set_rows(&mut self, rows: Vec<CleanRow>) {
-        self.footprints = Footprints::index(&rows);
-        self.projects.clear();
-        for row in &rows {
-            if let CleanRowScope::Project { root } = &row.scope {
-                let total = self.projects.entry(root.clone()).or_default();
-                if !self.footprints.covered(&row.id, |_| true) {
-                    total.add(row.bytes, row.size_complete);
-                }
-            }
-        }
-        self.by_project = self.projects.len() > 1;
+        (self.footprints, self.projects) = Footprints::index(&rows, self.plan.as_deref());
+        self.by_project = self.projects.owned.len() > 1;
         self.rows = rows;
         self.rebuild_row_projections();
     }
@@ -1506,16 +1507,7 @@ impl CleanWorkbench {
                     CleanPhase::Completed
                 };
                 let mut groups = Vec::<CleanResultGroup>::new();
-                let moved_ids = report
-                    .outcomes
-                    .iter()
-                    .filter(|outcome| {
-                        outcome.action == ActionKind::MoveToTrash
-                            && !report.dry_run
-                            && matches!(outcome.status, OutcomeStatus::Succeeded)
-                    })
-                    .map(|outcome| outcome.target_id.as_str())
-                    .collect::<std::collections::HashSet<_>>();
+                let mut moved_rows = HashMap::new();
                 for outcome in &report.outcomes {
                     let original = self.group_for_row(outcome.target_id.as_str());
                     let group_id = original
@@ -1554,19 +1546,18 @@ impl CleanWorkbench {
                             if outcome.action == ActionKind::MoveToTrash && !report.dry_run =>
                         {
                             entry.moved_count += 1;
-                            if !self
-                                .footprints
-                                .covered(outcome.target_id.as_str(), |id| moved_ids.contains(id))
-                            {
-                                match outcome.estimated_recoverable {
-                                    CapacityEstimate::Verified { bytes } => {
-                                        entry.moved.add(bytes, true)
-                                    }
-                                    CapacityEstimate::Partial { lower_bound_bytes } => {
-                                        entry.moved.add(lower_bound_bytes, false)
-                                    }
-                                    CapacityEstimate::Unknown => entry.moved.add(0, false),
+                            let (bytes, complete) = match outcome.estimated_recoverable {
+                                CapacityEstimate::Verified { bytes } => (bytes, true),
+                                CapacityEstimate::Partial { lower_bound_bytes } => {
+                                    (lower_bound_bytes, false)
                                 }
+                                CapacityEstimate::Unknown => (0, false),
+                            };
+                            if let Some(row) = self.row(outcome.target_id.as_str()) {
+                                moved_rows
+                                    .insert(row.plan_index as usize, (position, bytes, complete));
+                            } else {
+                                entry.moved.add(bytes, complete);
                             }
                         }
                         OutcomeStatus::Failed { .. } => entry.failed += 1,
@@ -1575,6 +1566,7 @@ impl CleanWorkbench {
                     }
                     entry.outcomes.push(outcome.clone());
                 }
+                self.footprints.moved(&moved_rows, &mut groups);
                 let moved = groups
                     .iter()
                     .fold(CleanCapacity::default(), |mut sum, group| {
@@ -3045,6 +3037,57 @@ mod tests {
     }
 
     #[test]
+    fn clean_shared_storage_is_not_owned_by_the_first_project_or_used_for_sorting() {
+        let a = test_row("a", 0).path.unwrap();
+        let b = test_row("b", 0).path.unwrap();
+        let project = |root: &str| CleanRowScope::Project {
+            root: root.to_string(),
+        };
+        let mut shared = test_row_with("shared", "rust.target.shared", 400);
+        shared.scope = project(&a);
+        shared.inspect_only = true;
+        let mut alias = shared.clone();
+        alias.id = "other-owner".into();
+        alias.scope = project(&b);
+        let mut own = test_row("b/cache", 20);
+        own.scope = project(&b);
+        let mut workbench = CleanWorkbench::new();
+        workbench.install_rows_for_test(vec![shared, alias, own]);
+
+        assert_eq!(workbench.project_capacity(&a), None);
+        assert_eq!(workbench.project_capacity(&b).unwrap().bytes, 20);
+        assert_eq!(workbench.shared_capacity().unwrap().partial, 400);
+        assert_eq!(workbench.capacity().bytes, 420);
+        assert_eq!(workbench.row_ids()[0], "other-owner");
+    }
+
+    #[test]
+    fn clean_nested_measurements_keep_the_strongest_disjoint_bound_in_each_scope() {
+        let mut workbench = CleanWorkbench::new();
+        let mut parent = test_row("cache", 10);
+        parent.size_complete = false;
+        let first = test_row("cache/first", 100);
+        let second = test_row("cache/second", 20);
+        let mut conflicting = test_row("alias", 99);
+        conflicting.path = first.path.clone();
+        workbench.install_rows_for_test(vec![first, second, parent, conflicting]);
+
+        assert_eq!(workbench.capacity().partial, 120);
+        assert_eq!(workbench.groups()[0].capacity.bytes, 120);
+        workbench.cycle_sort();
+        let mut mapped = CleanCapacity::default();
+        workbench.map_footprints(|_, bytes, complete| mapped.add(bytes, complete));
+        assert_eq!(mapped.partial, 120);
+        workbench.select_matching();
+        assert_eq!(workbench.selected_capacity().partial, 120);
+        workbench.toggle_selected("cache");
+        assert_eq!(workbench.selected_capacity().partial, 100);
+        assert_eq!(workbench.selected_capacity().bytes, 120);
+        workbench.toggle_selected("alias");
+        assert_eq!(workbench.selected_capacity().incomplete, 0);
+    }
+
+    #[test]
     fn clean_estimates_count_overlapping_paths_once_in_each_scope() {
         let mut workbench = CleanWorkbench::new();
         let mut partial = test_row("other", 20);
@@ -3052,7 +3095,7 @@ mod tests {
         let mut unknown = test_row("unknown", 0);
         unknown.size_complete = false;
         let mut child = test_row("child", 7);
-        child.path = Some("C:/fixture/cache/data".into());
+        child.path = test_row("cache/data", 7).path;
         workbench.install_rows_for_test(vec![child, test_row("cache", 30), partial, unknown]);
         assert_eq!(workbench.capacity().bytes, 50);
         workbench.select_matching();
@@ -3106,16 +3149,7 @@ mod tests {
         assert!(!workbench.toggle_selected("inspect"));
         workbench.toggle_group("review-only");
         assert!(workbench.selected_ids().is_empty());
-        assert!(
-            project_clean_groups(
-                &[],
-                &BTreeSet::new(),
-                &BTreeSet::new(),
-                &Footprints::default(),
-                &HashMap::new()
-            )
-            .is_empty()
-        );
+        assert!(project_clean_groups(&[], &BTreeSet::new(), &BTreeSet::new()).is_empty());
         workbench.toggle_ignored("a");
         assert_eq!(workbench.recommended_capacity().bytes, 0);
         assert_eq!(workbench.groups()[0].selectable_ids, ["b"]);
@@ -3376,7 +3410,11 @@ mod tests {
             rule_id: rule_id.to_string(),
             provider: provider_of(rule_id).to_string(),
             scope: CleanRowScope::Global,
-            path: Some(format!("C:/fixture/{id}")),
+            path: Some(if cfg!(windows) {
+                format!("C:/fixture/{id}")
+            } else {
+                format!("/fixture/{id}")
+            }),
             bytes,
             size_complete: true,
             inspect_only: false,

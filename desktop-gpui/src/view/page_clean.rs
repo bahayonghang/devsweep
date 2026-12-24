@@ -1288,13 +1288,10 @@ impl ShellView {
                 continue;
             };
             if workbench.by_project() {
-                let (root, label) = match &row.scope {
-                    crate::clean_workbench::CleanRowScope::Project { root } => (
-                        root.as_str(),
-                        workbench.project_capacity(root).label(locale),
-                    ),
+                let (root, project) = match &row.scope {
+                    crate::clean_workbench::CleanRowScope::Project { root } => (root.as_str(), true),
                     crate::clean_workbench::CleanRowScope::Global => {
-                        (copy::clean_scope_global(locale), String::new())
+                        (copy::clean_scope_global(locale), false)
                     }
                 };
                 if last_group != Some(root) {
@@ -1309,14 +1306,21 @@ impl ShellView {
                                 ui::muted(t, review::readable(root))
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
-                            .when(!label.is_empty(), |header| {
-                                header.child(ui::muted(
-                                    t,
-                                    format!(
-                                        "{} · {label}",
-                                        copy::pick(locale, "Full project", "完整项目")
+                            .when(project, |header| {
+                                let label = match workbench.project_capacity(root) {
+                                    Some(total) => format!(
+                                        "{} · {}",
+                                        copy::pick(locale, "Project only", "项目独占"),
+                                        total.label(locale)
                                     ),
-                                ))
+                                    None => copy::pick(
+                                        locale,
+                                        "No exclusive measurement",
+                                        "没有项目独占容量数据",
+                                    )
+                                    .to_string(),
+                                };
+                                header.child(ui::muted(t, label))
                             })
                             .into_any_element(),
                     );
@@ -1357,6 +1361,29 @@ impl ShellView {
             .aria_label(copy::clean_map_recommendations(locale))
             .gap(ui::SPACE_3)
             .child(toolbar)
+            .when(workbench.by_project(), |panel| {
+                panel
+                    .when_some(workbench.shared_capacity(), |panel, total| {
+                        panel.child(ui::muted(
+                            t,
+                            format!(
+                                "{} · {}",
+                                copy::pick(locale, "Shared across the report", "全报告共享容量"),
+                                total.label(locale)
+                            ),
+                        ))
+                    })
+                    .when_some(workbench.unresolved_capacity(), |panel, total| {
+                        panel.child(ui::muted(
+                            t,
+                            format!(
+                                "{} · {}",
+                                copy::pick(locale, "Unattributed in report", "全报告归属不明"),
+                                total.label(locale)
+                            ),
+                        ))
+                    })
+            })
             .when(
                 workbench.report_partial()
                     && self.session.clean_outcome() != Some(CleanOutcomeNotice::Partial),

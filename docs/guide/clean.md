@@ -101,6 +101,8 @@ Each page shows up to 48 matches. For example, the last page of 100 items shows 
 
 Use **By project** to compare project roots, or **By category** to check a group. Focus a row to read the full path, rule, risk and rebuild cost. You can inspect a blocked target without selecting it. The map covers matches. Project and category totals cover the full report.
 
+Projects are ranked by the size of their own files. Shared storage and storage with no clear owner appear separately, once for the report. Nested folders count once. If a parent measurement is incomplete or conflicts with its children, the estimate uses the larger of the parent's size and the combined size of non-overlapping children as a lower bound.
+
 Changing pages or sorting with `F7` keeps your checks. **Select matches** and **Clear matches** affect eligible matches on every page, leaving other checks alone. The bottom bar counts all checked targets and shows how many are outside the filter. **All selected** includes those targets. **Back to list** restores the filter.
 
 Preview checks the paths in the background, then shows all selected targets and the live digest. Changing a check, protection or ignore rule invalidates the preview. Only **Confirm move to Recycle Bin** requests a move. Results list each outcome. Moved sizes are estimates, not free space. After cancellation or an audit error, History can show fewer items than the session report.

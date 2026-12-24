@@ -62,6 +62,9 @@ preview snapshot; view code only projects that state.
   pages. Keep off-filter checks; the action bar counts them and exposes a
   reversible all-selected list. Show verified bytes, partial lower bounds and
   unknown counts separately. Count nested or duplicate paths once per scope.
+  Follow [Project Occupancy](./project-occupancy.md) for overlap, confidence
+  and attribution. Rank projects by exclusive occupancy. Show shared and
+  unresolved capacity once per report, not as any project's exclusive bytes.
 - Cache map geometry only for a visible overview. Focus and paging do not
   rebuild it. Never cache live validation. Prepare the selected plan in one
   report-order pass off the UI thread. A matching worker generation, accepted
