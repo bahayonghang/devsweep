@@ -40,7 +40,11 @@ same name in different folders stay separate. If the scan finds multiple
 Cargo workspaces sharing a target directory, each workspace shows it as
 Inspect Only.
 
-Size labels show verified, partial lower-bound, or unknown evidence. Incomplete totals are never shown as exact. A trash success says the target was moved to trash; capacity becomes available after trash is emptied.
+Preview shows three estimates for the selection together. For example,
+`Verified: 100 B | Partial lower bound: 50 B | Unknown targets: 1` means
+DevSweep measured 100 B in full, counted at least 50 B elsewhere and could not
+size one target. These are not bytes freed. Moving a target to the Recycle Bin
+does not free its space until the bin is emptied.
 
 ## Protect and rules
 
