@@ -1295,7 +1295,9 @@ impl ShellView {
             };
             if workbench.by_project() {
                 let (root, project) = match &row.scope {
-                    crate::clean_workbench::CleanRowScope::Project { root } => (root.as_str(), true),
+                    crate::clean_workbench::CleanRowScope::Project { root } => {
+                        (root.as_str(), true)
+                    }
                     crate::clean_workbench::CleanRowScope::Global => {
                         (copy::clean_scope_global(locale), false)
                     }

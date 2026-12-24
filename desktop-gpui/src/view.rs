@@ -1838,7 +1838,9 @@ fn map_inputs(session: &Session) -> Vec<MapInput<'_>> {
     let mut inputs = Vec::with_capacity(session.shell().filtered_row_ids(Mode::Clean).len());
     workbench.map_footprints(|row, bytes, size_complete| {
         inputs.push(MapInput {
-            group_id: workbench.group_for_row(&row.id).map(|group| group.id.as_str()),
+            group_id: workbench
+                .group_for_row(&row.id)
+                .map(|group| group.id.as_str()),
             id: row.id.as_str(),
             rule_id: row.rule_id.as_str(),
             path: row.path.as_deref(),
@@ -4429,7 +4431,8 @@ mod tests {
     #[test]
     fn clean_scan_status_keeps_the_count_when_the_provider_phase_has_no_snapshot() {
         let mut session = Session::unbacked();
-        for (locale, projects, global) in [("en", "Project", "Global"), ("zh", "项目", "全局")] {
+        for (locale, projects, global) in [("en", "Project", "Global"), ("zh", "项目", "全局")]
+        {
             for (scene, phase) in [("scanning", projects), ("scanning-global", global)] {
                 assert!(session.install_clean_review_fixture(&format!("{locale}:{scene}")));
                 let status = clean_phase_line(&session).unwrap();
