@@ -1747,7 +1747,7 @@ fn clean_phase_line(session: &Session) -> Option<String> {
                 Some(copy::clean_global_confirm(locale).to_string())
             }
         },
-        CleanPhase::Scanning => Some(copy::clean_phase_scanning(locale, workbench.found_so_far())),
+        CleanPhase::Scanning => Some(workbench.scan_progress_label(locale)),
         CleanPhase::Found => Some(if workbench.validating().is_some() {
             copy::pick(
                 locale,
@@ -1836,25 +1836,22 @@ fn disk_map_active(session: &Session) -> bool {
 
 fn map_inputs(session: &Session) -> Vec<MapInput<'_>> {
     let workbench = session.clean_workbench();
-    session
-        .shell()
-        .filtered_row_ids(Mode::Clean)
-        .iter()
-        .filter(|id| !workbench.covered_in_map(id))
-        .filter_map(|id| {
-            let row = workbench.row(id)?;
-            Some(MapInput {
-                group_id: workbench.group_for_row(id).map(|group| group.id.as_str()),
-                id: row.id.as_str(),
-                rule_id: row.rule_id.as_str(),
-                path: row.path.as_deref(),
-                bytes: row.bytes,
-                size_complete: row.size_complete,
-                selected_by_default: row.selected_by_default,
-                selectable: workbench.row_selectable(row),
-            })
-        })
-        .collect()
+    let mut inputs = Vec::with_capacity(session.shell().filtered_row_ids(Mode::Clean).len());
+    workbench.map_footprints(|row, bytes, size_complete| {
+        inputs.push(MapInput {
+            group_id: workbench
+                .group_for_row(&row.id)
+                .map(|group| group.id.as_str()),
+            id: row.id.as_str(),
+            rule_id: row.rule_id.as_str(),
+            path: row.path.as_deref(),
+            bytes,
+            size_complete,
+            selected_by_default: row.selected_by_default,
+            selectable: workbench.row_selectable(row),
+        });
+    });
+    inputs
 }
 
 fn map_capacity(
@@ -4434,6 +4431,21 @@ mod tests {
         assert!(!group.contains("aria_selected"));
         assert!(!group.contains("aria_active_descendant"));
         assert!(source.contains("page.child(body).into_any_element(),\n            footer,"));
+    }
+
+    #[test]
+    fn clean_scan_status_keeps_the_count_when_the_provider_phase_has_no_snapshot() {
+        let mut session = Session::unbacked();
+        for (locale, projects, global) in [("en", "Project", "Global"), ("zh", "项目", "全局")]
+        {
+            for (scene, phase) in [("scanning", projects), ("scanning-global", global)] {
+                assert!(session.install_clean_review_fixture(&format!("{locale}:{scene}")));
+                let status = clean_phase_line(&session).unwrap();
+                assert!(status.contains(phase) && status.contains('3'), "{status}");
+                assert!(!status.contains('%'));
+                assert!(session.clean_workbench().rows().is_empty());
+            }
+        }
     }
 
     #[test]

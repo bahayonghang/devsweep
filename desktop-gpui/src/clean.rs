@@ -2,9 +2,9 @@
 //!
 //! The shell calls shared scan and digest services. It does not hash locally
 //! and it does not scan global caches from this helper. AI preview uses
-//! `preview_ai` on a saved C15 plan and does not execute. AI scan and plan wrap
-//! `scan_ai` and `plan_ai` behind an explicit home so neither can fall back to
-//! a production default. Recovery listing and restore planning wrap
+//! `preview_ai_with_cancel` on a saved C15 plan and does not execute. AI scan
+//! and plan wrap `scan_ai` and `plan_ai` behind an explicit home so neither can
+//! fall back to a production default. Recovery listing and restore planning wrap
 //! `recovery_list` and `restore_plan` and do not restore. Confirmed AI execute
 //! wraps `execute_ai` with a caller-supplied cancel observer and trash runner.
 //! This module does not construct a production Recycle Bin adapter except in
@@ -17,8 +17,8 @@ use anyhow::{Result, bail};
 use devsweep_core::{
     ai::{
         AiClass, AiError, AiExecuteReportV1, AiObservationV1, AiPlanV1, AiProvider,
-        AiRecoveryListV1, AiScanRequest, execute_ai, plan_ai, preview_ai, recovery_list,
-        restore_plan, scan_ai,
+        AiRecoveryListV1, AiScanRequest, execute_ai, plan_ai, preview_ai_with_cancel,
+        recovery_list, restore_plan, scan_ai,
     },
     execution::{TrashRunner, confirmation_digest},
     model::{ScanCoverageScope, ScanReport, Scope, TargetId, UntrustedPlan},
@@ -125,7 +125,7 @@ pub fn project_target_ids(root: &Path) -> Result<Vec<String>> {
 
 /// Live `sha256:` digest for a saved C15 AI cleanup plan.
 pub struct AiPreviewDigest {
-    /// Live digest from [`preview_ai`]. Always starts with `sha256:`.
+    /// Live digest from [`preview_ai_with_cancel`]. Always starts with `sha256:`.
     pub digest: String,
 }
 
@@ -287,9 +287,9 @@ pub fn ai_plan(
 ///
 /// The shell does not hash locally. This does not mutate the home and does not
 /// move files to the Recycle Bin.
-pub fn ai_preview_digest(plan: &AiPlanV1) -> Result<AiPreviewDigest> {
+pub fn ai_preview_digest(plan: &AiPlanV1, cancel: &dyn CancelObserver) -> Result<AiPreviewDigest> {
     require_isolated_home(Path::new(&plan.home))?;
-    let preview = preview_ai(plan)?;
+    let preview = preview_ai_with_cancel(plan, cancel)?;
     if !preview.digest.starts_with("sha256:") {
         bail!("AI preview digest is missing the sha256: prefix");
     }
@@ -735,7 +735,7 @@ mod tests {
             .expect("clean ai preview digest")
             .to_string();
 
-        let gpui = ai_preview_digest(&saved).expect("GPUI AI preview");
+        let gpui = ai_preview_digest(&saved, &FlagCancelObserver::new()).expect("GPUI AI preview");
         assert_eq!(cli_digest, gpui.digest);
         assert!(cli_digest.starts_with("sha256:"));
         assert!(gpui.digest.starts_with("sha256:"));
@@ -887,7 +887,7 @@ mod tests {
         }
         let preview = preview_ai(&plan).expect("preview_ai");
         assert!(preview.digest.starts_with("sha256:"));
-        let gpui_preview = ai_preview_digest(&plan).expect("GPUI AI preview");
+        let gpui_preview = ai_preview_digest(&plan, &cancel).expect("GPUI AI preview");
         assert_eq!(gpui_preview.digest, preview.digest);
 
         let trash = RecordingAiTrash::new(PathBuf::from(&plan.home));

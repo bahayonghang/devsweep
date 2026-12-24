@@ -52,6 +52,9 @@ preview snapshot; view code only projects that state.
   start every row unchecked. Preview and confirmed dispatch recheck the
   folder and file identities, both times, MSI content and occupancy. Apply
   ordinary root and user protections to the move.
+- Publish the current scan phase even without a partial snapshot. Keep the
+  highest cumulative discovery count for that scan. Redraw on either change,
+  not on duplicate observations. A new scan owns a new progress slot.
 - Command and InspectOnly targets remain visible as review-only. Exclude them
   from recommended recycle capacity and every selection path, including row,
   group, recommended selection, saved preview and execution. Preserve their
@@ -62,11 +65,17 @@ preview snapshot; view code only projects that state.
   pages. Keep off-filter checks; the action bar counts them and exposes a
   reversible all-selected list. Show verified bytes, partial lower bounds and
   unknown counts separately. Count nested or duplicate paths once per scope.
+  Follow [Project Occupancy](./project-occupancy.md) for overlap, confidence
+  and attribution. Rank projects by exclusive occupancy. Show shared and
+  unresolved capacity once per report, not as any project's exclusive bytes.
 - Cache map geometry only for a visible overview. Focus and paging do not
   rebuild it. Never cache live validation. Prepare the selected plan in one
   report-order pass off the UI thread. A matching worker generation, accepted
   plan and unchanged selection are required before exposing a digest. Permit
   confirmation only in the full selected list. The executor validates again.
+- A target covered only by an ancestor names the covering path in its evidence
+  and disables removal. Only a direct entry permits removal from the row;
+  the existing exact-identity check still applies at dispatch.
 - Every selection edit invalidates the old preview immediately. Execution also
   checks the exact current selection, accepted plan epoch and live `sha256:`
   preview. Neither a group subtotal nor a scan progress snapshot is authority.
@@ -76,6 +85,10 @@ preview snapshot; view code only projects that state.
   all selected targets and is not moved capacity. Observed bytes never promise
   physical disk-space recovery; incomplete/unknown values remain qualified.
 - Completion and the session history entry derive from the same report.
+  A stop request is not a cancellation outcome. Only targets actually skipped
+  because of cancellation make the result canceled. If none were skipped for
+  that reason, keep the returned status and counts, mention the request, and
+  do not mark History incomplete on that basis.
   Persisted History contains recorded evidence, not a complete manifest of all
   selected targets. Cancellation can produce skipped outcomes without any audit
   record; a terminal write/sync failure can disagree with readable journal bytes.
@@ -87,11 +100,19 @@ preview snapshot; view code only projects that state.
   semantics to these Toggle controls or make the focused node its own active
   descendant. Verify Mixed as native UIA Indeterminate, not only a painted dash.
 - `DEVSWEEP_CLEAN_REVIEW_FIXTURE` is an optional explicit native review hook.
-  Its closed value is `<en|zh>:<empty|landing|session|missing|long|scanning|scanned|review|pages|previewed|complete|mixed|canceled|audit-failed|results-pages>`,
+  Its closed value is `<en|zh>:<empty|landing|session|missing|long|scanning|scanning-global|scanned|review|occupancy|inherited|pages|previewed|complete|late-stop|mixed|canceled|audit-failed|results-pages>`,
   optionally followed by `:100`, `:110` or `:125` for text scale. `landing`
   has one saved path, `empty` none, `session` a temporary path, `missing`
   an unavailable path, and `long` two paths including a long Unicode name.
   These scenes never probe their synthetic paths or offer home suggestions.
+  `scanning-global` enters global discovery without a new snapshot after
+  observing three project targets.
+  `occupancy` shows 400 MiB shared by two projects. Project `b` has a 10 MiB
+  incomplete parent with a 100 MiB child, so it ranks above project `a`
+  (50 MiB). Only the two test caches are selectable, totaling 150 MiB.
+  `inherited` shows the first Windows target covered by a protected parent.
+  `late-stop` returns all successful moves despite a stop request; `canceled`
+  returns only pre-dispatch cancellation skips.
   `pages` and `results-pages` provide 100 synthetic review and result rows,
   respectively, for checking page ranges, real focus and disabled endpoints.
   An absent variable launches normally; invalid/non-Unicode values fail closed

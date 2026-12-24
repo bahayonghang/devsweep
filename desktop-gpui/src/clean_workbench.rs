@@ -25,13 +25,29 @@ use devsweep_core::{
     },
     plan::validate_plan,
     process::{CancelObserver as _, FlagCancelObserver},
-    scan::{ScanOptions, ScanReportRunOutcome, Sweeper},
+    scan::{ScanOptions, ScanPhase, ScanReportRunOutcome, Sweeper},
 };
 
 use crate::{
     copy::{self, Locale},
     shell::CleanOutcomeNotice,
 };
+
+/// Coalesced observation only. Core may publish a phase without a snapshot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CleanScanProgress {
+    phase: Option<ScanPhase>,
+    found: usize,
+}
+
+impl CleanScanProgress {
+    fn observe(&mut self, phase: ScanPhase, count: Option<usize>) {
+        self.phase = Some(phase);
+        if let Some(count) = count {
+            self.found = self.found.max(count);
+        }
+    }
+}
 
 /// Ordered Clean review phases. Rendering never starts a scan or an execution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,8 +344,6 @@ fn project_clean_groups(
     rows: &[CleanRow],
     selected: &BTreeSet<String>,
     blocked: &BTreeSet<String>,
-    footprints: &Footprints,
-    row_index: &HashMap<String, usize>,
 ) -> Vec<CleanGroup> {
     let mut groups: Vec<CleanGroup> = Vec::new();
     let mut index = HashMap::new();
@@ -353,18 +367,8 @@ fn project_clean_groups(
         });
         let group = &mut groups[position];
         group.ids.push(row.id.clone());
-        if !footprints.covered(&row.id, |_| true) {
-            group.capacity.add(row.bytes, row.size_complete);
-        }
         if row.selectable() && !blocked.contains(&row.id) {
             group.selectable_ids.push(row.id.clone());
-            if row.selected_by_default
-                && !footprints.covered(&row.id, |id| {
-                    !blocked.contains(id) && rows[row_index[id]].selected_by_default
-                })
-            {
-                group.recommended.add(row.bytes, row.size_complete);
-            }
         }
     }
     for group in &mut groups {
@@ -529,11 +533,21 @@ pub struct CleanExecutionSummary {
     pub skipped: usize,
     /// Live digest the executor verified, as `sha256:` plus hex.
     pub digest: Option<String>,
-    /// Whether cooperative cancellation was requested for this run.
+    pub cancel_requested: bool,
+    /// At least one target was skipped because the executor honored the request.
     pub canceled: bool,
 }
 
 impl CleanExecutionSummary {
+    pub fn late_stop_note(&self, locale: Locale) -> Option<&'static str> {
+        (self.cancel_requested && !self.canceled).then(|| {
+            copy::pick(
+                locale,
+                "Cancellation requested. No target was skipped because of it.",
+                "曾请求取消，没有目标因此跳过。",
+            )
+        })
+    }
     pub fn outcome(&self, id: &str) -> Option<&TargetOutcome> {
         let (group, index) = self.outcome_index.get(id)?;
         self.groups.get(*group)?.outcomes.get(*index)
@@ -635,7 +649,7 @@ pub struct CleanWorkbench {
     groups: Vec<CleanGroup>,
     group_index: HashMap<String, usize>,
     footprints: Footprints,
-    projects: HashMap<String, CleanCapacity>,
+    projects: projection::ProjectTotals,
     by_project: bool,
     partial_report: bool,
     pub(crate) overview: OnceCell<Overview>,
@@ -651,11 +665,10 @@ pub struct CleanWorkbench {
     validating: Option<u64>,
     moving_digest: Option<String>,
     sort: CleanSort,
-    found_so_far: usize,
+    progress: CleanScanProgress,
     preview: Option<CleanPreview>,
     notice: Option<CleanOutcomeNotice>,
     failure_detail: Option<String>,
-    result_counts: Option<(usize, usize)>,
     execution: Option<CleanExecutionSummary>,
     last_scope: Option<CleanScope>,
     suggestions: Vec<PathBuf>,
@@ -677,7 +690,7 @@ impl CleanWorkbench {
             groups: Vec::new(),
             group_index: HashMap::new(),
             footprints: Footprints::default(),
-            projects: HashMap::new(),
+            projects: projection::ProjectTotals::default(),
             by_project: false,
             partial_report: false,
             overview: OnceCell::new(),
@@ -693,11 +706,10 @@ impl CleanWorkbench {
             validating: None,
             moving_digest: None,
             sort: CleanSort::ReportOrder,
-            found_so_far: 0,
+            progress: CleanScanProgress::default(),
             preview: None,
             notice: None,
             failure_detail: None,
-            result_counts: None,
             execution: None,
             last_scope: None,
             suggestions: Vec::new(),
@@ -759,15 +771,23 @@ impl CleanWorkbench {
     }
 
     pub fn can_group_projects(&self) -> bool {
-        !self.projects.is_empty()
+        !self.projects.owned.is_empty()
     }
 
     pub fn by_project(&self) -> bool {
         self.by_project
     }
 
-    pub fn project_capacity(&self, root: &str) -> CleanCapacity {
-        self.projects[root]
+    pub fn project_capacity(&self, root: &str) -> Option<CleanCapacity> {
+        self.projects.owned[root]
+    }
+
+    pub fn shared_capacity(&self) -> Option<CleanCapacity> {
+        self.projects.shared
+    }
+
+    pub fn unresolved_capacity(&self) -> Option<CleanCapacity> {
+        self.projects.unresolved
     }
 
     pub fn target(&self, row: &CleanRow) -> Option<&UntrustedTarget> {
@@ -797,9 +817,9 @@ impl CleanWorkbench {
             let mut rows: Vec<_> = self.rows.iter().collect();
             rows.sort_by(|a, b| match (&a.scope, &b.scope) {
                 (CleanRowScope::Project { root: a }, CleanRowScope::Project { root: b }) => self
-                    .projects[b]
-                    .bytes
-                    .cmp(&self.projects[a].bytes)
+                    .project_capacity(b)
+                    .map(|total| total.bytes)
+                    .cmp(&self.project_capacity(a).map(|total| total.bytes))
                     .then_with(|| a.cmp(b)),
                 (CleanRowScope::Project { .. }, _) => std::cmp::Ordering::Less,
                 (_, CleanRowScope::Project { .. }) => std::cmp::Ordering::Greater,
@@ -856,28 +876,29 @@ impl CleanWorkbench {
     pub fn selected_capacity(&self) -> CleanCapacity {
         *self.estimate.get_or_init(|| {
             let mut estimate = CleanCapacity::default();
-            for id in self.selected.iter() {
-                if !self
-                    .footprints
-                    .covered(id, |parent| self.is_selected(parent))
-                    && let Some(row) = self.row(id)
-                {
-                    estimate.add(row.bytes, row.size_complete);
-                }
-            }
+            self.footprints.measure(
+                &self.rows,
+                |row| self.is_selected(&row.id),
+                |_, bytes, complete| estimate.add(bytes, complete),
+            );
             estimate
         })
     }
 
-    pub fn covered_in_map(&self, id: &str) -> bool {
-        self.footprints.covered(id, |parent| {
-            if self.selected_only {
-                self.is_selected(parent)
-            } else {
-                parent.contains(&self.query)
-            }
-        })
+    pub fn map_footprints<'a>(&'a self, emit: impl FnMut(&'a CleanRow, u64, bool)) {
+        self.footprints.measure(
+            &self.rows,
+            |row| {
+                if self.selected_only {
+                    self.is_selected(&row.id)
+                } else {
+                    row.id.contains(&self.query)
+                }
+            },
+            emit,
+        );
     }
+
     fn rebuild_groups(&mut self) {
         let blocked = self
             .rows
@@ -887,13 +908,7 @@ impl CleanWorkbench {
             .collect();
         self.estimate.take();
         self.overview.take();
-        self.groups = project_clean_groups(
-            &self.rows,
-            &self.selected,
-            &blocked,
-            &self.footprints,
-            &self.row_index,
-        );
+        self.groups = project_clean_groups(&self.rows, &self.selected, &blocked);
         if !self.query.is_empty() || self.selected_only {
             self.refresh_selection();
         }
@@ -903,6 +918,24 @@ impl CleanWorkbench {
                 self.group_index.insert(id.clone(), index);
             }
         }
+        self.footprints.measure(
+            &self.rows,
+            |_| true,
+            |row, bytes, complete| {
+                self.groups[self.group_index[&row.id]]
+                    .capacity
+                    .add(bytes, complete);
+            },
+        );
+        self.footprints.measure(
+            &self.rows,
+            |row| row.selected_by_default && !blocked.contains(&row.id),
+            |row, bytes, complete| {
+                self.groups[self.group_index[&row.id]]
+                    .recommended
+                    .add(bytes, complete);
+            },
+        );
         self.order_for_review();
     }
     pub fn toggle_group(&mut self, id: &str) {
@@ -1001,6 +1034,24 @@ impl CleanWorkbench {
             })
     }
 
+    /// Only an exact entry can be removed from a row. When there is no
+    /// exact entry, explain the closest covering ancestor without live I/O.
+    pub fn inherited_protection(&self, id: &str) -> Option<&str> {
+        let path = self.row(id)?.path.as_deref()?;
+        let mut ancestor = None;
+        for entry in &self.protected_paths {
+            if path_covers(entry, path) {
+                if path_covers(path, entry) {
+                    return None;
+                }
+                if ancestor.is_none_or(|parent| path_covers(parent, entry)) {
+                    ancestor = Some(entry.as_str());
+                }
+            }
+        }
+        ancestor
+    }
+
     /// True when the row was ignored for this review. An ignored row keeps its
     /// place in the report but never enters the selection.
     pub fn is_ignored(&self, id: &str) -> bool {
@@ -1077,7 +1128,19 @@ impl CleanWorkbench {
     }
 
     pub fn found_so_far(&self) -> usize {
-        self.found_so_far
+        self.progress.found
+    }
+
+    pub fn scan_progress_label(&self, locale: Locale) -> String {
+        let stage = match self.progress.phase {
+            Some(ScanPhase::Projects) => copy::clean_scope_project(locale),
+            Some(ScanPhase::Global) => copy::clean_scope_global(locale),
+            None if self.selected_scope == CleanScope::Downloads => {
+                copy::pick(locale, "Downloads", "下载目录")
+            }
+            None => copy::pick(locale, "Starting scan", "正在启动扫描"),
+        };
+        copy::clean_phase_scanning(locale, stage, self.found_so_far())
     }
 
     pub fn preview(&self) -> Option<&CleanPreview> {
@@ -1123,9 +1186,8 @@ impl CleanWorkbench {
         self.retire_preview();
         self.set_notice(None);
         self.failure_detail = None;
-        self.result_counts = None;
         self.execution = None;
-        self.found_so_far = 0;
+        self.progress = CleanScanProgress::default();
     }
 
     pub fn failure_detail(&self) -> Option<&str> {
@@ -1134,7 +1196,8 @@ impl CleanWorkbench {
 
     #[cfg(test)]
     pub fn result_counts(&self) -> Option<(usize, usize)> {
-        self.result_counts
+        let execution = self.execution()?;
+        Some((execution.moved_count, execution.selected))
     }
 
     pub fn suggestions(&self) -> &[PathBuf] {
@@ -1202,19 +1265,19 @@ impl CleanWorkbench {
         self.retire_preview();
         self.set_notice(None);
         self.failure_detail = None;
-        self.result_counts = None;
         self.execution = None;
-        self.found_so_far = 0;
+        self.progress = CleanScanProgress::default();
         self.last_scope = Some(scope);
         self.reviewing = false;
         self.effective_scope = Some(scope);
     }
 
-    /// Latest in-flight discovery count. Older counts never move backwards.
-    pub fn on_scan_progress(&mut self, found: usize) {
-        if self.phase == CleanPhase::Scanning {
-            self.found_so_far = self.found_so_far.max(found);
+    pub(crate) fn on_scan_progress(&mut self, latest: CleanScanProgress) -> bool {
+        if self.phase != CleanPhase::Scanning || self.progress == latest {
+            return false;
         }
+        self.progress = latest;
+        true
     }
 
     /// Applies one accepted or failed scan payload and derives the phase.
@@ -1231,9 +1294,11 @@ impl CleanWorkbench {
         self.selected = Arc::default();
         self.set_rows(rows);
         self.retire_preview();
-        self.result_counts = None;
         self.execution = None;
-        self.found_so_far = self.rows.len();
+        self.progress = CleanScanProgress {
+            phase: None,
+            found: self.rows.len(),
+        };
         let has_rows = !self.rows.is_empty();
         match outcome {
             CleanScanOutcome::Completed if has_rows => {
@@ -1337,23 +1402,15 @@ impl CleanWorkbench {
                 .rows
                 .sort_by_key(|row| (std::cmp::Reverse(row.bytes), row.plan_index)),
         }
+        self.footprints.reordered(&self.rows);
         self.rebuild_row_projections();
     }
 
     /// Installs one row set and rebuilds the id index and the id projection
     /// exactly once.
     fn set_rows(&mut self, rows: Vec<CleanRow>) {
-        self.footprints = Footprints::index(&rows);
-        self.projects.clear();
-        for row in &rows {
-            if let CleanRowScope::Project { root } = &row.scope {
-                let total = self.projects.entry(root.clone()).or_default();
-                if !self.footprints.covered(&row.id, |_| true) {
-                    total.add(row.bytes, row.size_complete);
-                }
-            }
-        }
-        self.by_project = self.projects.len() > 1;
+        (self.footprints, self.projects) = Footprints::index(&rows, self.plan.as_deref());
+        self.by_project = self.projects.owned.len() > 1;
         self.rows = rows;
         self.rebuild_row_projections();
     }
@@ -1463,7 +1520,6 @@ impl CleanWorkbench {
         self.phase = CleanPhase::Failed;
         self.retire_preview();
         self.execution = None;
-        self.result_counts = None;
         self.failure_detail = Some(detail.to_owned());
         self.set_notice(Some(notice));
     }
@@ -1472,7 +1528,6 @@ impl CleanWorkbench {
     pub fn on_execute_result(&mut self, payload: CleanExecutePayload) {
         self.retire_preview();
         self.execution = None;
-        self.result_counts = None;
         match payload.report {
             None => {
                 let failure = payload.failure.unwrap_or(CleanExecuteFailure::Failed);
@@ -1493,8 +1548,11 @@ impl CleanWorkbench {
                 }
             }
             Some(report) => {
-                self.result_counts = Some((report.succeeded, report.selected));
-                let notice = if payload.canceled && report.succeeded < report.selected {
+                let canceled = report
+                    .outcomes
+                    .iter()
+                    .any(|outcome| outcome.status.is_canceled_before_start());
+                let notice = if canceled {
                     Some(CleanOutcomeNotice::Canceled)
                 } else {
                     CleanOutcomeNotice::from_execution_report(&report)
@@ -1506,16 +1564,7 @@ impl CleanWorkbench {
                     CleanPhase::Completed
                 };
                 let mut groups = Vec::<CleanResultGroup>::new();
-                let moved_ids = report
-                    .outcomes
-                    .iter()
-                    .filter(|outcome| {
-                        outcome.action == ActionKind::MoveToTrash
-                            && !report.dry_run
-                            && matches!(outcome.status, OutcomeStatus::Succeeded)
-                    })
-                    .map(|outcome| outcome.target_id.as_str())
-                    .collect::<std::collections::HashSet<_>>();
+                let mut moved_rows = HashMap::new();
                 for outcome in &report.outcomes {
                     let original = self.group_for_row(outcome.target_id.as_str());
                     let group_id = original
@@ -1554,19 +1603,18 @@ impl CleanWorkbench {
                             if outcome.action == ActionKind::MoveToTrash && !report.dry_run =>
                         {
                             entry.moved_count += 1;
-                            if !self
-                                .footprints
-                                .covered(outcome.target_id.as_str(), |id| moved_ids.contains(id))
-                            {
-                                match outcome.estimated_recoverable {
-                                    CapacityEstimate::Verified { bytes } => {
-                                        entry.moved.add(bytes, true)
-                                    }
-                                    CapacityEstimate::Partial { lower_bound_bytes } => {
-                                        entry.moved.add(lower_bound_bytes, false)
-                                    }
-                                    CapacityEstimate::Unknown => entry.moved.add(0, false),
+                            let (bytes, complete) = match outcome.estimated_recoverable {
+                                CapacityEstimate::Verified { bytes } => (bytes, true),
+                                CapacityEstimate::Partial { lower_bound_bytes } => {
+                                    (lower_bound_bytes, false)
                                 }
+                                CapacityEstimate::Unknown => (0, false),
+                            };
+                            if let Some(row) = self.row(outcome.target_id.as_str()) {
+                                moved_rows
+                                    .insert(row.plan_index as usize, (position, bytes, complete));
+                            } else {
+                                entry.moved.add(bytes, complete);
                             }
                         }
                         OutcomeStatus::Failed { .. } => entry.failed += 1,
@@ -1575,6 +1623,7 @@ impl CleanWorkbench {
                     }
                     entry.outcomes.push(outcome.clone());
                 }
+                self.footprints.moved(&moved_rows, &mut groups);
                 let moved = groups
                     .iter()
                     .fold(CleanCapacity::default(), |mut sum, group| {
@@ -1582,16 +1631,14 @@ impl CleanWorkbench {
                         sum
                     });
                 let moved_count = groups.iter().map(|group| group.moved_count).sum();
-                let history_incomplete = payload.canceled
+                let history_incomplete = canceled
                     || report.outcomes.iter().any(|outcome| {
                         let message = match &outcome.status {
                             OutcomeStatus::Failed { message } => message,
                             OutcomeStatus::Skipped { reason } => reason,
                             _ => return false,
                         };
-                        message.contains("audit")
-                            || message.contains("canceled")
-                            || message.contains("halted")
+                        message.contains("audit") || message.contains("halted")
                     });
                 let outcome_index = groups
                     .iter()
@@ -1617,7 +1664,8 @@ impl CleanWorkbench {
                     failed: report.failed,
                     skipped: report.skipped,
                     digest: Some(format!("sha256:{}", report.confirmation_digest.as_str())),
-                    canceled: payload.canceled,
+                    cancel_requested: payload.canceled,
+                    canceled,
                     report,
                 });
             }
@@ -1627,7 +1675,7 @@ impl CleanWorkbench {
     /// Truthful history entry for the last terminal execution, if any.
     pub fn history_entry(&self, locale: Locale) -> Option<String> {
         let execution = self.execution.as_ref()?;
-        let entry = if execution.canceled && execution.succeeded < execution.selected {
+        let mut entry = if execution.canceled {
             copy::history_clean_canceled(
                 locale,
                 execution.selected,
@@ -1645,6 +1693,10 @@ impl CleanWorkbench {
                 execution.digest.as_deref().unwrap_or(""),
             )
         };
+        if let Some(note) = execution.late_stop_note(locale) {
+            entry.push(' ');
+            entry.push_str(note);
+        }
         Some(format!(
             "{entry} {} {}",
             copy::clean_moved_summary(
@@ -1663,12 +1715,16 @@ impl CleanWorkbench {
             state,
             "landing"
                 | "scanning"
+                | "scanning-global"
                 | "scanned"
                 | "review"
+                | "occupancy"
+                | "inherited"
                 | "pages"
                 | "results-pages"
                 | "previewed"
                 | "complete"
+                | "late-stop"
                 | "mixed"
                 | "canceled"
                 | "audit-failed"
@@ -1681,57 +1737,79 @@ impl CleanWorkbench {
             return true;
         }
         let count = match state {
+            "occupancy" => 5,
             "pages" => 100,
             "results-pages" => 101,
             _ => 4,
         };
         let rows = (0..count)
-            .map(|index| CleanRow {
-                id: format!("fixture-{index}"),
-                plan_index: index,
-                rule_id: if index == count - 1 {
-                    "rust.target"
-                } else {
-                    "python.pytest_cache"
+            .map(|index| {
+                if state == "occupancy" {
+                    return occupancy_fixture_row(index);
                 }
-                .to_string(),
-                provider: if index == count - 1 { "rust" } else { "python" }.to_string(),
-                scope: CleanRowScope::Project {
-                    root: "C:/review-fixture".to_string(),
-                },
-                path: Some(format!("C:/review-fixture/project-{index}/.pytest_cache")),
-                bytes: 4096 * (u64::from(index) + 1),
-                size_complete: index != 2,
-                inspect_only: false,
-                occupancy: None,
-                ecosystem: if index == count - 1 {
-                    Ecosystem::Rust
-                } else {
-                    Ecosystem::Python
-                },
-                kind: TargetKind::TestCache,
-                recycle_eligible: index != count - 1,
-                selected_by_default: true,
+                CleanRow {
+                    id: format!("fixture-{index}"),
+                    plan_index: index,
+                    rule_id: if index == count - 1 {
+                        "rust.target"
+                    } else {
+                        "python.pytest_cache"
+                    }
+                    .to_string(),
+                    provider: if index == count - 1 { "rust" } else { "python" }.to_string(),
+                    scope: CleanRowScope::Project {
+                        root: "C:/review-fixture".to_string(),
+                    },
+                    path: Some(format!("C:/review-fixture/project-{index}/.pytest_cache")),
+                    bytes: 4096 * (u64::from(index) + 1),
+                    size_complete: index != 2,
+                    inspect_only: false,
+                    occupancy: None,
+                    ecosystem: if index == count - 1 {
+                        Ecosystem::Rust
+                    } else {
+                        Ecosystem::Python
+                    },
+                    kind: TargetKind::TestCache,
+                    recycle_eligible: index != count - 1,
+                    selected_by_default: true,
+                }
             })
-            .collect::<Vec<_>>();
+            .collect();
         self.on_scan_result(CleanScanPayload {
             rows,
             plan: None,
-            outcome: CleanScanOutcome::Completed,
+            outcome: if state == "occupancy" {
+                CleanScanOutcome::Partial
+            } else {
+                CleanScanOutcome::Completed
+            },
             detail: None,
         });
         self.last_scope = Some(CleanScope::Project);
         self.effective_scope = Some(CleanScope::Project);
-        if state == "scanning" {
-            self.on_scan_started(CleanScope::Project);
-            self.on_scan_progress(3);
-        } else if state == "pages" {
+        if matches!(state, "scanning" | "scanning-global") {
+            self.on_scan_started(if state == "scanning-global" {
+                CleanScope::All
+            } else {
+                CleanScope::Project
+            });
+            let mut progress = CleanScanProgress::default();
+            progress.observe(ScanPhase::Projects, Some(3));
+            if state == "scanning-global" {
+                progress.observe(ScanPhase::Global, None);
+            }
+            self.on_scan_progress(progress);
+        } else if matches!(state, "pages" | "inherited" | "occupancy") {
+            if state == "inherited" {
+                self.set_protected_paths(vec!["C:/review-fixture/project-0".into()]);
+            }
             self.begin_review();
         } else if matches!(state, "review" | "previewed") {
             self.toggle_selected("fixture-0");
         } else if matches!(
             state,
-            "complete" | "mixed" | "canceled" | "audit-failed" | "results-pages"
+            "complete" | "late-stop" | "mixed" | "canceled" | "audit-failed" | "results-pages"
         ) {
             let outcomes = self.rows.len() - 1;
             let mut report = ExecutionReport {
@@ -1756,9 +1834,11 @@ impl CleanWorkbench {
                             "fixture: audit terminal persistence failed; physical result unknown"
                                 .to_string(),
                     }
-                } else if state == "canceled" || (state == "audit-failed" && index > 0) {
+                } else if state == "canceled" {
+                    OutcomeStatus::canceled_before_start()
+                } else if state == "audit-failed" {
                     OutcomeStatus::Skipped {
-                        reason: "fixture: canceled or halted before action started".to_string(),
+                        reason: "execution halted after audit persistence failure".to_string(),
                     }
                 } else if state == "mixed" && index == 1 {
                     OutcomeStatus::Failed {
@@ -1800,7 +1880,7 @@ impl CleanWorkbench {
             self.on_execute_result(CleanExecutePayload {
                 report: Some(report),
                 failure: None,
-                canceled: state == "canceled",
+                canceled: matches!(state, "canceled" | "late-stop"),
             });
         }
         true
@@ -1820,6 +1900,45 @@ impl CleanWorkbench {
         self.selected = Arc::default();
         self.retire_preview();
         self.set_notice(None);
+    }
+}
+
+fn occupancy_fixture_row(index: u32) -> CleanRow {
+    let base = if cfg!(windows) {
+        "C:/review-fixture"
+    } else {
+        "/review-fixture"
+    };
+    let (owner, path, mib, rule) = [
+        ("a", "shared-target", 400, "rust.target.shared"),
+        ("a", "a/.pytest_cache", 50, "python.pytest_cache"),
+        ("b", "shared-target", 400, "rust.target.shared"),
+        ("b", "b/target", 10, "rust.target"),
+        ("b", "b/target/.pytest_cache", 100, "python.pytest_cache"),
+    ][index as usize];
+    let recycle_eligible = rule == "python.pytest_cache";
+    let (ecosystem, kind) = if recycle_eligible {
+        (Ecosystem::Python, TargetKind::TestCache)
+    } else {
+        (Ecosystem::Rust, TargetKind::BuildArtifacts)
+    };
+    CleanRow {
+        id: format!("fixture-{index}"),
+        plan_index: index,
+        rule_id: rule.into(),
+        provider: provider_of(rule).into(),
+        scope: CleanRowScope::Project {
+            root: format!("{base}/{owner}"),
+        },
+        path: Some(format!("{base}/{path}")),
+        bytes: mib << 20,
+        size_complete: rule != "rust.target",
+        inspect_only: rule == "rust.target.shared",
+        occupancy: None,
+        ecosystem,
+        kind,
+        recycle_eligible,
+        selected_by_default: false,
     }
 }
 
@@ -1880,18 +1999,21 @@ pub fn bounded_detail(text: &str) -> String {
 /// Runs one worker scan through the shared core scan service.
 ///
 /// The caller decides the scope; global scope requires an explicit user
-/// confirmation before this is invoked. Progress reports the observed count.
-pub fn scan_clean_rows(
+/// confirmation before this is invoked. No plan enters the progress channel.
+pub(crate) fn scan_clean_rows(
     options: &ScanOptions,
     cancel: &Arc<FlagCancelObserver>,
-    on_progress: &mut dyn FnMut(usize),
+    on_progress: &mut dyn FnMut(CleanScanProgress),
 ) -> CleanScanPayload {
+    let mut latest = CleanScanProgress::default();
     let run = Sweeper::default().full_scan_report_run_with_cancel(
         options,
         &mut |progress| {
-            if let Some(partial) = progress.partial.as_ref() {
-                on_progress(partial.targets.len());
-            }
+            latest.observe(
+                progress.phase,
+                progress.partial.as_ref().map(|plan| plan.targets.len()),
+            );
+            on_progress(latest);
         },
         Some(cancel),
     );
@@ -2131,22 +2253,29 @@ mod tests {
     #[test]
     fn scan_progress_only_moves_forward_while_scanning() {
         let mut workbench = CleanWorkbench::new();
-        workbench.on_scan_progress(5);
+        let mut latest = CleanScanProgress::default();
+        latest.observe(ScanPhase::Projects, Some(5));
+        assert!(!workbench.on_scan_progress(latest));
         assert_eq!(workbench.found_so_far(), 0);
-        workbench.on_scan_started(CleanScope::Project);
+        workbench.on_scan_started(CleanScope::All);
         assert!(workbench.rows().is_empty());
         assert!(workbench.start_validation(1).is_none());
         assert_eq!(workbench.phase(), CleanPhase::Scanning);
-        workbench.on_scan_progress(5);
-        workbench.on_scan_progress(2);
+        assert!(workbench.on_scan_progress(latest));
+        latest.observe(ScanPhase::Projects, Some(2));
+        assert!(!workbench.on_scan_progress(latest));
+        latest.observe(ScanPhase::Global, None);
+        assert!(workbench.on_scan_progress(latest));
         assert_eq!(workbench.found_so_far(), 5);
+        assert!(workbench.scan_progress_label(Locale::En).contains("Global"));
         workbench.on_scan_result(CleanScanPayload {
             rows: Vec::new(),
             plan: None,
             outcome: CleanScanOutcome::Completed,
             detail: None,
         });
-        workbench.on_scan_progress(99);
+        latest.observe(ScanPhase::Global, Some(99));
+        assert!(!workbench.on_scan_progress(latest));
         assert_eq!(workbench.phase(), CleanPhase::AllClean);
         assert_eq!(workbench.found_so_far(), 0);
     }
@@ -2583,14 +2712,18 @@ mod tests {
         workbench.on_execute_result(payload(1, 0, 1));
         assert_eq!(workbench.notice(), Some(CleanOutcomeNotice::Mixed));
 
-        // A canceled run that did not move everything reports canceled.
+        // A cancellation skip preserves the moves already acknowledged.
+        let mut stopped = test_execution_report(1, 0, 1);
+        stopped.outcomes[1].status = OutcomeStatus::canceled_before_start();
         workbench.on_execute_result(CleanExecutePayload {
-            report: Some(test_execution_report(0, 0, 1)),
+            report: Some(stopped),
             failure: None,
             canceled: true,
         });
         assert_eq!(workbench.notice(), Some(CleanOutcomeNotice::Canceled));
         assert_eq!(workbench.phase(), CleanPhase::Completed);
+        assert_eq!(workbench.result_counts(), Some((1, 2)));
+        assert!(workbench.execution().unwrap().history_incomplete);
         let entry = workbench
             .history_entry(Locale::ZhCn)
             .expect("canceled history entry");
@@ -3045,6 +3178,57 @@ mod tests {
     }
 
     #[test]
+    fn clean_shared_storage_is_not_owned_by_the_first_project_or_used_for_sorting() {
+        let a = test_row("a", 0).path.unwrap();
+        let b = test_row("b", 0).path.unwrap();
+        let project = |root: &str| CleanRowScope::Project {
+            root: root.to_string(),
+        };
+        let mut shared = test_row_with("shared", "rust.target.shared", 400);
+        shared.scope = project(&a);
+        shared.inspect_only = true;
+        let mut alias = shared.clone();
+        alias.id = "other-owner".into();
+        alias.scope = project(&b);
+        let mut own = test_row("b/cache", 20);
+        own.scope = project(&b);
+        let mut workbench = CleanWorkbench::new();
+        workbench.install_rows_for_test(vec![shared, alias, own]);
+
+        assert_eq!(workbench.project_capacity(&a), None);
+        assert_eq!(workbench.project_capacity(&b).unwrap().bytes, 20);
+        assert_eq!(workbench.shared_capacity().unwrap().partial, 400);
+        assert_eq!(workbench.capacity().bytes, 420);
+        assert_eq!(workbench.row_ids()[0], "other-owner");
+    }
+
+    #[test]
+    fn clean_nested_measurements_keep_the_strongest_disjoint_bound_in_each_scope() {
+        let mut workbench = CleanWorkbench::new();
+        let mut parent = test_row("cache", 10);
+        parent.size_complete = false;
+        let first = test_row("cache/first", 100);
+        let second = test_row("cache/second", 20);
+        let mut conflicting = test_row("alias", 99);
+        conflicting.path = first.path.clone();
+        workbench.install_rows_for_test(vec![first, second, parent, conflicting]);
+
+        assert_eq!(workbench.capacity().partial, 120);
+        assert_eq!(workbench.groups()[0].capacity.bytes, 120);
+        workbench.cycle_sort();
+        let mut mapped = CleanCapacity::default();
+        workbench.map_footprints(|_, bytes, complete| mapped.add(bytes, complete));
+        assert_eq!(mapped.partial, 120);
+        workbench.select_matching();
+        assert_eq!(workbench.selected_capacity().partial, 120);
+        workbench.toggle_selected("cache");
+        assert_eq!(workbench.selected_capacity().partial, 100);
+        assert_eq!(workbench.selected_capacity().bytes, 120);
+        workbench.toggle_selected("alias");
+        assert_eq!(workbench.selected_capacity().incomplete, 0);
+    }
+
+    #[test]
     fn clean_estimates_count_overlapping_paths_once_in_each_scope() {
         let mut workbench = CleanWorkbench::new();
         let mut partial = test_row("other", 20);
@@ -3052,7 +3236,7 @@ mod tests {
         let mut unknown = test_row("unknown", 0);
         unknown.size_complete = false;
         let mut child = test_row("child", 7);
-        child.path = Some("C:/fixture/cache/data".into());
+        child.path = test_row("cache/data", 7).path;
         workbench.install_rows_for_test(vec![child, test_row("cache", 30), partial, unknown]);
         assert_eq!(workbench.capacity().bytes, 50);
         workbench.select_matching();
@@ -3106,16 +3290,7 @@ mod tests {
         assert!(!workbench.toggle_selected("inspect"));
         workbench.toggle_group("review-only");
         assert!(workbench.selected_ids().is_empty());
-        assert!(
-            project_clean_groups(
-                &[],
-                &BTreeSet::new(),
-                &BTreeSet::new(),
-                &Footprints::default(),
-                &HashMap::new()
-            )
-            .is_empty()
-        );
+        assert!(project_clean_groups(&[], &BTreeSet::new(), &BTreeSet::new()).is_empty());
         workbench.toggle_ignored("a");
         assert_eq!(workbench.recommended_capacity().bytes, 0);
         assert_eq!(workbench.groups()[0].selectable_ids, ["b"]);
@@ -3205,6 +3380,7 @@ mod tests {
         let execution = workbench.execution().unwrap();
         assert_eq!(execution.report, report);
         assert_eq!(execution.moved_count, 2);
+        assert_eq!(workbench.result_counts(), Some((2, 5)));
         assert_eq!(
             execution.moved,
             CleanCapacity {
@@ -3229,6 +3405,35 @@ mod tests {
                 &execution.moved.label(locale)
             )));
             assert!(entry.contains(copy::pick(locale, "At least", "至少")));
+        }
+    }
+
+    #[test]
+    fn late_clean_stop_request_does_not_replace_actual_moves_failures_or_safety_skips() {
+        for (report, notice) in [
+            (
+                test_execution_report(1, 0, 0),
+                CleanOutcomeNotice::TrashReported,
+            ),
+            (test_execution_report(0, 1, 0), CleanOutcomeNotice::Failed),
+            (test_execution_report(1, 0, 1), CleanOutcomeNotice::Mixed),
+        ] {
+            let mut workbench = CleanWorkbench::new();
+            workbench.on_execute_result(CleanExecutePayload {
+                report: Some(report.clone()),
+                failure: None,
+                canceled: true,
+            });
+            let receipt = workbench.execution().unwrap();
+            assert!(receipt.cancel_requested);
+            assert!(!receipt.canceled);
+            assert!(!receipt.history_incomplete);
+            assert_eq!(workbench.notice(), Some(notice));
+            assert_eq!(receipt.moved_count, report.succeeded);
+            assert_eq!(receipt.skipped, report.skipped);
+            let history = workbench.history_entry(Locale::En).unwrap();
+            assert!(history.contains("Clean executed"), "{history}");
+            assert!(history.contains("Cancellation requested"), "{history}");
         }
     }
 
@@ -3342,16 +3547,37 @@ mod tests {
     }
 
     #[test]
+    fn clean_native_occupancy_scene_separates_shared_storage_from_project_bounds() {
+        let mut workbench = CleanWorkbench::new();
+        assert!(workbench.install_native_fixture("occupancy"));
+        assert!(workbench.by_project());
+        let first = workbench.row(&workbench.row_ids()[0]).unwrap();
+        let CleanRowScope::Project { root } = &first.scope else {
+            panic!("expected the largest project first");
+        };
+        assert_eq!(workbench.project_capacity(root).unwrap().partial, 100 << 20);
+        assert_eq!(workbench.shared_capacity().unwrap().bytes, 400 << 20);
+        assert_eq!(workbench.capacity().bytes, 550 << 20);
+        assert_eq!(workbench.selected_count(), 0);
+        workbench.select_matching();
+        assert_eq!(workbench.selected_capacity().bytes, 150 << 20);
+        assert!(!workbench.preview_selection());
+    }
+
+    #[test]
     fn clean_native_fixtures_never_grant_plan_or_execution_authority() {
         for state in [
             "pages",
             "results-pages",
             "landing",
             "scanning",
+            "scanning-global",
             "scanned",
             "review",
+            "inherited",
             "previewed",
             "complete",
+            "late-stop",
             "mixed",
             "canceled",
             "audit-failed",
@@ -3376,7 +3602,11 @@ mod tests {
             rule_id: rule_id.to_string(),
             provider: provider_of(rule_id).to_string(),
             scope: CleanRowScope::Global,
-            path: Some(format!("C:/fixture/{id}")),
+            path: Some(if cfg!(windows) {
+                format!("C:/fixture/{id}")
+            } else {
+                format!("/fixture/{id}")
+            }),
             bytes,
             size_complete: true,
             inspect_only: false,

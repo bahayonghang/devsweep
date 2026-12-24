@@ -11,6 +11,10 @@ authorization remain separate from this read-only projection.
 pure. It does not touch paths or run commands when a completed report is replayed
 or a threshold changes. It returns owner roots, source row indices, category,
 logical byte lower bound, completeness, and `Owned|Shared|Unresolved` attribution.
+The desktop and core advisories share `FootprintIndex`: build it once per
+report, use `projects` for full-report attribution, and `measure` for the
+participating rows of each estimate. Sorting a view does not change report
+indices. Filtering cannot turn shared storage into exclusive storage.
 
 ## Required behavior
 

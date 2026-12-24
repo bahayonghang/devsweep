@@ -74,13 +74,12 @@ impl Receipt {
             .map(|target_id| TargetOutcome {
                 target_id,
                 action: ActionKind::MoveToTrash,
-                status: OutcomeStatus::Skipped {
-                    reason: if canceled {
-                        "Synthetic: canceled / 演练已取消"
-                    } else {
-                        "Synthetic: counting only / 演练只计数，未移动文件"
+                status: if canceled {
+                    OutcomeStatus::canceled_before_start()
+                } else {
+                    OutcomeStatus::Skipped {
+                        reason: "Synthetic: counting only / 演练只计数，未移动文件".into(),
                     }
-                    .into(),
                 },
                 estimated_recoverable: CapacityEstimate::Unknown,
             })
@@ -149,8 +148,8 @@ fn fixture(hold: bool) -> (Projects, Session, mpsc::Receiver<Vec<String>>) {
         crate::clean_workbench::clean_scan_options(CleanScope::Project, false, roots).unwrap();
     let payload = scan_clean_rows(&options, &Arc::new(FlagCancelObserver::new()), &mut |_| {});
     session.clean.on_scan_started(CleanScope::Project);
-    session.clean.on_scan_result(payload);
-    session.refresh_clean_row_ids();
+    session.accept_clean_scan(payload);
+    assert_eq!(session.shell.review(Mode::Clean), Review::Valid);
     assert!(session.clean.by_project());
     assert!(session.clean.rows().len() > 48);
     assert_eq!(session.clean.selected_count(), 0);

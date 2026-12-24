@@ -1,5 +1,6 @@
 use super::*;
 use crate::clean_map::DiskMap;
+use devsweep_core::project_footprints::{FootprintAttribution, FootprintIndex, ProjectObservation};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Overview {
@@ -10,61 +11,114 @@ pub(crate) struct Overview {
     pub blocked: CleanCapacity,
 }
 
-/// Only nested or aliased observations need a parent link. Keep the graph
-/// stable across sorting and evaluate coverage in the requested subset.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Footprints(HashMap<String, String>);
+pub(super) struct ProjectTotals {
+    pub owned: HashMap<String, Option<CleanCapacity>>,
+    pub shared: Option<CleanCapacity>,
+    pub unresolved: Option<CleanCapacity>,
+}
+
+/// The core index stays in report order even when the display is sorted.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Footprints {
+    index: FootprintIndex,
+    positions: Vec<usize>,
+}
 
 impl Footprints {
-    pub fn index(rows: &[CleanRow]) -> Self {
-        let mut paths: Vec<_> = rows
-            .iter()
-            .filter_map(|row| {
-                let raw = row.path.as_deref()?;
-                #[cfg(windows)]
-                let path = crate::ui::display_path_text(raw)
-                    .replace('\\', "/")
-                    .to_lowercase();
-                #[cfg(not(windows))]
-                let path = raw;
-                // A trailing separator makes sibling prefixes disjoint.
-                Some((format!("{}/", path.trim_end_matches('/')), row))
-            })
-            .collect();
-        paths.sort_unstable_by(|(a, left), (b, right)| {
-            a.cmp(b)
-                .then_with(|| right.bytes.cmp(&left.bytes))
-                .then_with(|| right.size_complete.cmp(&left.size_complete))
-                .then_with(|| left.plan_index.cmp(&right.plan_index))
+    pub fn index(rows: &[CleanRow], plan: Option<&UntrustedPlan>) -> (Self, ProjectTotals) {
+        // Use original paths when present, not their lossy display strings.
+        let target = |i: usize| {
+            plan.and_then(|plan| plan.targets.get(i))
+                .filter(|target| target.id.as_str() == rows[i].id)
+        };
+        let paths = rows.iter().enumerate().map(|(i, row)| match target(i) {
+            Some(target) => target.path.as_deref(),
+            None => row.path.as_deref().map(Path::new),
         });
-        let mut stack: Vec<(&str, &str)> = Vec::new();
-        let mut links = HashMap::new();
-        for (path, row) in &paths {
-            while stack
-                .last()
-                .is_some_and(|(prefix, _)| !path.starts_with(prefix))
+        let index = FootprintIndex::new(paths);
+        let mut totals = ProjectTotals::default();
+        for row in rows {
+            if let CleanRowScope::Project { root } = &row.scope
+                && !totals.owned.contains_key(root)
             {
-                stack.pop();
-            }
-            if let Some((_, parent)) = stack.last() {
-                links.insert(row.id.clone(), (*parent).to_owned());
-            }
-            if row.bytes != 0 || row.size_complete {
-                stack.push((path, &row.id));
+                totals.owned.insert(root.clone(), None);
             }
         }
-        Self(links)
+        if !totals.owned.is_empty() {
+            index.projects(
+                |i| {
+                    if let Some(target) = target(i) {
+                        return ProjectObservation::from(target);
+                    }
+                    let row = &rows[i];
+                    ProjectObservation {
+                        owner: match &row.scope {
+                            CleanRowScope::Project { root } => Some(Path::new(root)),
+                            CleanRowScope::Global => None,
+                        },
+                        kind: &row.kind,
+                        rule_id: &row.rule_id,
+                        bytes: row.bytes,
+                        complete: row.size_complete,
+                    }
+                },
+                |footprint| {
+                    let subtotal = match footprint.attribution {
+                        FootprintAttribution::Owned => {
+                            let root = &footprint.owner_roots[0];
+                            totals.owned.get_mut(root.to_str().unwrap()).unwrap()
+                        }
+                        FootprintAttribution::Shared => &mut totals.shared,
+                        FootprintAttribution::Unresolved => &mut totals.unresolved,
+                    };
+                    subtotal
+                        .get_or_insert_default()
+                        .add(footprint.logical_bytes, footprint.size_complete);
+                },
+            );
+        }
+        let footprints = Self {
+            index,
+            positions: (0..rows.len()).collect(),
+        };
+        (footprints, totals)
     }
 
-    pub fn covered(&self, id: &str, includes: impl Fn(&str) -> bool) -> bool {
-        let mut next = self.0.get(id);
-        while let Some(parent) = next {
-            if includes(parent) {
-                return true;
-            }
-            next = self.0.get(parent);
+    pub fn reordered(&mut self, rows: &[CleanRow]) {
+        for (index, row) in rows.iter().enumerate() {
+            self.positions[row.plan_index as usize] = index;
         }
-        false
+    }
+
+    pub fn measure<'a>(
+        &self,
+        rows: &'a [CleanRow],
+        mut include: impl FnMut(&CleanRow) -> bool,
+        mut emit: impl FnMut(&'a CleanRow, u64, bool),
+    ) {
+        self.index.measure(
+            |i| {
+                let row = &rows[self.positions[i]];
+                include(row).then_some((row.bytes, row.size_complete))
+            },
+            |i, bytes, complete| emit(&rows[self.positions[i]], bytes, complete),
+        );
+    }
+
+    pub fn moved(
+        &self,
+        outcomes: &HashMap<usize, (usize, u64, bool)>,
+        groups: &mut [CleanResultGroup],
+    ) {
+        self.index.measure(
+            |i| {
+                outcomes
+                    .get(&i)
+                    .map(|&(_, bytes, complete)| (bytes, complete))
+            },
+            |i, bytes, complete| groups[outcomes[&i].0].moved.add(bytes, complete),
+        );
     }
 }
 

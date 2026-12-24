@@ -3,7 +3,10 @@
 use super::{
     FileOccupancy, OccupancyBudget, ProjectOccupancyRefusal, UnknownReason, query_file_occupancy,
 };
-use crate::filesystem::{PathSafety, SystemPathReparseProbe, inspect_entry_no_follow};
+use crate::{
+    filesystem::{PathSafety, SystemPathReparseProbe, inspect_entry_no_follow},
+    process::{CancelObserver, NoopCancelObserver},
+};
 use std::{
     fs, io,
     os::windows::fs::{MetadataExt, OpenOptionsExt},
@@ -31,15 +34,25 @@ fn open_directory(path: &Path) -> io::Result<fs::File> {
 }
 
 pub(crate) fn require_idle(path: &Path) -> Result<(), ProjectOccupancyRefusal> {
-    inspect_tree(path, OccupancyBudget::default())
+    inspect_tree(path, OccupancyBudget::default(), &NoopCancelObserver)
 }
 
 pub(crate) fn inspect_tree(
     path: &Path,
     budget: OccupancyBudget,
+    cancel: &dyn CancelObserver,
 ) -> Result<(), ProjectOccupancyRefusal> {
     let start = Instant::now();
     let unknown = |reason| ProjectOccupancyRefusal::OwnershipUnknown { reason };
+    let check_budget = || {
+        if cancel.is_cancel_requested() {
+            return Err(unknown(UnknownReason::IncompleteList));
+        }
+        if start.elapsed() >= budget.max_duration {
+            return Err(unknown(UnknownReason::TimeLimit));
+        }
+        Ok(())
+    };
     // A rule such as .next/cache has an intermediate component outside the
     // reviewed tree. Pin ancestors in root-to-leaf order before using the path.
     let ancestors: Vec<_> = path
@@ -52,9 +65,7 @@ pub(crate) fn inspect_tree(
     }
     let mut ancestor_handles = Vec::with_capacity(ancestors.len());
     for dir in ancestors.into_iter().rev() {
-        if start.elapsed() >= budget.max_duration {
-            return Err(unknown(UnknownReason::TimeLimit));
-        }
+        check_budget()?;
         ancestor_handles
             .push(open_directory(dir).map_err(|_| unknown(UnknownReason::QueryFailed))?);
     }
@@ -64,9 +75,7 @@ pub(crate) fn inspect_tree(
     let mut pending = Vec::new();
     let mut next = Some(path.to_owned());
     loop {
-        if start.elapsed() >= budget.max_duration {
-            return Err(unknown(UnknownReason::TimeLimit));
-        }
+        check_budget()?;
         let path = match next.take() {
             Some(path) => path,
             None => match pending.last_mut().map(Iterator::next) {
@@ -134,13 +143,12 @@ pub(crate) fn inspect_tree(
         }
     }
     for (dir, modified) in directories {
+        check_budget()?;
         if dir.metadata().and_then(|m| m.modified()).ok() != Some(modified) {
             incomplete = Some(UnknownReason::IdentityChanged);
         }
     }
-    if start.elapsed() >= budget.max_duration {
-        return Err(unknown(UnknownReason::TimeLimit));
-    }
+    check_budget()?;
     incomplete.map_or(Ok(()), |reason| Err(unknown(reason)))
 }
 
@@ -182,7 +190,8 @@ mod tests {
                 OccupancyBudget {
                     max_paths: 256,
                     max_duration: std::time::Duration::ZERO
-                }
+                },
+                &NoopCancelObserver,
             ),
             Err(ProjectOccupancyRefusal::OwnershipUnknown {
                 reason: UnknownReason::TimeLimit

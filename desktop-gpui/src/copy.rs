@@ -480,10 +480,10 @@ pub fn clean_root_session_only(locale: Locale) -> &'static str {
     }
 }
 
-pub fn clean_phase_scanning(locale: Locale, found: usize) -> String {
+pub fn clean_phase_scanning(locale: Locale, phase: &str, found: usize) -> String {
     match locale {
-        Locale::En => format!("Scanning… {found} targets found so far."),
-        Locale::ZhCn => format!("正在扫描……已发现 {found} 个目标。"),
+        Locale::En => format!("{phase} · {found} targets found so far"),
+        Locale::ZhCn => format!("{phase} · 已发现 {found} 个目标"),
     }
 }
 
@@ -2524,7 +2524,7 @@ mod tests {
                 assert!(!lower.contains("http://") && !lower.contains("https://"));
                 assert!(!claims_result(&lower), "Premature Clean result: {text}");
             }
-            assert!(!clean_phase_scanning(locale, 3).is_empty());
+            assert!(clean_phase_scanning(locale, clean_scope_project(locale), 3).contains('3'));
             assert!(!clean_phase_found(locale, 3).is_empty());
             assert!(!clean_root_line(locale, "D:\\work").is_empty());
             assert!(!clean_selection_count(locale, 2, 5).is_empty());

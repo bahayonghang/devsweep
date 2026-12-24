@@ -650,10 +650,7 @@ impl ShellView {
         let workbench = self.session.clean_workbench();
         let phase = workbench.phase();
         let (title, icon) = if phase == CleanPhase::Scanning {
-            (
-                copy::clean_phase_scanning(locale, workbench.found_so_far()),
-                "search",
-            )
+            (workbench.scan_progress_label(locale), "search")
         } else {
             (copy::clean_phase_cleaning(locale).to_string(), "trash")
         };
@@ -758,6 +755,9 @@ impl ShellView {
                     copy::clean_phase_completed(locale)
                 },
             ))
+            .when_some(execution.late_stop_note(locale), |card, note| {
+                card.child(ui::muted(t, note))
+            })
             .when_some(execution.digest.as_deref(), |card, digest| {
                 card.child(ui::muted(t, review::readable(digest)))
             })
@@ -817,6 +817,12 @@ impl ShellView {
                     OutcomeStatus::Failed { message } => {
                         format!("{}: {}", copy::pick(locale, "Failed", "失败"), message)
                     }
+                    status if status.is_canceled_before_start() => copy::pick(
+                        locale,
+                        "Skipped: canceled before the move started",
+                        "跳过：移动开始前已取消",
+                    )
+                    .to_string(),
                     OutcomeStatus::Skipped { reason } => {
                         format!("{}: {}", copy::pick(locale, "Skipped", "跳过"), reason)
                     }
@@ -1288,13 +1294,12 @@ impl ShellView {
                 continue;
             };
             if workbench.by_project() {
-                let (root, label) = match &row.scope {
-                    crate::clean_workbench::CleanRowScope::Project { root } => (
-                        root.as_str(),
-                        workbench.project_capacity(root).label(locale),
-                    ),
+                let (root, project) = match &row.scope {
+                    crate::clean_workbench::CleanRowScope::Project { root } => {
+                        (root.as_str(), true)
+                    }
                     crate::clean_workbench::CleanRowScope::Global => {
-                        (copy::clean_scope_global(locale), String::new())
+                        (copy::clean_scope_global(locale), false)
                     }
                 };
                 if last_group != Some(root) {
@@ -1309,14 +1314,21 @@ impl ShellView {
                                 ui::muted(t, review::readable(root))
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
-                            .when(!label.is_empty(), |header| {
-                                header.child(ui::muted(
-                                    t,
-                                    format!(
-                                        "{} · {label}",
-                                        copy::pick(locale, "Full project", "完整项目")
+                            .when(project, |header| {
+                                let label = match workbench.project_capacity(root) {
+                                    Some(total) => format!(
+                                        "{} · {}",
+                                        copy::pick(locale, "Project only", "项目独占"),
+                                        total.label(locale)
                                     ),
-                                ))
+                                    None => copy::pick(
+                                        locale,
+                                        "No exclusive measurement",
+                                        "没有项目独占容量数据",
+                                    )
+                                    .to_string(),
+                                };
+                                header.child(ui::muted(t, label))
                             })
                             .into_any_element(),
                     );
@@ -1357,6 +1369,29 @@ impl ShellView {
             .aria_label(copy::clean_map_recommendations(locale))
             .gap(ui::SPACE_3)
             .child(toolbar)
+            .when(workbench.by_project(), |panel| {
+                panel
+                    .when_some(workbench.shared_capacity(), |panel, total| {
+                        panel.child(ui::muted(
+                            t,
+                            format!(
+                                "{} · {}",
+                                copy::pick(locale, "Shared across the report", "全报告共享容量"),
+                                total.label(locale)
+                            ),
+                        ))
+                    })
+                    .when_some(workbench.unresolved_capacity(), |panel, total| {
+                        panel.child(ui::muted(
+                            t,
+                            format!(
+                                "{} · {}",
+                                copy::pick(locale, "Unattributed in report", "全报告归属不明"),
+                                total.label(locale)
+                            ),
+                        ))
+                    })
+            })
             .when(
                 workbench.report_partial()
                     && self.session.clean_outcome() != Some(CleanOutcomeNotice::Partial),

@@ -22,7 +22,7 @@ use super::super::{
         PlanExecutionCommand, PlanPresentationCommand,
     },
     output::{
-        ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_output, write_json,
+        ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_files, write_json,
     },
     presentation,
 };
@@ -209,7 +209,7 @@ fn run_execute(
         .preview_digest
         .strip_prefix("sha256:")
         .unwrap_or(&command.preview_digest);
-    preflight_action_output(cli)?;
+    preflight_action_files(cli, |output| validated.default_selection_contains(output))?;
     let report = match Executor::default().run_plan(
         &validated,
         ExecutionRequest {

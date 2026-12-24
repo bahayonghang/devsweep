@@ -59,9 +59,10 @@ pub use leftovers::{
     SoftwareRegistryResiduePlanV1, SoftwareRegistryResiduePreviewV1,
     SoftwareRegistryResidueReportV1, SoftwareRegistryResidueRestorePlanV1,
     SoftwareRegistryResidueRestorePreviewV1, discover_software_leftovers, execute_registry_residue,
-    execute_registry_residue_restore, execute_software_leftover_plan, execute_software_leftovers,
-    plan_registry_residue, plan_registry_residue_restore, plan_software_leftovers,
-    preview_registry_residue, preview_registry_residue_restore, preview_software_leftover_plan,
+    execute_registry_residue_restore, execute_software_leftover_plan,
+    execute_software_leftover_plan_with_output, execute_software_leftovers, plan_registry_residue,
+    plan_registry_residue_restore, plan_software_leftovers, preview_registry_residue,
+    preview_registry_residue_restore, preview_software_leftover_plan,
 };
 pub use model::{
     FixtureLaunch, FixtureLaunchKind, IconEvidenceV1, MsiContext, MsiRegistrationEvidenceV1,

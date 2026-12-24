@@ -2,7 +2,10 @@
 //! Paths are normalized lexically; this does not prove live file identity, resolve
 //! links, or account for shared physical allocation. Cleanup rows remain unchanged.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use crate::{
     filesystem::normalize_absolute_path,
@@ -18,170 +21,256 @@ pub(crate) enum FootprintCategory {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FootprintAttribution {
+pub enum FootprintAttribution {
     Owned,
     Shared,
     Unresolved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProjectFootprint {
+pub struct ProjectFootprint {
     /// Original report root spelling, one per normalized owner, in stable order.
     pub owner_roots: Vec<PathBuf>,
     /// All report rows retained for explaining a merged or excluded footprint.
     pub target_indices: Vec<usize>,
-    pub category: FootprintCategory,
+    pub(crate) category: FootprintCategory,
     /// A logical lower bound when incomplete; never promised physical reclaim.
     pub logical_bytes: u64,
     pub size_complete: bool,
     pub attribution: FootprintAttribution,
 }
 
+/// Report evidence needed for a project subtotal. A missing owner denotes
+/// global scope. No action or cleanup intent participates in attribution.
+pub struct ProjectObservation<'a> {
+    pub owner: Option<&'a Path>,
+    pub kind: &'a TargetKind,
+    pub rule_id: &'a str,
+    pub bytes: u64,
+    pub complete: bool,
+}
+
+impl<'a> From<&'a UntrustedTarget> for ProjectObservation<'a> {
+    fn from(target: &'a UntrustedTarget) -> Self {
+        Self {
+            owner: match &target.scope {
+                Scope::Project { root } => Some(root),
+                Scope::Global => None,
+            },
+            kind: &target.kind,
+            rule_id: &target.rule_id,
+            bytes: target.estimated_bytes,
+            complete: target.size_complete,
+        }
+    }
+}
+
 /// Groups equal/nested report paths regardless of cleanup method. Shared/global
 /// overlaps and invalid paths remain visible but cannot enter an owner's total.
 /// No filesystem access or command execution is performed, including on replay.
 pub(crate) fn project_footprints(targets: &[UntrustedTarget]) -> Vec<ProjectFootprint> {
-    let mut located = Vec::new();
+    let index = FootprintIndex::new(targets.iter().map(|target| target.path.as_deref()));
     let mut result = Vec::new();
-    for (index, target) in targets.iter().enumerate() {
-        let path = target.path.as_deref().and_then(|path| {
-            path.to_str()?;
-            normalize_absolute_path(path).ok()
-        });
-        if let Some(path) = path {
-            // Component sorting places ancestors and descendants together even
-            // when a sibling's name contains punctuation before '/'.
-            located.push((
-                path.split('/')
-                    .filter(|part| !part.is_empty())
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>(),
-                index,
-            ));
-        } else if matches!(target.scope, Scope::Project { .. }) {
-            let mut footprint = summarize(targets, &[index]);
-            footprint.attribution = FootprintAttribution::Unresolved;
-            footprint.size_complete = false;
-            result.push(footprint);
-        }
-    }
-    located.sort_unstable();
-    let mut cursor = 0;
-    while cursor < located.len() {
-        let root = &located[cursor].0;
-        let mut end = cursor + 1;
-        while end < located.len() && located[end].0.starts_with(root) {
-            end += 1;
-        }
-        let indices = located[cursor..end]
-            .iter()
-            .map(|(_, index)| *index)
-            .collect::<Vec<_>>();
-        if indices
-            .iter()
-            .any(|index| matches!(targets[*index].scope, Scope::Project { .. }))
-        {
-            let mut footprint = summarize(targets, &indices);
-            let (logical_bytes, complete) = measure_group(targets, &located[cursor..end]);
-            footprint.logical_bytes = logical_bytes;
-            footprint.size_complete =
-                footprint.attribution == FootprintAttribution::Owned && complete;
-            result.push(footprint);
-        }
-        cursor = end;
-    }
+    index.projects(
+        |row| ProjectObservation::from(&targets[row]),
+        |footprint| result.push(footprint),
+    );
     result
 }
 
-struct Measurement<'a> {
-    path: &'a [String],
+/// Lexical order of one observation set. Subset changes need neither path
+/// normalization nor a sort. Indices always refer to the original input order.
+#[derive(Clone, Debug, Default)]
+pub struct FootprintIndex {
+    located: Vec<(String, usize)>,
+    unlocated: Vec<usize>,
+}
+
+struct Measurement {
+    start: usize,
     observed: u64,
     complete: bool,
     children: u64,
     overflowed: bool,
 }
 
-fn finish_measurement(stack: &mut Vec<Measurement<'_>>) -> (u64, bool) {
-    let frame = stack.pop().expect("nonempty measurement stack");
-    let bytes = frame.observed.max(frame.children);
-    if let Some(parent) = stack.last_mut() {
-        parent.overflowed |= frame.overflowed || parent.children.checked_add(bytes).is_none();
-        parent.children = parent.children.saturating_add(bytes);
-    }
-    (
-        bytes,
-        frame.complete && !frame.overflowed && frame.observed >= frame.children,
-    )
-}
-
-fn measure_group(targets: &[UntrustedTarget], located: &[(Vec<String>, usize)]) -> (u64, bool) {
-    let mut stack: Vec<Measurement<'_>> = Vec::new();
-    let mut cursor = 0;
-    while cursor < located.len() {
-        let path = &located[cursor].0;
-        while stack
-            .last()
-            .is_some_and(|parent| !path.starts_with(parent.path))
-        {
-            finish_measurement(&mut stack);
-        }
-        let mut end = cursor;
-        let mut observed = 0;
-        let mut complete_size = None;
-        let mut conflicting = false;
-        while end < located.len() && &located[end].0 == path {
-            let target = &targets[located[end].1];
-            observed = observed.max(target.estimated_bytes);
-            if target.size_complete {
-                conflicting |= complete_size.is_some_and(|size| size != target.estimated_bytes);
-                complete_size = Some(target.estimated_bytes);
+impl FootprintIndex {
+    /// Index recorded paths without consulting the filesystem. Missing or
+    /// invalid paths are independent measurements, never evidence of overlap.
+    pub fn new<'a>(paths: impl IntoIterator<Item = Option<&'a Path>>) -> Self {
+        let paths = paths.into_iter();
+        let mut located = Vec::with_capacity(paths.size_hint().0);
+        let mut unlocated = Vec::new();
+        for (index, path) in paths.enumerate() {
+            let key = path.and_then(|path| {
+                path.to_str()?;
+                normalize_absolute_path(path).ok()
+            });
+            if let Some(mut key) = key {
+                // Include a separator in the key to distinguish siblings
+                // like cache and cache-2 while keeping descendants contiguous.
+                if !key.ends_with('/') {
+                    key.push('/');
+                }
+                located.push((key, index));
+            } else {
+                unlocated.push(index);
             }
-            end += 1;
         }
-        stack.push(Measurement {
-            path,
-            observed,
-            complete: !conflicting && complete_size == Some(observed),
-            children: 0,
-            overflowed: false,
+        located.sort_unstable();
+        Self { located, unlocated }
+    }
+
+    /// Visit project footprints once, even if multiple owners share storage.
+    /// Global observations still participate in overlap detection.
+    pub fn projects<'a>(
+        &self,
+        observe: impl Fn(usize) -> ProjectObservation<'a>,
+        mut emit: impl FnMut(ProjectFootprint),
+    ) {
+        for &row in &self.unlocated {
+            let source = observe(row);
+            if let Some(owner) = source.owner {
+                emit(ProjectFootprint {
+                    owner_roots: vec![owner.to_owned()],
+                    target_indices: vec![row],
+                    category: category(source.kind),
+                    logical_bytes: source.bytes,
+                    size_complete: false,
+                    attribution: FootprintAttribution::Unresolved,
+                });
+            }
+        }
+        self.visit(
+            |row| {
+                let source = observe(row);
+                Some((source.bytes, source.complete))
+            },
+            |group, bytes, complete| {
+                if group.iter().any(|(_, row)| observe(*row).owner.is_some()) {
+                    let indices = group.iter().map(|(_, row)| *row).collect();
+                    emit(summarize(&observe, indices, bytes, complete));
+                }
+            },
+        );
+    }
+
+    /// Supply (bytes, complete) for participating rows, None for other rows.
+    /// Emit the enclosing row, logical bytes and confidence once per footprint.
+    pub fn measure(
+        &self,
+        mut observe: impl FnMut(usize) -> Option<(u64, bool)>,
+        mut emit: impl FnMut(usize, u64, bool),
+    ) {
+        for &index in &self.unlocated {
+            if let Some((bytes, complete)) = observe(index) {
+                emit(index, bytes, complete);
+            }
+        }
+        self.visit(observe, |group, bytes, complete| {
+            emit(group[0].1, bytes, complete)
         });
-        cursor = end;
     }
-    while stack.len() > 1 {
-        finish_measurement(&mut stack);
+
+    fn visit(
+        &self,
+        mut observe: impl FnMut(usize) -> Option<(u64, bool)>,
+        mut emit: impl FnMut(&[(String, usize)], u64, bool),
+    ) {
+        let mut stack = Vec::<Measurement>::new();
+        let mut cursor = 0;
+        while let Some((path, _)) = self.located.get(cursor) {
+            while stack
+                .last()
+                .is_some_and(|parent| !path.starts_with(&self.located[parent.start].0))
+            {
+                self.finish(&mut stack, cursor, &mut emit);
+            }
+            let mut start = None;
+            let mut observed = 0;
+            let mut complete_size = None;
+            let mut conflicting = false;
+            while let Some((key, index)) = self.located.get(cursor)
+                && key == path
+            {
+                if let Some((bytes, complete)) = observe(*index) {
+                    start.get_or_insert(cursor);
+                    observed = observed.max(bytes);
+                    if complete {
+                        conflicting |= complete_size.is_some_and(|size| size != bytes);
+                        complete_size = Some(bytes);
+                    }
+                }
+                cursor += 1;
+            }
+            if let Some(start) = start {
+                stack.push(Measurement {
+                    start,
+                    observed,
+                    complete: !conflicting && complete_size == Some(observed),
+                    children: 0,
+                    overflowed: false,
+                });
+            }
+        }
+        while !stack.is_empty() {
+            self.finish(&mut stack, cursor, &mut emit);
+        }
     }
-    finish_measurement(&mut stack)
+
+    fn finish(
+        &self,
+        stack: &mut Vec<Measurement>,
+        end: usize,
+        emit: &mut impl FnMut(&[(String, usize)], u64, bool),
+    ) {
+        let frame = stack.pop().expect("nonempty measurement stack");
+        let bytes = frame.observed.max(frame.children);
+        if let Some(parent) = stack.last_mut() {
+            parent.overflowed |= frame.overflowed || parent.children.checked_add(bytes).is_none();
+            parent.children = parent.children.saturating_add(bytes);
+        } else {
+            emit(
+                &self.located[frame.start..end],
+                bytes,
+                frame.complete && !frame.overflowed && frame.observed >= frame.children,
+            );
+        }
+    }
 }
 
-fn summarize(targets: &[UntrustedTarget], indices: &[usize]) -> ProjectFootprint {
+fn summarize<'a>(
+    observe: &impl Fn(usize) -> ProjectObservation<'a>,
+    indices: Vec<usize>,
+    logical_bytes: u64,
+    complete: bool,
+) -> ProjectFootprint {
     let mut owners = BTreeMap::new();
     let mut unresolved = false;
     let mut global = false;
     let mut shared_owner = false;
-    let mut category = category(&targets[indices[0]].kind);
-    let mut logical_bytes = 0;
-    for index in indices {
-        let target = &targets[*index];
+    let mut category = category(observe(indices[0]).kind);
+    for index in &indices {
+        let target = observe(*index);
         shared_owner |= target.rule_id == crate::rules::RUST_SHARED_TARGET_RULE_DOC.id;
-        match &target.scope {
-            Scope::Project { root } => match root
+        match target.owner {
+            Some(root) => match root
                 .to_str()
                 .and_then(|_| normalize_absolute_path(root).ok())
             {
                 Some(key) => {
-                    owners.entry(key).or_insert_with(|| root.clone());
+                    owners.entry(key).or_insert_with(|| root.to_owned());
                 }
                 None => {
                     unresolved = true;
-                    owners.insert(format!("unresolved:{index}"), root.clone());
+                    owners.insert(format!("unresolved:{index}"), root.to_owned());
                 }
             },
-            Scope::Global => global = true,
+            None => global = true,
         }
-        if category != self::category(&target.kind) {
+        if category != self::category(target.kind) {
             category = FootprintCategory::Mixed;
         }
-        logical_bytes = logical_bytes.max(target.estimated_bytes);
     }
     let attribution = if unresolved || category == FootprintCategory::Mixed {
         FootprintAttribution::Unresolved
@@ -192,10 +281,10 @@ fn summarize(targets: &[UntrustedTarget], indices: &[usize]) -> ProjectFootprint
     };
     ProjectFootprint {
         owner_roots: owners.into_values().collect(),
-        target_indices: indices.to_vec(),
+        target_indices: indices,
         category,
         logical_bytes,
-        size_complete: false,
+        size_complete: attribution == FootprintAttribution::Owned && complete,
         attribution,
     }
 }

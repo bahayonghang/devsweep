@@ -48,9 +48,10 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-core/src/rules/windows_caches.rs` - closed current-user browser, editor and versioned JetBrains IDE cache discovery and temporary-entry eligibility.
 - `crates/devsweep-core/src/scan_preferences.rs` - explicit desktop scan-root validation and atomic persistence.
 - `crates/devsweep-core/src/test_support.rs` - test-only fixture helpers, including a temp dir without symlinked ancestors.
-- `crates/devsweep-core/src/project_footprints.rs` - pure per-owner logical occupancy and overlap projection over completed observations.
+- `crates/devsweep-core/src/project_footprints.rs` - shared lexical footprint index, per-owner attribution and subset lower bounds for advisories and desktop Clean.
 - `crates/devsweep-core/src/clean_advisories/` - pure project capacity advice, confidence-aware subtotals and the separate whole-GiB threshold store.
 - `crates/devsweep-core/src/filesystem/mod.rs` - shared filesystem safety and sizing interface.
+  `ProposedFile` checks result names against transaction destinations and selected move sources.
 - `crates/devsweep-core/src/filesystem/identity.rs` - lexical normalization and live file identity.
 - `crates/devsweep-core/src/filesystem/local_path.rs` - retained physical path components for verified Software and native provider commands.
 - `crates/devsweep-core/src/filesystem/containment.rs` - containment and current-executable checks.
@@ -95,7 +96,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 
 ### Five-mode core
 
-- `crates/devsweep-core/src/ai/tool_versions.rs` resolves the Windows Copilot CLI and Cursor Agent distributions and checks live occupancy. The AI plan and execute modules own digest comparison and recoverable moves.
+- `crates/devsweep-core/src/ai/tool_versions.rs` resolves the Windows Copilot CLI and Cursor Agent distributions and checks live occupancy. `ai/plan.rs` and `ai/scan.rs` provide the cancelable live preview and content/index hashing. `ai/execute.rs` compares digests and owns recoverable moves.
 
 - `crates/devsweep-core/src/analysis/largest.rs` - bounded size ranking of retained snapshot files.
 - `crates/devsweep-core/src/analysis/mod.rs` - bounded read-only Analyze walker and snapshots.

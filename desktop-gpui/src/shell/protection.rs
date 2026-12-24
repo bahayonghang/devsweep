@@ -88,14 +88,18 @@ impl Session {
         true
     }
 
+    pub(crate) fn clean_can_edit_row_protection(&self, id: &str) -> bool {
+        self.clean_can_edit_protection()
+            && !self.isolated_clean_scene()
+            && self.shell.surface() == Surface::Mode
+            && self.shell.mode() == Mode::Clean
+            && self.clean.phase() == CleanPhase::Found
+            && self.clean.row(id).is_some_and(|row| row.path.is_some())
+            && self.clean.inherited_protection(id).is_none()
+    }
+
     pub fn clean_toggle_row_protection(&mut self, id: &str) -> bool {
-        if self.shell.operation_id().is_some()
-            || self.protection.change.is_some()
-            || self.clean.native_fixture().is_some()
-            || self.shell.surface() != Surface::Mode
-            || self.shell.mode() != Mode::Clean
-            || self.clean.phase() != CleanPhase::Found
-        {
+        if !self.clean_can_edit_row_protection(id) {
             return false;
         }
         let Some(path) = self.clean.row(id).and_then(|row| row.path.clone()) else {

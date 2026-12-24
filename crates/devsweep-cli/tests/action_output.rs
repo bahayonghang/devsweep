@@ -80,7 +80,7 @@ fn root_edit_requires_a_viable_result_channel_before_creating_the_store() {
     assert!(store.exists());
 }
 
-fn refused_outputs(home: &Path, command: impl Fn() -> Command) {
+fn refused_files(home: &Path, command: impl Fn() -> Command) {
     let sentinel = home.join("existing");
     fs::write(&sentinel, b"\0sentinel\xff").unwrap();
     for (destination, code) in [
@@ -98,6 +98,10 @@ fn refused_outputs(home: &Path, command: impl Fn() -> Command) {
         );
         assert_eq!(fs::read(&sentinel).unwrap(), b"\0sentinel\xff");
     }
+}
+
+fn refused_outputs(home: &Path, command: impl Fn() -> Command) {
+    refused_files(home, &command);
     #[cfg(windows)]
     {
         let mut cmd = command();
@@ -365,6 +369,65 @@ fn clean_execute_reserves_its_journal_lock_and_required_directories() {
     assert_eq!(fs::read(cache.join("keep")).unwrap(), b"fixture");
 }
 
+#[test]
+fn clean_execute_keeps_results_outside_selected_sources_only() {
+    let dir = isolated();
+    let home = dir.path();
+    let project = home.join("project");
+    let selected = project.join("node_modules");
+    let nested = selected.join("pkg");
+    let sibling = project.join("node_modules-old");
+    let unselected = project.join(".pytest_cache");
+    for path in [&nested, &sibling, &unselected] {
+        fs::create_dir_all(path).unwrap();
+    }
+    fs::write(project.join("package.json"), "{}").unwrap();
+    fs::write(project.join("pyproject.toml"), "").unwrap();
+    let keep = nested.join("keep");
+    fs::write(&keep, b"fixture").unwrap();
+    let link = sibling.join("linked");
+    fs::hard_link(&keep, &link).unwrap();
+    let scan = cli(home)
+        .args(["clean", "scan", "--scope", "projects", "--root"])
+        .arg(&project)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    let mut doc: Value = serde_json::from_slice(&scan.stdout).unwrap();
+    let plan = &mut doc["data"]["plan"];
+    let targets = plan["targets"].as_array_mut().unwrap();
+    assert_eq!(targets.len(), 2, "{targets:?}");
+    for target in targets {
+        target["selected_by_default"] = (target["rule_id"] == "node.node_modules").into();
+    }
+    fs::write(home.join("plan"), serde_json::to_vec(plan).unwrap()).unwrap();
+    let execute = || unconfirmed_digest_action(home, "clean execute");
+    refuses_action_file(&mut execute(), &selected.join("result"));
+    refuses_action_file(execute().args(["--format", "json"]), &nested.join("result"));
+    #[cfg(windows)]
+    refuses_action_file(&mut execute(), Path::new("project/NODE_MODULES/pkg/result"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&nested, home.join("alias")).unwrap();
+        refuses_action_file(&mut execute(), Path::new("alias/result"));
+    }
+    for existing in [&selected, &keep, &link] {
+        let out = execute().arg("--output").arg(existing).output().unwrap();
+        assert_eq!(out.status.code(), Some(6), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("output_exists"));
+    }
+    for other in [sibling, unselected] {
+        let output = other.join("result");
+        let out = execute().arg("--output").arg(&output).output().unwrap();
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("stale_confirmation"));
+        assert!(!output.exists());
+    }
+    assert_eq!(fs::read(&keep).unwrap(), b"fixture");
+    assert_eq!(fs::read(&link).unwrap(), b"fixture");
+    assert!(!home.join("DevSweep/audit").exists());
+}
+
 // Never supply a matching digest, even when testing preflight on a valid plan.
 fn unconfirmed_digest_action(home: &Path, args: &str) -> Command {
     let mut cmd = cli(home);
@@ -385,7 +448,8 @@ fn ai_output_cannot_take_the_recovery_directory() {
     let home = temp.path();
     fs::create_dir(home.join("cache")).unwrap();
     let cache = home.join("cache/regen-test");
-    fs::write(&cache, b"fixture").unwrap();
+    fs::create_dir(&cache).unwrap();
+    fs::write(cache.join("keep"), b"fixture").unwrap();
     let observation = scan_ai(
         &AiScanRequest {
             provider: Some(AiProvider::Codex),
@@ -401,7 +465,12 @@ fn ai_output_cannot_take_the_recovery_directory() {
         &mut unconfirmed_digest_action(home, "clean ai execute"),
         Path::new(".devsweep-recovery"),
     );
-    assert_eq!(fs::read(cache).unwrap(), b"fixture");
+    refuses_action_file(
+        &mut unconfirmed_digest_action(home, "clean ai execute"),
+        &cache.join("result"),
+    );
+    assert!(!home.join(".devsweep-recovery").exists());
+    assert_eq!(fs::read(cache.join("keep")).unwrap(), b"fixture");
 }
 
 #[test]
@@ -448,6 +517,14 @@ fn leftover_plan() -> Value {
         "uninstall_operation_id":"fixture","selected_candidate_ids":["fixture"]})
 }
 
+fn write_inventory(home: &Path) {
+    let inventory = json!({
+        "version":1, "observed_at_unix_ms":1, "sources":[], "entries":[],
+        "fingerprint":format!("sha256:{}", "0".repeat(64))
+    });
+    fs::write(home.join("inventory"), inventory.to_string()).unwrap();
+}
+
 #[test]
 fn software_support_output_cannot_take_either_journal_or_the_shared_lock() {
     let dir = isolated();
@@ -455,17 +532,12 @@ fn software_support_output_cannot_take_either_journal_or_the_shared_lock() {
     let audit = home.join("DevSweep/audit/v1");
     fs::create_dir_all(&audit).unwrap();
     fs::write(home.join("plan"), leftover_plan().to_string()).unwrap();
-    let args = "software leftovers execute --inventory missing";
+    write_inventory(home);
+    let args = "software leftovers execute --inventory inventory";
     let execute = || unconfirmed_digest_action(home, args);
     for name in ["software.jsonl", "software.lock", "software-support.jsonl"] {
         refuses_action_file(&mut execute(), &audit.join(name));
     }
-    let other = execute()
-        .arg("--output")
-        .arg(audit.join("result"))
-        .output()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&other.stderr).contains("inventory_read_failed"));
     assert!(audit.read_dir().unwrap().next().is_none());
 }
 
@@ -510,6 +582,15 @@ fn registry_result_cannot_take_the_offline_backup() {
         )
         .args(["--format", "json"]),
         Path::new("RÉSUMÉ.JSON"),
+    );
+    #[cfg(target_os = "macos")]
+    refuses_action_file(
+        unconfirmed_digest_action(
+            home,
+            "software leftovers registry-execute --key DevSweepResidue --backup café.json",
+        )
+        .args(["--format", "json"]),
+        Path::new("cafe\u{301}.json"),
     );
     assert_eq!(fs::read(key).unwrap(), b"before");
 }
@@ -589,7 +670,7 @@ fn optimize_startup_backup_and_directory_are_not_result_files() {
 }
 
 #[test]
-fn leftover_preflight_follows_confirmation_and_plan_but_precedes_inventory_lookup() {
+fn leftover_preflight_follows_confirmation_plan_and_inventory_decoding() {
     let dir = isolated();
     let home = dir.path();
     let digest = format!("sha256:{}", "0".repeat(64));
@@ -600,7 +681,7 @@ fn leftover_preflight_follows_confirmation_and_plan_but_precedes_inventory_looku
             "leftovers",
             "execute",
             "--inventory",
-            "missing",
+            "inventory",
             "--plan",
             "plan",
             "--preview-digest",
@@ -623,6 +704,27 @@ fn leftover_preflight_follows_confirmation_and_plan_but_precedes_inventory_looku
     assert_eq!(missing.status.code(), Some(6));
     assert!(String::from_utf8_lossy(&missing.stderr).contains("inventory_read_failed"));
     assert!(!home.join("new").exists());
+    for code in ["inventory_read_failed", "invalid_software_inventory"] {
+        if code == "invalid_software_inventory" {
+            fs::write(home.join("inventory"), b"{").unwrap();
+        }
+        refused_files(home, confirmed);
+        for format in ["human", "json"] {
+            let out = confirmed()
+                .args(["--format", format])
+                .stdout(closed_pipe())
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(6), "{format}: {out:?}");
+            if format == "human" {
+                assert!(
+                    String::from_utf8_lossy(&out.stderr).contains(code),
+                    "{out:?}"
+                );
+            }
+        }
+    }
+    write_inventory(home);
     refused_outputs(home, confirmed);
 
     fs::write(&plan, b"{").unwrap();
@@ -644,14 +746,7 @@ fn action_inputs_are_decoded_before_preflight_but_no_executor_or_audit_starts() 
     let key = home.join("DevSweepResidue");
     fs::write(&key, b"before").unwrap();
     fs::write(home.join("hive"), b"fixture").unwrap();
-    fs::write(
-        home.join("inventory"),
-        serde_json::to_vec(&json!({
-            "version":1, "observed_at_unix_ms":1, "sources":[], "entries":[], "fingerprint":digest
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    write_inventory(home);
     let action = |args: &str| unconfirmed_digest_action(home, args);
     let package = |id| json!({"package_id":id, "source":"winget", "installed_version":"1", "available_version":"2"});
     let toggle = json!({"version":1,"entry_id":"fixture", "requested_enabled":false,
@@ -761,6 +856,48 @@ fn dangling_destinations_and_uninspectable_parents_do_not_create_a_store() {
                 .exists()
         );
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn analyze_result_cannot_move_with_a_selected_directory() {
+    let dir = isolated();
+    let home = dir.path();
+    let root = home.join("root");
+    let source = root.join("docs");
+    fs::create_dir_all(&source).unwrap();
+    let node = |id, parent: Option<u32>, name, count| {
+        json!({
+            "id":id, "parent_id":parent, "kind":"directory", "name":name,
+            "bytes":0, "immediate_count":count, "recursive_count":count,
+            "evidence":"complete", "warnings":[], "mtime_ms":1
+        })
+    };
+    // Deliberately unbound: even a preflight regression cannot reach a move
+    // or discover live providers through a successful identity check.
+    let plan = json!({
+        "version":2, "operation_id":"test", "selected_node_ids":[1],
+        "root_identity_sha256":"0".repeat(64),
+        "selected_bindings":[{"node_id":1,"kind":"directory","mtime_ms":1,
+            "identity_sha256":"0".repeat(64)}],
+        "snapshot":{
+            "version":1, "warnings":[], "completeness":"complete","accounted_owned_bytes":0,
+            "root":{"input":root, "volume":"unknown",
+                "normalized":devsweep_core::filesystem::project_root_key(&root).unwrap()},
+            "nodes":[node(0, None, "root", 1), node(1, Some(0), "docs", 0)]
+        }
+    });
+    fs::write(home.join("plan"), plan.to_string()).unwrap();
+    let execute = || unconfirmed_digest_action(home, "analyze trash-execute");
+    refuses_action_file(&mut execute(), &source.join("receipt"));
+    let sibling = execute()
+        .arg("--output")
+        .arg(root.join("receipt"))
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&sibling.stderr).contains("identity_unavailable"));
+    assert!(source.is_dir());
+    assert!(!home.join("DevSweep/audit").exists());
 }
 
 #[cfg(windows)]

@@ -76,13 +76,25 @@ impl ValidatedPlan {
         &self.targets
     }
 
-    /// Returns default-selected target identifiers in plan order.
-    pub fn default_selected_ids(&self) -> Vec<TargetId> {
+    fn default_selection(&self) -> impl Iterator<Item = &CleanTarget> {
         self.targets
             .iter()
-            .filter(|target| target.target.selected_by_default)
-            .map(|target| target.target.id.clone())
+            .map(ValidatedTarget::target)
+            .filter(|target| target.selected_by_default)
+    }
+
+    /// Returns default-selected target identifiers in plan order.
+    pub fn default_selected_ids(&self) -> Vec<TargetId> {
+        self.default_selection()
+            .map(|target| target.id.clone())
             .collect()
+    }
+
+    /// Check the same path-backed selection used by `clean execute`.
+    pub fn default_selection_contains(&self, output: &crate::filesystem::ProposedFile) -> bool {
+        self.default_selection()
+            .filter_map(|target| target.path.as_deref())
+            .any(|path| output.is_within(path))
     }
 
     /// Returns the canonical digest of the validated manifest.

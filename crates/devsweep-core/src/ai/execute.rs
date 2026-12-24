@@ -11,14 +11,18 @@ use sha2::{Digest, Sha256};
 use super::{
     AiClass, AiError, AiExecuteReportV1, AiPlanKind, AiPlanTarget, AiPlanV1, AiProvider,
     AiRecoveryBundle, AiRecoveryListV1, SCHEMA_EXECUTE, SCHEMA_RECOVERY, SCHEMA_RECOVERY_LIST,
-    check_cancel, hex_encode, is_real_dir, normalize_home,
+    check_cancel, hex_encode, is_real_dir, normalize_home, scan::HashError,
 };
-use crate::{execution::TrashRunner, filesystem::ProposedFile, process::CancelObserver};
+use crate::{
+    execution::TrashRunner,
+    filesystem::ProposedFile,
+    process::{CancelObserver, NoopCancelObserver},
+};
 
 const RECOVERY_DIR: &str = ".devsweep-recovery";
 
 impl AiPlanV1 {
-    /// Check only destinations known before execution. Bundle IDs are generated
+    /// Check sources and destinations known before execution. Bundle IDs are generated
     /// at dispatch; neither this check nor the saved plan grants authority.
     pub fn execution_requires_path(&self, output: &ProposedFile) -> bool {
         let home = Path::new(&self.home);
@@ -26,7 +30,11 @@ impl AiPlanV1 {
             AiPlanKind::Cleanup => {
                 !self.targets.is_empty()
                     && self.class != AiClass::Worktree
-                    && output.conflicts_with(&home.join(RECOVERY_DIR))
+                    && (output.conflicts_with(&home.join(RECOVERY_DIR))
+                        || self.targets.iter().any(|target| {
+                            super::plan::resolve_inside(home, &target.relative_path)
+                                .is_ok_and(|source| output.is_within(&source))
+                        }))
             }
             AiPlanKind::Restore => self.targets.iter().any(|target| {
                 super::plan::resolve_inside(home, &target.relative_path)
@@ -121,7 +129,7 @@ pub fn recovery_list(home: &Path) -> Result<AiRecoveryListV1, AiError> {
 pub fn restore_plan(home: &Path, bundle_id: &str) -> Result<AiPlanV1, AiError> {
     let home = require_home(home)?;
     let bundle = load_bundle(&home, bundle_id)?;
-    verify_bundle(&bundle)?;
+    verify_bundle(&bundle, &NoopCancelObserver)?;
     let bundle_id = bundle.manifest.id.clone();
     Ok(AiPlanV1 {
         schema: super::SCHEMA_PLAN.to_string(),
@@ -141,14 +149,17 @@ pub fn restore_plan(home: &Path, bundle_id: &str) -> Result<AiPlanV1, AiError> {
     })
 }
 
-pub(crate) fn live_bundle_hash(plan: &AiPlanV1) -> Result<String, AiError> {
+pub(super) fn live_bundle_hash(
+    plan: &AiPlanV1,
+    cancel: &dyn CancelObserver,
+) -> Result<String, AiError> {
     let home = PathBuf::from(&plan.home);
     let bundle_id = plan
         .bundle_id
         .as_deref()
         .ok_or_else(|| AiError::usage("invalid_plan", "restore plan is missing its bundle"))?;
     let bundle = load_bundle(&home, bundle_id)?;
-    verify_bundle(&bundle)?;
+    verify_bundle(&bundle, cancel)?;
     if (plan.provider.versions_only() || bundle.manifest.provider.versions_only())
         && !(plan.provider == bundle.manifest.provider
             && plan.class == bundle.manifest.class
@@ -159,15 +170,22 @@ pub(crate) fn live_bundle_hash(plan: &AiPlanV1) -> Result<String, AiError> {
     Ok(bundle.manifest.content_sha256)
 }
 
-pub(crate) fn restore_index(plan: &AiPlanV1) -> Result<String, AiError> {
+pub(super) fn restore_index(
+    plan: &AiPlanV1,
+    cancel: &dyn CancelObserver,
+) -> Result<String, AiError> {
     let home = PathBuf::from(&plan.home);
-    let bundle_hash = live_bundle_hash(plan)?;
+    let bundle_hash = live_bundle_hash(plan, cancel)?;
     let mut state = String::from("absent");
     for target in &plan.targets {
+        check_cancel(cancel)?;
         let destination = super::plan::resolve_inside(&home, &target.relative_path)?;
         if destination.exists() {
-            state = recovery_hash(plan.provider, &destination)
-                .unwrap_or_else(|_| "unreadable".to_string());
+            state = match recovery_hash(plan.provider, &destination, cancel) {
+                Ok(hash) => hash,
+                Err(HashError::Canceled) => return Err(AiError::canceled()),
+                Err(HashError::Refused(_)) => "unreadable".to_string(),
+            };
         }
     }
     let mut hasher = Sha256::new();
@@ -263,11 +281,15 @@ fn recheck_version(
     ))
 }
 
-fn recovery_hash(provider: AiProvider, path: &Path) -> Result<String, &'static str> {
+fn recovery_hash(
+    provider: AiProvider,
+    path: &Path,
+    cancel: &dyn CancelObserver,
+) -> Result<String, HashError> {
     if provider.versions_only() {
-        super::scan::version_hash(path)
+        super::scan::version_hash(path, cancel)
     } else {
-        super::scan::content_hash(path)
+        super::scan::content_hash(path, cancel)
     }
 }
 
@@ -278,7 +300,7 @@ fn execute_restore(plan: &AiPlanV1) -> Result<AiExecuteReportV1, AiError> {
         .as_deref()
         .ok_or_else(|| AiError::usage("invalid_plan", "restore plan is missing its bundle"))?;
     let bundle = load_bundle(&home, bundle_id)?;
-    verify_bundle(&bundle)?;
+    verify_bundle(&bundle, &NoopCancelObserver)?;
     for target in &plan.targets {
         if target.content_sha256 != bundle.manifest.content_sha256 {
             return Err(restore_refused());
@@ -329,9 +351,10 @@ fn write_bundle(
             format!("recovery bundle was not durable: {error}"),
         )
     })?;
-    let content_sha256 = recovery_hash(plan.provider, source).map_err(|_| {
-        AiError::failed("bundle_write_failed", "failed to hash the recovery payload")
-    })?;
+    let content_sha256 =
+        recovery_hash(plan.provider, source, &NoopCancelObserver).map_err(|_| {
+            AiError::failed("bundle_write_failed", "failed to hash the recovery payload")
+        })?;
     if plan.provider.versions_only() && content_sha256 != target.content_sha256 {
         return Err(AiError::stale(
             "changed_identity",
@@ -356,7 +379,10 @@ fn write_bundle(
     let payload = partial.path.join("payload");
     copy_payload(source, &payload)?;
     if plan.provider.versions_only()
-        && recovery_hash(plan.provider, &payload).ok().as_ref() != Some(&content_sha256)
+        && recovery_hash(plan.provider, &payload, &NoopCancelObserver)
+            .ok()
+            .as_ref()
+            != Some(&content_sha256)
     {
         return Err(AiError::stale(
             "changed_identity",
@@ -582,7 +608,7 @@ fn load_bundle(home: &Path, bundle_id: &str) -> Result<LoadedBundle, AiError> {
     })
 }
 
-fn verify_bundle(bundle: &LoadedBundle) -> Result<(), AiError> {
+fn verify_bundle(bundle: &LoadedBundle, cancel: &dyn CancelObserver) -> Result<(), AiError> {
     if bundle.manifest.provider.versions_only() {
         if !super::tool_versions::valid_relative(
             bundle.manifest.provider,
@@ -602,9 +628,15 @@ fn verify_bundle(bundle: &LoadedBundle) -> Result<(), AiError> {
     if !kind_matches {
         return Err(restore_refused());
     }
-    let hash = recovery_hash(bundle.manifest.provider, &bundle.payload).map_err(|_| {
-        AiError::unavailable("source_unavailable", "recovery payload is unavailable")
-    })?;
+    let hash =
+        recovery_hash(bundle.manifest.provider, &bundle.payload, cancel).map_err(|error| {
+            match error {
+                HashError::Canceled => AiError::canceled(),
+                HashError::Refused(_) => {
+                    AiError::unavailable("source_unavailable", "recovery payload is unavailable")
+                }
+            }
+        })?;
     if hash != bundle.manifest.content_sha256 {
         return Err(restore_refused());
     }

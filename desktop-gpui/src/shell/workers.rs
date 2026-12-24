@@ -151,9 +151,17 @@ type TestSpawn = Box<
         + Send,
 >;
 
+struct PendingAiPreview {
+    task: TaskId,
+    cancel: Arc<FlagCancelObserver>,
+    work: Box<dyn FnOnce(Arc<FlagCancelObserver>) -> JobResult + Send>,
+    queued: Instant,
+}
+
 #[derive(Default)]
 pub(super) struct Workers {
     running: Vec<Running>,
+    next_ai_preview: Option<PendingAiPreview>,
     polling: bool,
     #[cfg(test)]
     spawn: Option<TestSpawn>,
@@ -265,14 +273,50 @@ impl Session {
     ) -> bool {
         let cancel = Arc::new(FlagCancelObserver::new());
         self.clean_cancel = Some(cancel.clone());
-        self.start_worker(
-            TaskId {
-                kind,
-                generation: id,
-            },
-            cancel,
-            move |cancel| JobResult::Clean(work(cancel)),
-        )
+        let task = TaskId {
+            kind,
+            generation: id,
+        };
+        let run = move |cancel| JobResult::Clean(work(cancel));
+        if kind == Kind::AiPreview && self.ai_reader_running() {
+            // A retired read may still be in a filesystem call. Keep just the
+            // latest request, not a thread per selection edit waiting on it.
+            self.workers.next_ai_preview = Some(PendingAiPreview {
+                task,
+                cancel,
+                work: Box::new(run),
+                queued: Instant::now(),
+            });
+            return true;
+        }
+        self.start_worker(task, cancel, run)
+    }
+
+    fn ai_reader_running(&self) -> bool {
+        self.workers
+            .running
+            .iter()
+            .any(|worker| worker.task.kind == Kind::AiPreview)
+    }
+
+    fn poll_queued_ai_preview(&mut self, now: Instant) -> bool {
+        let Some(next) = self.workers.next_ai_preview.take() else {
+            return false;
+        };
+        if !next.task.current(self) {
+            return false;
+        }
+        if next.cancel.is_cancel_requested() {
+            self.fail_task(next.task, Fault::Canceled);
+        } else if now.duration_since(next.queued) >= WORKER_DEADLINE {
+            self.fail_task(next.task, Fault::TimedOut);
+        } else if self.ai_reader_running() {
+            self.workers.next_ai_preview = Some(next);
+            return false;
+        } else {
+            return !self.start_worker(next.task, next.cancel, next.work);
+        }
+        true
     }
 
     fn start_worker(
@@ -387,6 +431,7 @@ impl Session {
                 applied += 1;
             }
         }
+        applied += usize::from(self.poll_queued_ai_preview(now));
         if !self.workers_pending() {
             self.workers.polling = false;
         }
@@ -424,6 +469,9 @@ impl Session {
     }
 
     pub(super) fn finish_workers(&mut self) {
+        if self.workers.next_ai_preview.take().is_some() {
+            self.retire_ai_preview();
+        }
         for worker in &self.workers.running {
             if !worker.task.kind.writes() {
                 worker.cancel.request_cancel();

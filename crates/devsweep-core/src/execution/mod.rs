@@ -224,6 +224,23 @@ pub enum OutcomeStatus {
     },
 }
 
+impl OutcomeStatus {
+    const CANCELED_BEFORE_START: &'static str = "canceled before action started";
+
+    /// The executor stopped before dispatching this target, not just after
+    /// receiving a cancellation request while an action was already underway.
+    pub fn is_canceled_before_start(&self) -> bool {
+        matches!(self, Self::Skipped { reason } if reason == Self::CANCELED_BEFORE_START)
+    }
+
+    /// A cancellation skip, with the existing serialized reason.
+    pub fn canceled_before_start() -> Self {
+        Self::Skipped {
+            reason: Self::CANCELED_BEFORE_START.to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// Detailed result for one selected cleanup target.
@@ -756,10 +773,9 @@ where
                 .as_ref()
                 .is_some_and(|flag| flag.is_cancel_requested())
             {
-                let message = "canceled before action started".to_string();
                 report.record_outcome(
                     validated_target.target(),
-                    OutcomeStatus::Skipped { reason: message },
+                    OutcomeStatus::canceled_before_start(),
                 );
                 on_progress(ExecutionProgress {
                     completed: report.succeeded + report.failed + report.skipped,
@@ -769,7 +785,7 @@ where
                     message: "canceled".to_string(),
                 });
                 // Remaining targets are not started once cancel is observed.
-                halt_reason = Some("canceled before action started");
+                halt_reason = Some(OutcomeStatus::CANCELED_BEFORE_START);
                 break;
             }
 
@@ -2587,6 +2603,12 @@ mod tests {
         assert_eq!(report.attempted, 2);
         assert_eq!(report.skipped, 2);
         assert_eq!(report.outcomes.len(), 2);
+        assert!(
+            report
+                .outcomes
+                .iter()
+                .all(|outcome| outcome.status.is_canceled_before_start())
+        );
     }
 
     #[test]
