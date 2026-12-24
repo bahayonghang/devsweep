@@ -100,7 +100,10 @@ pub(super) enum CleanCommand {
     Scan(CleanScanCommand),
     /// Create a saved cleanup plan from an observation.
     Plan(CleanPlanCommand),
-    /// Preview a saved cleanup plan and calculate its live digest.
+    /// Preview only the selected targets in a saved plan and calculate its live digest.
+    #[command(
+        after_help = "No cleanup runs. Check verified bytes, the partial lower bound and the number of targets with unknown size.\n\nExamples:\n  devsweep clean preview --plan plan.json\n  devsweep clean preview --plan plan.json --format json"
+    )]
     Preview(PlanPresentationCommand),
     /// Execute a saved cleanup plan after explicit confirmation.
     Execute(PlanExecutionCommand),
@@ -2027,6 +2030,12 @@ pub(super) fn chinese_help_for(args: &[std::ffi::OsString]) -> Option<String> {
         help.push_str(constraint);
         help.push('\n');
     }
+    if path == ["clean", "preview"] {
+        help.push_str(
+            "\n预览不执行清理。请核对已核实字节数、部分测量下界和大小未知的目标数。\n\
+             \n示例：\n  devsweep clean preview --plan plan.json\n  devsweep clean preview --plan plan.json --format json\n",
+        );
+    }
     Some(help)
 }
 
@@ -2062,7 +2071,7 @@ fn chinese_command_description(path: &[String]) -> &'static str {
         "clean" => "检查和规划文件系统清理。",
         "clean scan" => "扫描项目与全局清理目标。",
         "clean plan" => "根据观察文档创建保存的清理计划。",
-        "clean preview" => "实时预览保存的清理计划并计算摘要。",
+        "clean preview" => "只预览已保存计划中的已选目标，并计算实时摘要。",
         "clean execute" => "在明确确认后执行保存的清理计划。",
         "clean roots" => "管理已保存的项目扫描根。",
         "clean roots list" => "列出根目录状态和未覆盖的建议。",
