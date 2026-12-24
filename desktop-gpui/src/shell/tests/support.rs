@@ -145,6 +145,87 @@ fn support_latency() {
     }
 }
 
+#[test]
+#[ignore = "release footprint and exit observation, one isolated process per arm"]
+fn support_resources() {
+    let Some(root) = isolated_support("support_resources") else {
+        return;
+    };
+    let queued = match env::var("DEVSWEEP_SUPPORT_ARM").as_deref() {
+        Ok("queued") => true,
+        Ok("inline") => false,
+        _ => panic!("choose inline or queued"),
+    };
+    support_audit(&root);
+    SUPPORT_DELAY_MS.store(150, Ordering::Relaxed);
+    let mut session = Session::launch(PreferenceFiles::from_env().unwrap());
+    if queued {
+        session.enable_background_jobs();
+    }
+    let started = Instant::now();
+    session.open_menu_item(3);
+    if queued {
+        session.dispatch_queued();
+    } else {
+        let read = session.take_jobs().pop().unwrap().run();
+        assert!(session.apply_job(read));
+    }
+    session.set_search_query("moved".into());
+    let feedback = started.elapsed();
+    if queued {
+        finish(&mut session);
+    }
+    assert!(
+        session
+            .support_rows()
+            .iter()
+            .any(|row| row.contains("moved-43"))
+    );
+    let read_done = started.elapsed();
+    session.open_settings();
+    session.set_text_scale(125);
+    let save = Instant::now();
+    session.save_settings().unwrap();
+    session.dispatch_queued();
+    let submitted = save.elapsed();
+    if queued {
+        finish(&mut session);
+    }
+    assert!(!session.settings_dirty());
+    let saved = save.elapsed();
+    println!(
+        "measure_pid={} queued={queued} first_input_us={} read_done_us={} submit_us={} saved_us={} read_jobs=1 save_jobs=1",
+        std::process::id(),
+        feedback.as_micros(),
+        read_done.as_micros(),
+        submitted.as_micros(),
+        saved.as_micros()
+    );
+    // An inline reader cannot service Exit before it returns. For the queued
+    // reader this measures the actual exit cancellation + join, not a timeout.
+    session.open_menu_item(3);
+    let exit = Instant::now();
+    if queued {
+        session.dispatch_queued();
+    } else {
+        let read = session.take_jobs().pop().unwrap().run();
+        assert!(session.apply_job(read));
+    }
+    assert_eq!(session.request_window_close(false), WindowClose::Exit);
+    let join = Instant::now();
+    session.finish_workers();
+    assert!(!session.workers_pending());
+    if queued {
+        assert!(matches!(session.shell.history_error, Some(Fault::Canceled)));
+    }
+    println!(
+        "queued={queued} exit_including_pending_read_us={} cancel_join_us={} idle_mail={}",
+        exit.elapsed().as_micros(),
+        join.elapsed().as_micros(),
+        session.drain_mail().applied
+    );
+}
+
 #[cfg(windows)]
 pub(in crate::shell) fn doctor() -> devsweep_core::doctor::DoctorReport {
     use devsweep_core::doctor::{CheckStatus, DoctorCheck, DoctorReport};
