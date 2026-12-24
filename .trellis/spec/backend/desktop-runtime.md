@@ -277,6 +277,7 @@ Software, Status and Optimize keep actions outside the scrollable evidence reade
 Windows test binaries expose two ignored full-window tests. Set `DEVSWEEP_REVIEW_RECEIPT=scene:en:dark:125:expected_dispatches` and `DEVSWEEP_CONFIRM_WINDOW=720x560` (or `720x820`, `1240x560`, `1240x820`). Use `en` or `zh`, `light` or `dark`, and `100`, `110` or `125`. Run one test per process with `--ignored --nocapture --test-threads=1`. Close the window to check the dispatch count.
 
 - `native_maintenance_review_receipt`: `catalogue`, `single`, `refused`, `mixed`, `cancel`, `settings`. Confirming `mixed` dispatches three synthetic operations. In `cancel`, confirm then stop during the first task within 120 seconds. Only the first task dispatches.
+  In `catalogue`, check **Broken startup entries** alone or after **Flush DNS cache**, then choose **Review plan**. Expect `Danger` for either preview, compared with `Primary` in `single` and `settings`. Close without confirming for zero dispatches, or confirm for one or two synthetic calls respectively. A skipped removal must not mark the batch destructive.
 - `native_long_host_review_receipt`: `picker` or `host`. Selecting a directory only prepares a review. A confirmed move dispatches once to the counting adapter.
 
 These sessions use no preference files, tray or startup probes. They keep the native material and use isolated adapters, not host maintenance or software executors.

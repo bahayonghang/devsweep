@@ -203,6 +203,13 @@ pub struct CleanRow {
 }
 
 impl CleanRow {
+    fn target<'a>(&self, plan: Option<&'a UntrustedPlan>) -> Option<&'a UntrustedTarget> {
+        plan?
+            .targets
+            .get(self.plan_index as usize)
+            .filter(|target| target.id.as_str() == self.id)
+    }
+
     /// Returns whether the row can enter a cleanup selection.
     pub fn selectable(&self) -> bool {
         self.recycle_eligible && !self.inspect_only
@@ -649,6 +656,7 @@ pub struct CleanWorkbench {
     groups: Vec<CleanGroup>,
     group_index: HashMap<String, usize>,
     footprints: Footprints,
+    recommended: CleanCapacity,
     projects: projection::ProjectTotals,
     by_project: bool,
     partial_report: bool,
@@ -690,6 +698,7 @@ impl CleanWorkbench {
             groups: Vec::new(),
             group_index: HashMap::new(),
             footprints: Footprints::default(),
+            recommended: CleanCapacity::default(),
             projects: projection::ProjectTotals::default(),
             by_project: false,
             partial_report: false,
@@ -791,11 +800,7 @@ impl CleanWorkbench {
     }
 
     pub fn target(&self, row: &CleanRow) -> Option<&UntrustedTarget> {
-        self.plan
-            .as_ref()?
-            .targets
-            .get(row.plan_index as usize)
-            .filter(|target| target.id.as_str() == row.id)
+        row.target(self.plan.as_deref())
     }
 
     pub fn show_overview(&mut self) {
@@ -858,20 +863,10 @@ impl CleanWorkbench {
         self.selected_scope == CleanScope::All && self.effective_scope == Some(CleanScope::Project)
     }
     pub fn capacity(&self) -> CleanCapacity {
-        self.groups
-            .iter()
-            .fold(CleanCapacity::default(), |mut total, group| {
-                total.merge(group.capacity);
-                total
-            })
+        self.footprints.capacity
     }
     pub fn recommended_capacity(&self) -> CleanCapacity {
-        self.groups
-            .iter()
-            .fold(CleanCapacity::default(), |mut total, group| {
-                total.merge(group.recommended);
-                total
-            })
+        self.recommended
     }
     pub fn selected_capacity(&self) -> CleanCapacity {
         *self.estimate.get_or_init(|| {
@@ -918,24 +913,7 @@ impl CleanWorkbench {
                 self.group_index.insert(id.clone(), index);
             }
         }
-        self.footprints.measure(
-            &self.rows,
-            |_| true,
-            |row, bytes, complete| {
-                self.groups[self.group_index[&row.id]]
-                    .capacity
-                    .add(bytes, complete);
-            },
-        );
-        self.footprints.measure(
-            &self.rows,
-            |row| row.selected_by_default && !blocked.contains(&row.id),
-            |row, bytes, complete| {
-                self.groups[self.group_index[&row.id]]
-                    .recommended
-                    .add(bytes, complete);
-            },
-        );
+        self.measure_categories(&blocked);
         self.order_for_review();
     }
     pub fn toggle_group(&mut self, id: &str) {
@@ -3253,6 +3231,36 @@ mod tests {
     }
 
     #[test]
+    fn clean_category_recommendations_overlap_without_inflating_report_or_selection() {
+        let mut parent = test_row("cache", 30);
+        parent.selected_by_default = true;
+        let mut child = test_row("cache/tests", 7);
+        child.kind = TargetKind::TestCache;
+        child.selected_by_default = true;
+        let mut other = test_row("other", 5);
+        other.kind = TargetKind::TestCache;
+        let mut workbench = CleanWorkbench::new();
+        workbench.install_rows_for_test(vec![parent, child, other]);
+
+        let tests = workbench.group_for_row("cache/tests").unwrap();
+        assert_eq!(tests.capacity.bytes, 12);
+        assert_eq!(tests.recommended.bytes, 7);
+        assert_eq!(workbench.recommended_capacity().bytes, 30);
+        workbench.select_matching();
+        assert_eq!(workbench.selected_capacity().bytes, 35);
+        workbench.filter("tests");
+        let mut mapped = CleanCapacity::default();
+        workbench.map_footprints(|_, bytes, complete| mapped.add(bytes, complete));
+        assert_eq!(mapped.bytes, 7);
+        workbench.toggle_ignored("cache");
+        assert_eq!(workbench.recommended_capacity().bytes, 7);
+        assert_eq!(workbench.selected_capacity().bytes, 12);
+        assert_eq!(workbench.capacity().bytes, 35);
+        let tests = workbench.group_for_row("cache/tests").unwrap();
+        assert_eq!(tests.capacity.bytes, 12);
+    }
+
+    #[test]
     fn clean_groups_cache_subtotals_tri_state_and_review_only_authority() {
         let mut workbench = CleanWorkbench::new();
         let mut a = test_row("a", 10);
@@ -3557,7 +3565,20 @@ mod tests {
         };
         assert_eq!(workbench.project_capacity(root).unwrap().partial, 100 << 20);
         assert_eq!(workbench.shared_capacity().unwrap().bytes, 400 << 20);
+
+        workbench.toggle_grouping();
+        let python = workbench.group_for_row("fixture-4").unwrap();
+        assert_eq!(python.ids.len(), 2);
+        assert_eq!(python.capacity.bytes, 150 << 20);
+        assert_eq!(python.capacity.incomplete, 0);
+        let rust = workbench.group_for_row("fixture-3").unwrap();
+        assert_eq!(rust.capacity.bytes, 410 << 20);
+        assert_eq!(rust.capacity.partial, 10 << 20);
         assert_eq!(workbench.capacity().bytes, 550 << 20);
+        assert_eq!(workbench.capacity().partial, 100 << 20);
+        let mut mapped = CleanCapacity::default();
+        workbench.map_footprints(|_, bytes, complete| mapped.add(bytes, complete));
+        assert_eq!(mapped, workbench.capacity());
         assert_eq!(workbench.selected_count(), 0);
         workbench.select_matching();
         assert_eq!(workbench.selected_capacity().bytes, 150 << 20);

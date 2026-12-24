@@ -5,7 +5,8 @@ use std::fmt::Write;
 use devsweep_core::{
     filesystem::project_root_key,
     model::{
-        CleanupIntent, Evidence, ScanCoverageStatus, ScanReport, ScanTotals, Scope, UntrustedTarget,
+        CleanupIntent, Evidence, ScanCoverageStatus, ScanReport, ScanTotals, Scope,
+        SizingWarningKind, UntrustedTarget,
     },
 };
 use serde_json::{Value, json};
@@ -287,11 +288,20 @@ fn append_evidence(text: &mut String, locale: Locale, target: &UntrustedTarget) 
         .unwrap();
     }
     for warning in &target.sizing_warnings {
+        let key = match warning.kind {
+            SizingWarningKind::Canceled => "clean.v1.review.warning.canceled",
+            SizingWarningKind::EntryBudgetExhausted => "clean.v1.review.warning.entry_limit",
+            SizingWarningKind::MetadataUnavailable => "clean.v1.review.warning.metadata",
+            SizingWarningKind::ReparseSafetyUnverified => "clean.v1.review.warning.reparse",
+            SizingWarningKind::MaxDepthReached => "clean.v1.review.warning.depth_limit",
+            SizingWarningKind::DirectoryReadFailed => "clean.v1.review.warning.directory",
+            SizingWarningKind::DirectoryEntryReadFailed => "clean.v1.review.warning.entry",
+            SizingWarningKind::PathUnresolved => "clean.v1.review.warning.path",
+        };
         write!(
             text,
-            "\n  {} ({:?}): {}",
-            human_message(locale, "clean.v1.review.warning"),
-            warning.kind,
+            "\n  {}{}",
+            human_message(locale, key),
             sanitize_terminal_data(&warning.detail)
         )
         .unwrap();
