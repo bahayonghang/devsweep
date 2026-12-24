@@ -152,22 +152,27 @@ impl AnalyzeBoard {
     }
 
     /// The range uses the currently displayed order, including size-ranked files.
-    pub fn range(&mut self, id: u32, order: &[u32]) {
+    pub fn range(&mut self, id: u32, order: &[u32]) -> bool {
         let start = self
             .anchor
             .and_then(|anchor| order.iter().position(|item| *item == anchor));
         let end = order.iter().position(|item| *item == id);
-        if let (Some(start), Some(end)) = (start, end) {
-            self.checked.clear();
-            for &candidate in &order[start.min(end)..=start.max(end)] {
-                if self.eligible(candidate) {
-                    self.checked.insert(candidate);
-                }
-            }
-            self.selection = Some(id);
-        } else {
-            self.select(id);
+        let Some(end) = end else { return false };
+        let start = start.unwrap_or_else(|| {
+            self.anchor = Some(id);
+            end
+        });
+        self.selection = Some(id);
+        let next = order[start.min(end)..=start.max(end)]
+            .iter()
+            .copied()
+            .filter(|candidate| self.eligible(*candidate))
+            .collect::<BTreeSet<_>>();
+        if self.checked == next {
+            return false;
         }
+        self.checked = next;
+        true
     }
 
     /// Count overlapping directories once when displaying selected logical bytes.

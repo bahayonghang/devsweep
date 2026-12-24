@@ -924,6 +924,7 @@ impl ShellView {
                 }
                 AnalyzeNodeKind::Reparse => t.category(5),
             };
+            let drillable = child.kind == AnalyzeNodeKind::Directory;
             let (w, h) = (rect.width, rect.height);
             let mut tile = div()
                 .id(gpui::ElementId::named_usize("analyze-tile", id as usize))
@@ -947,7 +948,7 @@ impl ShellView {
                 .hover(|s| s.border_color(rgb(t.ink)))
                 .keyboard_focus(t)
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                    this.analyze_node_click(id, event, false, cx);
+                    this.analyze_node_click(id, event, drillable, cx);
                 }));
             tile = self.analyze_menu_target(tile, t, (id, true), host, cx);
             if w >= 54.0 * text_scale && h >= 22.0 * text_scale {
@@ -1295,6 +1296,7 @@ impl ShellView {
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.session.analyze_show_largest(show);
+                                    this.paging.request_focus = true;
                                     cx.notify();
                                 },
                             ))
@@ -1310,7 +1312,7 @@ impl ShellView {
                                 ButtonKind::Ghost,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.session.analyze_go_up();
+                                this.paging.request_focus = this.session.analyze_go_up();
                                 cx.notify();
                             })),
                         )

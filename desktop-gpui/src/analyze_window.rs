@@ -93,7 +93,7 @@ impl AnalyzeWindow {
         Self::from_snapshot(snapshot)
     }
 
-    fn from_snapshot(snapshot: AnalyzeSnapshotV1) -> Result<Self, String> {
+    pub(crate) fn from_snapshot(snapshot: AnalyzeSnapshotV1) -> Result<Self, String> {
         let board = AnalyzeBoard::new(snapshot.nodes.clone());
         let parent_id = snapshot.root_node().map(|node| node.id).unwrap_or(0);
         let largest = devsweep_core::analysis::largest_analyze_files(
@@ -262,26 +262,23 @@ impl AnalyzeWindow {
         }
     }
 
-    /// Moves the list parent when `id` is a directory. File ids stay selected.
+    /// Changing the displayed folder never changes the recycle selection.
     pub fn drill(&mut self, id: u32) -> bool {
-        let kind = self
-            .snapshot
-            .nodes
-            .iter()
-            .find(|node| node.id == id)
-            .map(|node| node.kind);
-        let Some(kind) = kind else {
+        if !self
+            .board
+            .node(id)
+            .is_some_and(|node| node.kind == devsweep_core::analysis::AnalyzeNodeKind::Directory)
+        {
             return false;
-        };
-        self.select(id);
+        }
         self.largest_active = false;
-        if kind == devsweep_core::analysis::AnalyzeNodeKind::Directory {
+        if self.parent_id != id {
             self.parent_id = id;
             self.folder = Projection::folder(&self.board, id);
-            true
-        } else {
-            false
         }
+        self.board
+            .focus_node(self.folder.ids.first().copied().unwrap_or(id));
+        true
     }
 
     #[must_use]
@@ -303,22 +300,21 @@ impl AnalyzeWindow {
 
     #[must_use]
     pub fn breadcrumb(&self) -> String {
+        self.display_path(self.parent_id)
+    }
+
+    /// Observation only. Never pass this display string to reveal or recycle.
+    pub fn display_path(&self, id: u32) -> String {
         let mut names = Vec::new();
-        let mut cursor = self.board.list_selection().or(Some(self.parent_id));
-        let mut guard = 0;
-        while let Some(id) = cursor {
-            let Some(node) = self.snapshot.nodes.iter().find(|node| node.id == id) else {
-                break;
-            };
-            names.push(node.name.clone());
-            cursor = node.parent_id;
-            guard += 1;
-            if guard > self.snapshot.nodes.len() {
-                break;
-            }
+        let mut cursor = self.board.node(id);
+        while let Some(node) = cursor {
+            let Some(parent) = node.parent_id else { break };
+            names.push(&node.name);
+            cursor = self.board.node(parent);
         }
-        names.reverse();
-        names.join(" / ")
+        let mut path = PathBuf::from(&self.snapshot.root.normalized);
+        path.extend(names.into_iter().rev());
+        crate::ui::display_path(&path)
     }
 
     #[must_use]
@@ -375,10 +371,7 @@ impl AnalyzeWindow {
     }
 
     pub fn show_largest(&mut self, largest: bool) {
-        if self.largest_active != largest {
-            self.largest_active = largest;
-            self.cancel_recycle();
-        }
+        self.largest_active = largest;
     }
 
     pub fn largest_active(&self) -> bool {
@@ -390,8 +383,12 @@ impl AnalyzeWindow {
     }
 
     pub fn toggle(&mut self, id: u32) {
-        self.board.toggle(id);
-        self.cancel_recycle();
+        if self.board.eligible(id) {
+            self.board.toggle(id);
+            self.cancel_recycle();
+        } else {
+            self.board.focus_node(id);
+        }
     }
 
     pub fn extend_range(&mut self, id: u32) {
@@ -400,8 +397,11 @@ impl AnalyzeWindow {
         } else {
             &self.folder
         };
-        self.board.range(id, &order.ids);
-        self.cancel_recycle();
+        if !self.board.eligible(id) {
+            self.board.focus_node(id);
+        } else if self.board.range(id, &order.ids) {
+            self.cancel_recycle();
+        }
     }
 
     pub fn explain(&mut self, id: u32) {
@@ -426,10 +426,14 @@ impl AnalyzeWindow {
     }
 
     pub fn select(&mut self, id: u32) {
+        if !self.board.eligible(id)
+            || (self.board.checked_count() == 1 && self.board.is_checked(id))
+        {
+            self.board.focus_node(id);
+            return;
+        }
         self.board.select_from_list(id);
-        self.recycle_line = None;
-        self.recycle_plan = None;
-        self.recycle_digest = None;
+        self.cancel_recycle();
     }
 
     #[must_use]

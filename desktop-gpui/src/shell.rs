@@ -4,6 +4,8 @@
 //! authority. A completion applies only when its operation id is still current
 //! and has not been canceled.
 
+#[cfg(test)]
+mod analyze_navigation;
 mod confirmation;
 mod optimize_batch;
 mod workers;
@@ -1252,6 +1254,7 @@ pub struct Session {
     pub(crate) diagnostics_job: Option<u64>,
     pub(crate) diagnostics_copied: bool,
     notices: Vec<StoreName>,
+    #[cfg(test)]
     analyze_board: Option<AnalyzeBoard>,
     analyze_window: Option<AnalyzeWindow>,
     status_panel: Option<StatusPanel>,
@@ -1650,6 +1653,7 @@ impl Session {
             root_notice: None,
             protection_blocked: loaded.protection_blocked,
             notices,
+            #[cfg(test)]
             analyze_board: None,
             analyze_window: None,
             status_panel: None,
@@ -2027,17 +2031,21 @@ impl Session {
         self.clean.set_notice(notice);
     }
 
+    #[cfg(test)]
     pub fn set_analyze_board(&mut self, board: Option<AnalyzeBoard>) {
         self.analyze_board = board;
     }
 
     pub fn analyze_board(&self) -> Option<&AnalyzeBoard> {
-        self.analyze_board.as_ref()
+        #[cfg(test)]
+        if self.analyze_window.is_none() {
+            return self.analyze_board.as_ref();
+        }
+        self.analyze_window.as_ref().map(AnalyzeWindow::board)
     }
 
     pub fn analyze_face_line(&self) -> Option<String> {
-        self.analyze_board
-            .as_ref()
+        self.analyze_board()
             .and_then(AnalyzeBoard::selected_face_line)
     }
 
@@ -2120,20 +2128,8 @@ impl Session {
                     self.software_close_related();
                     self.software_review.cancel_review(self.locale());
                 }
-                if mode_before == Mode::Analyze
-                    && let Some(id) = self
-                        .shell
-                        .focused_row(mode_before)
-                        .and_then(|id| id.parse().ok())
-                {
-                    // A navigation key moves the list/treemap highlight, not the
-                    // checked set used to build a recycle preview.
-                    if let Some(window) = self.analyze_window.as_mut() {
-                        window.focus_node(id);
-                    }
-                    if let Some(board) = self.analyze_board.as_mut() {
-                        board.focus_node(id);
-                    }
+                if mode_before == Mode::Analyze {
+                    self.sync_analyze_focus();
                 }
                 return;
             }
@@ -2346,7 +2342,7 @@ impl Session {
         }
         if self.shell.mode() == Mode::Analyze && self.analyze_window.is_some() {
             self.analyze_window = None;
-            self.analyze_board = None;
+            self.shell.clear_row_selection(Mode::Analyze);
             self.shell
                 .set_row_ids(Mode::Analyze, self.analyze_root_ids());
             return true;
@@ -2410,38 +2406,30 @@ impl Session {
         let locale = self.locale();
         let selected = self
             .shell
-            .selection(Mode::Analyze)
+            .focused_row(Mode::Analyze)
+            .or_else(|| {
+                self.shell
+                    .visible_row_ids(Mode::Analyze)
+                    .first()
+                    .map(String::as_str)
+            })
             .and_then(|id| id.parse::<u32>().ok());
+        if let Some(id) = selected
+            && self.analyze_drill(id)
+        {
+            return;
+        }
         let Some(window) = self.analyze_window.as_mut() else {
             return;
         };
-        if window.board().checked_count() <= 1
-            && let Some(id) = selected.or_else(|| window.child_ids().first().copied())
+        if window.board().checked_count() == 0
+            && let Some(id) = selected
         {
-            if window.board().node(id).is_some_and(|node| {
-                node.kind == devsweep_core::analysis::AnalyzeNodeKind::Directory
-            }) {
-                window.drill(id);
-                let ids = window.child_ids().iter().map(u32::to_string).collect();
-                self.shell.set_row_ids(Mode::Analyze, ids);
-                self.analyze_board = Some(window.board().clone());
-                return;
-            }
-            if window.board().list_selection() != Some(id) {
-                window.select(id);
-            }
+            window.select(id);
         }
         if window.recycle_digest().is_none() && window.preview_selected(locale).is_ok() {
             self.preview_generation = self.preview_generation.wrapping_add(1);
         }
-        let board = window.board().clone();
-        let chosen = window.board().list_selection();
-        if selected.is_none()
-            && let Some(id) = chosen
-        {
-            self.shell.select(Mode::Analyze, id.to_string());
-        }
-        self.analyze_board = Some(board);
     }
 
     fn status_enter(&mut self) {
@@ -2521,10 +2509,16 @@ impl Session {
         if self.shell.mode() != mode || self.shell.surface() != Surface::Mode {
             return;
         }
-        self.select_mode_row(mode, id);
-        if mode == Mode::Analyze {
-            self.sync_analyze_board_selection();
+        let id = id.into();
+        if mode == Mode::Analyze
+            && let Ok(node) = id.parse()
+        {
+            if !self.analyze_drill(node) {
+                self.analyze_select(node);
+            }
+            return;
         }
+        self.select_mode_row(mode, id);
         self.activate_mode_enter();
     }
 
@@ -2584,7 +2578,23 @@ impl Session {
     }
 
     pub fn focus_visible_row(&mut self, id: &str) -> bool {
-        self.shell.focus_visible_row(self.shell.mode(), id)
+        let mode = self.shell.mode();
+        let changed = self.shell.focus_visible_row(mode, id);
+        if changed && mode == Mode::Analyze {
+            self.sync_analyze_focus();
+        }
+        changed
+    }
+
+    fn sync_analyze_focus(&mut self) {
+        if let Some(id) = self
+            .shell
+            .focused_row(Mode::Analyze)
+            .and_then(|id| id.parse().ok())
+            && let Some(window) = self.analyze_window.as_mut()
+        {
+            window.focus_node(id);
+        }
     }
 
     pub fn workbench_review_lines(&self) -> &[String] {
@@ -2711,8 +2721,10 @@ impl Session {
 
     /// Selects one snapshot node in both the list and the treemap.
     pub fn analyze_select(&mut self, id: u32) {
-        self.shell.select(Mode::Analyze, id.to_string());
-        self.sync_analyze_board_selection();
+        if let Some(window) = self.analyze_window.as_mut() {
+            self.shell.select(Mode::Analyze, id.to_string());
+            window.select(id);
+        }
     }
 
     pub fn analyze_mark(&mut self, id: u32, extend: bool) {
@@ -2725,14 +2737,12 @@ impl Session {
             window.toggle(id);
         }
         self.shell.select(Mode::Analyze, id.to_string());
-        self.analyze_board = Some(window.board().clone());
     }
 
     pub fn analyze_context_focus(&mut self, id: u32) {
         if let Some(window) = self.analyze_window.as_mut() {
             window.focus_node(id);
             self.shell.select(Mode::Analyze, id.to_string());
-            self.analyze_board = Some(window.board().clone());
         }
     }
 
@@ -2743,13 +2753,43 @@ impl Session {
     }
 
     pub fn analyze_show_largest(&mut self, active: bool) {
-        if let Some(window) = self.analyze_window.as_mut() {
+        if let Some(window) = self.analyze_window.as_mut()
+            && window.largest_active() != active
+        {
+            let focus = window.board().list_selection();
             window.show_largest(active);
-            self.shell.set_row_ids(
-                Mode::Analyze,
-                window.child_ids().iter().map(u32::to_string).collect(),
-            );
+            self.install_analyze_rows(focus);
         }
+    }
+
+    fn install_analyze_rows(&mut self, focus: Option<u32>) {
+        let Some(window) = self.analyze_window.as_mut() else {
+            return;
+        };
+        let ids = window.child_ids();
+        let focus = focus
+            .filter(|id| ids.contains(id))
+            .or_else(|| ids.first().copied());
+        self.shell.clear_row_selection(Mode::Analyze);
+        self.shell
+            .set_row_ids(Mode::Analyze, ids.iter().map(u32::to_string).collect());
+        if let Some(id) = focus {
+            self.shell.select(Mode::Analyze, id.to_string());
+            window.focus_node(id);
+        } else {
+            window.focus_node(window.parent_id());
+        }
+    }
+
+    fn analyze_drill(&mut self, id: u32) -> bool {
+        let Some(window) = self.analyze_window.as_mut() else {
+            return false;
+        };
+        if window.largest_active() || !window.drill(id) {
+            return false;
+        }
+        self.install_analyze_rows(None);
+        true
     }
 
     pub fn analyze_notice(&self) -> Option<&str> {
@@ -2759,12 +2799,11 @@ impl Session {
     /// True when the list shows a folder below the scan root.
     pub fn analyze_can_go_up(&self) -> bool {
         self.analyze_window.as_ref().is_some_and(|window| {
-            window
-                .snapshot()
-                .nodes
-                .iter()
-                .find(|node| node.id == window.parent_id())
-                .is_some_and(|node| node.parent_id.is_some())
+            !window.largest_active()
+                && window
+                    .board()
+                    .node(window.parent_id())
+                    .is_some_and(|node| node.parent_id.is_some())
         })
     }
 
@@ -2774,21 +2813,13 @@ impl Session {
             return false;
         };
         let current = window.parent_id();
-        let Some(up) = window
-            .snapshot()
-            .nodes
-            .iter()
-            .find(|node| node.id == current)
-            .and_then(|node| node.parent_id)
-        else {
+        let Some(up) = window.board().node(current).and_then(|node| node.parent_id) else {
             return false;
         };
-        window.drill(up);
-        let ids = window.child_ids().iter().map(|id| id.to_string()).collect();
-        self.analyze_board = Some(window.board().clone());
-        self.shell.set_row_ids(Mode::Analyze, ids);
-        self.shell.select(Mode::Analyze, current.to_string());
-        self.sync_analyze_board_selection();
+        if window.largest_active() || !window.drill(up) {
+            return false;
+        }
+        self.install_analyze_rows(Some(current));
         true
     }
 
@@ -2801,7 +2832,6 @@ impl Session {
         };
         let ok = window.preview_selected(locale).is_ok();
         self.preview_generation = self.preview_generation.wrapping_add(1);
-        self.analyze_board = Some(window.board().clone());
         ok
     }
 
@@ -2883,12 +2913,8 @@ impl Session {
     fn install_analyze_result(&mut self, result: Result<AnalyzeWindow, String>) -> bool {
         match result {
             Ok(window) => {
-                let ids = window
-                    .child_ids()
-                    .into_iter()
-                    .map(|id| id.to_string())
-                    .collect();
-                self.analyze_board = Some(window.board().clone());
+                self.shell.clear_row_selection(Mode::Analyze);
+                let ids = window.child_ids().iter().map(u32::to_string).collect();
                 self.analyze_window = Some(window);
                 self.analyze_notice = None;
                 self.shell.set_row_ids(Mode::Analyze, ids);
@@ -2898,26 +2924,6 @@ impl Session {
                 self.analyze_notice = Some(error);
                 false
             }
-        }
-    }
-
-    fn sync_analyze_board_selection(&mut self) {
-        let Some(selected) = self
-            .shell
-            .selection(Mode::Analyze)
-            .and_then(|id| id.parse::<u32>().ok())
-        else {
-            return;
-        };
-        if let Some(window) = self.analyze_window.as_mut() {
-            if window.board().list_selection() == Some(selected)
-                && window.board().checked_count() == usize::from(window.board().eligible(selected))
-                && window.board().eligible(selected) == window.board().is_checked(selected)
-            {
-                return;
-            }
-            window.select(selected);
-            self.analyze_board = Some(window.board().clone());
         }
     }
 
@@ -4722,10 +4728,14 @@ impl Session {
             Mode::Status => false,
         };
         let start = self.shell.row_window_start(mode);
-        active
+        let changed = active
             && self
                 .shell
-                .set_row_window_start(mode, start.saturating_add_signed(delta))
+                .set_row_window_start(mode, start.saturating_add_signed(delta));
+        if changed && mode == Mode::Analyze {
+            self.sync_analyze_focus();
+        }
+        changed
     }
 
     pub fn hidden_selection_count(&self) -> usize {
