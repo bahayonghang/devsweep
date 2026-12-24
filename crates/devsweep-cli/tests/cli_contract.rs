@@ -800,6 +800,30 @@ fn history_totals_known_and_legacy_unknown_moves_are_localized() {
 }
 
 #[test]
+fn clean_preview_help_explains_selection_and_gives_read_only_examples() {
+    for (language, selection, lower_bound) in [
+        ("en", "selected targets", "lower bound"),
+        ("zh-CN", "已选目标", "下界"),
+    ] {
+        let output = devsweep(&["--language", language, "clean", "preview", "--help"]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let help = stdout(&output);
+        assert!(
+            help.contains(selection) && help.contains(lower_bound),
+            "{help}"
+        );
+        assert!(
+            help.contains("devsweep clean preview --plan plan.json\n"),
+            "{help}"
+        );
+        assert!(
+            help.contains("devsweep clean preview --plan plan.json --format json"),
+            "{help}"
+        );
+    }
+}
+
+#[test]
 fn history_help_includes_the_status_audit_domain() {
     let output = devsweep(&["history", "list", "--help"]);
     assert!(output.status.success());

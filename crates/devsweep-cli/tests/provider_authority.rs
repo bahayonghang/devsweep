@@ -283,6 +283,41 @@ impl Fixture {
 }
 
 #[test]
+fn preview_marks_owner_commands_irreversible_without_dispatch_or_audit() {
+    let fixture = Fixture::new("uv", "uv 0.9.0", None);
+    let plan = fixture.plan("uv.cache.clean");
+    let digest = fixture.preview(&plan);
+    for (language, command, trash) in [
+        ("en", "Owner command (irreversible)", "Move to Recycle Bin"),
+        ("zh-CN", "工具清理命令（不可撤销）", "移入回收站"),
+    ] {
+        let output = fixture.run(&[
+            "--language",
+            language,
+            "clean",
+            "preview",
+            "--plan",
+            plan.to_str().unwrap(),
+        ]);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains(command) && !text.contains(trash), "{text}");
+        assert!(
+            text.contains("uv.cache.clean") && text.contains(&digest),
+            "{text}"
+        );
+    }
+    assert!(!fixture.bin.join("invoked.json").exists());
+    assert!(
+        !fixture
+            .home
+            .join("AppData/Local/DevSweep/audit/v1/clean.jsonl")
+            .exists()
+    );
+    assert!(fixture.root.join("cache warning 空格/sentinel").is_file());
+}
+
+#[test]
 fn standard_native_providers_roundtrip_and_preserve_cache_sentinels() {
     for (name, version, script, rule) in [
         (

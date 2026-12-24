@@ -120,6 +120,19 @@ fn global_scan_game_and_shader_leaves_require_selection_and_explain_cost() {
             );
             assert_eq!(preview.status.code(), Some(0));
         }
+        let preview = run(
+            language,
+            &[
+                "--language",
+                language,
+                "clean",
+                "preview",
+                "--plan",
+                temp.path().join("reviewed.json").to_str().unwrap(),
+            ],
+        );
+        let text = String::from_utf8(preview.stdout).unwrap();
+        assert!(preview.status.success() && text.contains(cost), "{text}");
         if let Some(previous) = &first {
             assert_eq!(rows, previous);
         } else {
