@@ -705,7 +705,7 @@ impl ShellView {
                         ui::muted(t, text.clone())
                             .id(ElementId::Name(id.clone()))
                             .accessibility_id(id)
-                            .role(gpui::Role::Label)
+                            .role(gpui::Role::ListItem)
                             .aria_label(text)
                     }),
                 ))
