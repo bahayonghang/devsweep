@@ -88,6 +88,16 @@ document has no cleanup plan, `clean` rejects it as an observation or plan.
 Use Analyze to understand capacity; use `clean scan` to create a reviewable
 cleanup observation.
 
+On the desktop, **Folder** pages through every retained child, 48 at a time.
+**Largest files** ranks up to 100 retained files of at least 100 MiB across
+the snapshot, not just the open folder. The treemap draws up to 60 positive
+sizes from the active view. Area is relative to the sum of those sizes, not
+free space or a whole-drive total. “At least” marks a lower bound. Use the
+list for zero, unknown and omitted items. A partial snapshot may omit paths
+entirely. Moving focus, turning pages and opening folders leave checks alone.
+A Clean-managed item starts a new Clean review without carrying over a
+selection, plan or approval.
+
 `software inventory --format json` is likewise not a Clean plan. Software
 selection uses `software plan --inventory FILE --select SOFTWARE_ID --output FILE`.
 

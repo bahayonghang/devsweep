@@ -131,9 +131,39 @@ pub fn traffic_totals(network: &NetworkV1) -> (u64, u64) {
         })
 }
 
-/// The measured value of a group, if it has one.
+/// The transport ID isn't a new point on any chart. Compare the sample
+/// time first so ordinary deliveries never walk all the metric groups.
+pub(crate) fn same_observation(a: &StatusSnapshotV1, b: &StatusSnapshotV1) -> bool {
+    a.sampled_at_unix_ms == b.sampled_at_unix_ms
+        && a.sample_window_ms == b.sample_window_ms
+        && a.logical_processor_count == b.logical_processor_count
+        && a.cpu == b.cpu
+        && a.memory == b.memory
+        && a.gpu == b.gpu
+        && a.power == b.power
+        && a.host == b.host
+        && a.thermal == b.thermal
+        && a.volumes == b.volumes
+        && a.disk_activity == b.disk_activity
+        && a.network == b.network
+        && a.processes == b.processes
+        && a.unsupported_capabilities == b.unsupported_capabilities
+}
+
+pub fn stale<T>(availability: &AvailabilityV1<T>) -> bool {
+    matches!(
+        availability,
+        AvailabilityV1::Available { age_ms, .. } | AvailabilityV1::Partial { age_ms, .. }
+            if *age_ms >= devsweep_core::status::STALE_SAMPLE_AGE_MS
+    )
+}
+
+/// A current reading. Old counters must not become observations or peaks.
 #[must_use]
 pub fn value_of<T>(availability: &AvailabilityV1<T>) -> Option<&T> {
+    if stale(availability) {
+        return None;
+    }
     match availability {
         AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. } => {
             Some(value)
@@ -277,8 +307,7 @@ pub fn trend_segments(
 pub struct StatusPanel {
     main_visible: bool,
     tray_visible: bool,
-    /// The user paused sampling on the main panel. Entering the panel again
-    /// clears it, so every visit starts sampling.
+    /// Pausing belongs to the current visit, not to HWND visibility.
     paused: bool,
     running: bool,
     sensor_line: Option<String>,
@@ -301,10 +330,11 @@ impl StatusPanel {
     }
 
     pub fn set_main_visible(&mut self, visible: bool) {
-        if visible && !self.main_visible {
-            self.paused = false;
-        }
         self.main_visible = visible;
+    }
+
+    pub fn main_visible(&self) -> bool {
+        self.main_visible
     }
 
     pub fn set_tray_visible(&mut self, visible: bool) {
@@ -612,18 +642,15 @@ pub fn sustained_cpu_label(since: u64, sample_ms: u64, locale: crate::copy::Loca
 /// Filtered and sorted process rows shared by the text projection and the
 /// process table. A displayed PID is not a kill request.
 #[must_use]
-pub fn sorted_processes(
-    snapshot: &devsweep_core::status::StatusSnapshotV1,
+pub fn sorted_processes<'a>(
+    snapshot: &'a StatusSnapshotV1,
     query: &str,
     sort: ProcessSort,
-) -> Vec<devsweep_core::status::ProcessV1> {
-    use devsweep_core::status::AvailabilityV1;
-    let (AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. }) =
-        &snapshot.processes
-    else {
+) -> Vec<&'a devsweep_core::status::ProcessV1> {
+    let Some(value) = value_of(&snapshot.processes) else {
         return Vec::new();
     };
-    let mut rows = value.items.clone();
+    let mut rows: Vec<_> = value.items.iter().collect();
     let query = query.to_lowercase();
     if !query.is_empty() {
         rows.retain(|row| {
@@ -670,25 +697,23 @@ pub fn process_count_line(
     snapshot: &devsweep_core::status::StatusSnapshotV1,
     visible: usize,
 ) -> Option<String> {
-    use crate::copy::Locale;
-    use devsweep_core::status::AvailabilityV1;
-    let (AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. }) =
-        &snapshot.processes
-    else {
-        return None;
-    };
+    use crate::copy::{Locale, pick};
+    let value = value_of(&snapshot.processes)?;
     let shown = visible.min(100);
     let returned = value.returned_count;
     let enumerated = value.enumerated_count;
+    let lower = if enumerated >= value.enumeration_ceiling {
+        pick(locale, "at least ", "至少 ")
+    } else {
+        ""
+    };
     Some(match locale {
-        Locale::En if value.truncated_by_limit || value.budget_exhausted => format!(
-            "Showing {shown} of {returned} sampled rows. {enumerated} processes were running; the sample kept {returned}."
-        ),
-        Locale::En => format!("Showing {shown} of {returned} sampled processes."),
-        Locale::ZhCn if value.truncated_by_limit || value.budget_exhausted => format!(
-            "显示 {shown} / {returned} 行采样。运行中的进程有 {enumerated} 个，本次采样保留了 {returned} 个。"
-        ),
-        Locale::ZhCn => format!("显示 {shown} / {returned} 个采样进程。"),
+        Locale::En => {
+            format!("System: {lower}{enumerated} processes · Sample: {returned} · Showing: {shown}")
+        }
+        Locale::ZhCn => {
+            format!("系统进程：{lower}{enumerated} 个 · 本次采样：{returned} 个 · 显示：{shown} 个")
+        }
     })
 }
 
@@ -732,21 +757,14 @@ impl ProcessPick {
 
     /// The same process in a later sample, if it is still listed.
     #[must_use]
-    pub fn find(
+    pub fn find<'a>(
         &self,
-        snapshot: &devsweep_core::status::StatusSnapshotV1,
-    ) -> Option<devsweep_core::status::ProcessV1> {
-        use devsweep_core::status::AvailabilityV1;
-        let (AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. }) =
-            &snapshot.processes
-        else {
-            return None;
-        };
-        value
+        snapshot: &'a StatusSnapshotV1,
+    ) -> Option<&'a devsweep_core::status::ProcessV1> {
+        value_of(&snapshot.processes)?
             .items
             .iter()
             .find(|row| row.pid == self.pid && row.name == self.name)
-            .cloned()
     }
 }
 
@@ -761,7 +779,6 @@ pub fn process_explanation(
 ) -> Vec<String> {
     use crate::copy::{Locale, pick};
     use crate::ui::bytes;
-    use devsweep_core::status::AvailabilityV1;
 
     let class = match process_class(&row.name) {
         ProcessClass::Critical => pick(
@@ -799,14 +816,9 @@ pub fn process_explanation(
         Locale::ZhCn => format!("CPU：本次采样占一个逻辑核心的 {:.1}%。", cores * 100.0),
     };
 
-    let total = match &snapshot.memory {
-        AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. }
-            if value.total_bytes > 0 =>
-        {
-            Some(value.total_bytes)
-        }
-        _ => None,
-    };
+    let total = value_of(&snapshot.memory)
+        .map(|memory| memory.total_bytes)
+        .filter(|&bytes| bytes > 0);
     let private = bytes(row.private_bytes);
     let memory = match (locale, total) {
         (Locale::En, Some(total)) => format!(
@@ -1021,9 +1033,10 @@ mod tests {
         assert!(!panel.record_live_sample(&snapshot));
         assert_eq!(panel.trends(), &before);
 
-        // Entering the panel again clears the pause.
+        // Restoring a minimized window preserves a deliberate pause.
         panel.set_main_visible(true);
-        assert!(!panel.paused());
+        assert!(panel.paused());
+        panel.set_paused(false);
         assert!(panel.record_live_sample(&snapshot));
         assert_eq!(panel.trends().len(), TREND_CAPACITY);
         assert_eq!(
@@ -1114,6 +1127,155 @@ mod tests {
     }
 
     #[test]
+    fn status_replay_has_one_clock_and_only_wakes_current_readers() {
+        use crate::shell::StatusRefresh::{Main, None as Idle, Tray};
+        let mut session = Session::unbacked();
+        session.show_mode(Mode::Status);
+        session.install_status_replay(fixture_snapshot(), false);
+        session.status_set_main_visible(true);
+        let generation = session.take_status_poll_request().unwrap();
+        assert_eq!(session.status_update(), Main);
+        for _ in 0..40 {
+            assert_eq!(session.status_update(), Idle);
+        }
+        session.status_set_tray_visible(true);
+        session.status_replay_step();
+        assert_eq!(session.status_update(), Main);
+        session.status_pause();
+        session.status_replay_step();
+        assert_eq!(session.status_update(), Tray);
+        assert_eq!(session.status_trends().unwrap().len(), 2);
+        assert_eq!(
+            TrendMetric::Cpu.reading(session.status_main_snapshot().unwrap()),
+            Some(91.0)
+        );
+        assert_eq!(
+            TrendMetric::Cpu.reading(session.status_snapshot().unwrap()),
+            Some(12.5)
+        );
+        session.status_set_main_visible(false);
+        session.status_replay_step();
+        assert_eq!(session.status_update(), Tray);
+        assert_eq!(session.status_subscription_starts(), 1);
+        session.status_set_tray_visible(false);
+        assert!(!session.status_poll_current(generation));
+        assert_eq!(session.status_subscription_stops(), 1);
+        session.status_set_main_visible(true);
+        assert!(session.status_paused());
+        assert_eq!(session.take_status_poll_request(), None);
+        session.status_resume();
+        let resumed = session.take_status_poll_request().unwrap();
+        assert_ne!(resumed, generation);
+        session.status_replay_end();
+        assert_eq!(session.status_update(), Main);
+        assert!(!session.status_poll_current(resumed));
+        for _ in 0..10 {
+            session.status_set_main_visible(true);
+            assert!(session.status_live_fault().is_some());
+            assert_eq!(session.take_status_poll_request(), None);
+        }
+        session.status_resume();
+        assert!(session.status_live_fault().is_none());
+        assert_eq!(session.status_update(), Main);
+        session.status_set_main_visible(false);
+        assert_eq!(session.status_subscription_starts(), 3);
+        assert_eq!(session.status_subscription_stops(), 3);
+        session.status_replay_report();
+    }
+    #[test]
+    fn status_replay_routes_only_visible_updates_over_forty_polls() {
+        use crate::shell::StatusRefresh;
+        for (scene, main, tray, paused, ticking, expected) in [
+            ("live", true, false, false, true, (10, 0)),
+            ("fixed", true, false, false, false, (1, 0)),
+            ("both", true, true, false, true, (10, 0)),
+            ("tray", false, true, false, true, (0, 10)),
+            ("paused+tray", true, true, true, true, (0, 10)),
+            ("paused", true, false, true, true, (0, 0)),
+            ("hidden", false, false, false, true, (0, 0)),
+        ] {
+            let mut session = Session::unbacked();
+            session.show_mode(Mode::Status);
+            session.install_status_replay(fixture_snapshot(), ticking);
+            if paused {
+                session.status_pause();
+            }
+            session.status_set_main_visible(main);
+            session.status_set_tray_visible(tray);
+            let mut counts = (0, 0);
+            let started = std::time::Instant::now();
+            let generation = session.take_status_poll_request();
+            for _ in 0..40 {
+                if generation.is_some_and(|g| session.status_poll_current(g)) {
+                    match session.status_update() {
+                        StatusRefresh::Main => counts.0 += 1,
+                        StatusRefresh::Tray => counts.1 += 1,
+                        StatusRefresh::None => {}
+                    }
+                }
+            }
+            println!(
+                "scene={scene} slots=40 elapsed_ns={}",
+                started.elapsed().as_nanos()
+            );
+            session.status_replay_report();
+            assert_eq!(counts, expected, "{scene}");
+            assert_eq!(
+                session.status_trends().unwrap().len(),
+                if paused { 0 } else { counts.0 + counts.1 }
+            );
+            if ticking && counts != (0, 0) {
+                assert_eq!(
+                    TrendMetric::Cpu.reading(session.status_snapshot().unwrap()),
+                    Some(91.0)
+                );
+            }
+            session.status_set_tray_visible(false);
+            session.status_set_main_visible(false);
+            assert_eq!(
+                session.status_subscription_starts(),
+                session.status_subscription_stops()
+            );
+        }
+    }
+    #[test]
+    fn changing_only_the_observation_id_keeps_the_newest_id_without_a_frame() {
+        let mut session = Session::unbacked();
+        session.status_set_main_visible(true);
+        let mut sample = fixture_snapshot();
+        assert!(session.status_receive_live(sample.clone()));
+        sample.snapshot_id = "same-observation".to_owned();
+        assert!(!session.status_receive_live(sample.clone()));
+        assert_eq!(
+            session.status_snapshot().unwrap().snapshot_id,
+            "same-observation"
+        );
+        assert_eq!(session.status_trends().unwrap().len(), 1);
+        sample.sampled_at_unix_ms += 1000;
+        assert!(session.status_receive_live(sample));
+        assert_eq!(session.status_trends().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn repeated_delivery_does_not_wake_views_or_displace_the_peak() {
+        let mut session = Session::unbacked();
+        session.status_set_main_visible(true);
+        session.status_set_tray_visible(true);
+        let mut sample = fixture_snapshot();
+        set_cpu(&mut sample, 9100);
+        assert!(session.status_receive_live(sample.clone()));
+        sample.sampled_at_unix_ms += 1000;
+        set_cpu(&mut sample, 1250);
+        assert!(session.status_receive_live(sample.clone()));
+        for _ in 0..TREND_CAPACITY {
+            assert!(!session.status_receive_live(sample.clone()));
+        }
+        let trend = session.status_trends().unwrap().get(TrendMetric::Cpu);
+        assert_eq!(trend.samples(), [Some(91.0), Some(12.5)]);
+        assert_eq!(trend.peak(), Some(91.0));
+    }
+
+    #[test]
     fn a_paused_status_trend_stays_frozen_while_the_tray_receives_new_readings() {
         let mut session = Session::unbacked();
         session.show_mode(Mode::Status);
@@ -1133,6 +1295,23 @@ mod tests {
         assert_eq!(session.status_subscription_starts(), 1);
         assert_eq!(session.status_subscription_stops(), 0);
 
+        session.status_set_main_visible(false);
+        session.status_set_main_visible(true);
+        assert!(
+            session.status_paused(),
+            "restoring does not unpause the page"
+        );
+        assert_eq!(
+            session.status_main_snapshot().unwrap().snapshot_id,
+            "snapshot-fixture"
+        );
+        session.status_resume();
+        assert_eq!(
+            session.status_main_snapshot().unwrap().snapshot_id,
+            "tray-while-paused"
+        );
+        assert_eq!(session.status_subscription_starts(), 1);
+        session.status_set_main_visible(false);
         session.status_set_tray_visible(false);
         assert_eq!(session.status_subscription_stops(), 1);
     }
@@ -1153,8 +1332,10 @@ mod tests {
             1,
             "a later render does not start a second sampler"
         );
-        for _ in 0..3 {
-            session.status_receive_live(fixture_snapshot());
+        for i in 0..3 {
+            let mut sample = fixture_snapshot();
+            sample.sampled_at_unix_ms += i * 1000;
+            session.status_receive_live(sample);
         }
         assert_eq!(session.status_trends().map(StatusTrends::len), Some(3));
 
@@ -1460,7 +1641,7 @@ mod tests {
         }
         .find(&snapshot)
         .expect("listed");
-        let lines = process_explanation(Locale::En, &busy, &snapshot);
+        let lines = process_explanation(Locale::En, busy, &snapshot);
         let text = lines.join("\n");
         assert!(text.contains("Not on DevSweep's protected list"), "{text}");
         assert!(text.contains("about 2.3 logical cores"), "{text}");
@@ -1482,7 +1663,7 @@ mod tests {
         }
         .find(&snapshot)
         .expect("listed");
-        let zh = process_explanation(Locale::ZhCn, &core, &snapshot).join("\n");
+        let zh = process_explanation(Locale::ZhCn, core, &snapshot).join("\n");
         assert!(zh.contains("Windows 核心进程"), "{zh}");
         assert!(zh.contains("一个逻辑核心的 15.0%"), "{zh}");
 
@@ -1495,7 +1676,7 @@ mod tests {
 
         assert_eq!(
             process_count_line(Locale::En, &snapshot, 3).as_deref(),
-            Some("Showing 3 of 3 sampled processes.")
+            Some("System: 3 processes · Sample: 3 · Showing: 3")
         );
         let mut truncated = snapshot.clone();
         if let AvailabilityV1::Available { value, .. } = &mut truncated.processes {
@@ -1504,19 +1685,19 @@ mod tests {
         }
         let line = process_count_line(Locale::ZhCn, &truncated, 2).expect("count");
         assert!(
-            line.contains("显示 2 / 3") && line.contains("212"),
+            line.contains("显示：2") && line.contains("采样：3") && line.contains("212"),
             "{line}"
         );
 
         let mut session = Session::unbacked();
-        session.status_toggle_process(&busy);
+        session.status_toggle_process(busy);
         assert_eq!(session.status_picked_process().map(|p| p.pid), Some(4242));
-        session.status_toggle_process(&busy);
+        session.status_toggle_process(busy);
         assert!(
             session.status_picked_process().is_none(),
             "a second pick closes"
         );
-        session.status_toggle_process(&core);
+        session.status_toggle_process(core);
         session.status_clear_process();
         assert!(session.status_picked_process().is_none());
     }

@@ -212,6 +212,340 @@ fn terminal_inventory_b_survives_late_a_and_an_empty_icon_receipt() {
 }
 
 #[test]
+#[ignore = "Release measurement: scan and preview 128 synthetic AI caches, no execution"]
+fn ai_review_latency() {
+    let home = crate::clean_ai::isolated_ai_review_home();
+    for i in 0..128 {
+        std::fs::write(home.join(format!("cache/regen-bench-{i:03}")), [42; 8192]).unwrap();
+    }
+    let mut session = Session::unbacked();
+    assert!(session.clean_ai_open());
+    let scan = Instant::now();
+    assert!(session.clean_ai_scan_home(home.clone()));
+    let scan_feedback = scan.elapsed();
+    flush(&mut session);
+    let scanned = scan.elapsed();
+    session.clean_set_search("bench-");
+    for page in 0..3 {
+        if page > 0 {
+            assert!(session.scroll_rows(48));
+        }
+        for id in session.shell().visible_row_ids(Mode::Clean).to_vec() {
+            assert!(session.clean_click_row(&id));
+        }
+    }
+    assert_eq!(session.clean_ai().selected_count(), 128);
+    let preview = Instant::now();
+    assert!(session.clean_ai_preview());
+    let feedback = preview.elapsed();
+    let pending = session.workers_pending();
+    flush(&mut session);
+    let ready = preview.elapsed();
+    assert_eq!(session.clean_ai().preview().unwrap().count, 128);
+    let checks = Instant::now();
+    for _ in 0..10_000 {
+        assert!(std::hint::black_box(&session).confirmation().is_some());
+    }
+    let checks = checks.elapsed();
+    assert!(session.clean_ai_edit_preview());
+    let cancel = Instant::now();
+    assert!(session.clean_ai_preview());
+    let requested = session.clean_request_cancel();
+    flush(&mut session);
+    eprintln!(
+        "scan_feedback={scan_feedback:?} scan={scanned:?} preview_feedback={feedback:?} pending={pending} preview={ready:?} ready_checks_10000={checks:?} cancel_requested={requested} cancel_total={:?}",
+        cancel.elapsed()
+    );
+    assert!(pending && requested);
+    assert!(session.confirmation().is_none());
+    assert!(home.join("cache/regen-bench-127").is_file());
+    crate::clean::cleanup(&home);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Full native AI receipt. Use only the isolated fake tray and adapter."]
+fn ai_native_window() {
+    use crate::clean::classify_explicit_ai_review_home;
+    use std::env;
+    assert_eq!(
+        env::var("DEVSWEEP_NATIVE_CONFIRM_RECEIPT").as_deref(),
+        Ok("ai")
+    );
+    let options = env::var("DEVSWEEP_AI_SCENE").unwrap();
+    let mut parts = options.split(':');
+    let mut session = Session::unbacked();
+    session.set_locale(match parts.next().unwrap() {
+        "en" => Locale::En,
+        "zh" => Locale::ZhCn,
+        _ => panic!("language"),
+    });
+    session.set_theme(match parts.next().unwrap() {
+        "light" => DesktopTheme::Light,
+        "dark" => DesktopTheme::Dark,
+        "system" => DesktopTheme::System,
+        _ => panic!("theme"),
+    });
+    session.set_text_scale(match parts.next().unwrap() {
+        "100" => 100,
+        "110" => 110,
+        "125" => 125,
+        _ => panic!("text scale"),
+    });
+    let home = crate::clean_ai::isolated_ai_review_home();
+    for i in 0..97 {
+        std::fs::write(
+            home.join(format!("cache/regen-临时目录-项目-人工智能-{i:03}")),
+            [i; 2048],
+        )
+        .unwrap();
+    }
+    let value = match parts.next().unwrap() {
+        "unset" => None,
+        "refused" => Some(std::ffi::OsStr::new("relative/path")),
+        "ready" => Some(home.as_os_str()),
+        _ => panic!("scene"),
+    };
+    assert!(parts.next().is_none());
+    let adapter = Arc::new(crate::clean::RecordingAiTrash::new(home.clone()));
+    session.ai_trash = Some(adapter.clone());
+    session.ai_window = true;
+    session.draft.close_to_tray = false;
+    assert!(session.open_ai_with(classify_explicit_ai_review_home(value, &env::temp_dir())));
+    crate::view::run(session);
+    assert_eq!(
+        std::fs::read(home.join("cache/regen-a/data.bin")).unwrap(),
+        b"cache-bytes-a"
+    );
+    eprintln!(
+        "AI synthetic adapter calls={} paths={:?}",
+        adapter.call_count(),
+        adapter.paths()
+    );
+    crate::clean::cleanup(&home);
+}
+
+#[test]
+fn ai_slow_confirm_is_single_use_and_recovery_is_read_only() {
+    let home = crate::clean_ai::isolated_ai_review_home();
+    let (started, wait_started) = mpsc::channel();
+    let (release, wait_release) = mpsc::channel();
+    let adapter =
+        Arc::new(crate::clean::RecordingAiTrash::new(home.clone()).pause(started, wait_release));
+    let mut session = Session::unbacked();
+    session.ai_trash = Some(adapter.clone());
+    assert!(session.clean_ai_open());
+    assert!(session.clean_ai_scan_home(home.clone()));
+    flush(&mut session);
+    session.clean_set_search("regen-a");
+    assert!(session.clean_ai_select_matches(true));
+    let original = home.join("cache/regen-a/data.bin");
+    let bytes = std::fs::read(&original).unwrap();
+    assert!(session.clean_ai_preview());
+    flush(&mut session);
+    let ticket = session.confirmation().unwrap();
+    assert!(session.confirm(ticket));
+    wait_started
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(!session.confirm(ticket));
+    assert!(!session.clean_ai_close());
+    assert_eq!(session.request_window_close(false), WindowClose::Wait);
+    session.clean_request_cancel();
+    assert_eq!(session.clean_ai().phase(), AiSubviewPhase::Cleaning);
+    release.send(()).unwrap();
+    flush(&mut session);
+    assert_eq!(adapter.paths(), [std::path::PathBuf::from("cache/regen-a")]);
+    assert_eq!(
+        session.clean_ai().notice(),
+        Some(CleanOutcomeNotice::TrashReported)
+    );
+    assert!(!session.confirm(ticket));
+    assert!(session.clean_ai_refresh_recovery());
+    flush(&mut session);
+    let [bundle] = session.clean_ai().recovery() else {
+        panic!("expected one actual bundle")
+    };
+    let id = bundle.id.clone();
+    assert!(session.clean_ai_restore_plan(&id));
+    flush(&mut session);
+    assert!(session.clean_ai().planned_restore().is_some());
+    assert_eq!(
+        session.clean_ai().notice(),
+        Some(CleanOutcomeNotice::TrashReported)
+    );
+    assert_eq!(std::fs::read(original).unwrap(), bytes);
+    assert_eq!(adapter.paths(), [std::path::PathBuf::from("cache/regen-a")]);
+    crate::clean::cleanup(&home);
+}
+
+#[test]
+fn ai_replaced_preview_cannot_override_new_confirmation_and_stale_input_never_moves() {
+    let home = crate::clean_ai::isolated_ai_review_home();
+    let adapter = Arc::new(crate::clean::RecordingAiTrash::new(home.clone()));
+    let mut session = Session::unbacked();
+    session.ai_trash = Some(adapter.clone());
+    assert!(session.clean_ai_open());
+    assert!(session.clean_ai_scan_home(home.clone()));
+    flush(&mut session);
+    session.clean_set_search("regen-a");
+    assert!(session.clean_ai_select_matches(true));
+    let late = session.clean_ai.prepare_preview().unwrap();
+    let (release, started) = hold(&mut session);
+    assert!(session.clean_ai_preview());
+    let (old, cancel) = started.recv().unwrap();
+    session.clean_set_search("regen-b");
+    assert!(session.clean_ai_select_matches(true));
+    assert!(cancel.is_cancel_requested());
+    session.workers.spawn = None;
+    assert!(session.clean_ai_preview());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.confirmation().is_none() {
+        session.drain_mail();
+        assert!(Instant::now() < deadline);
+        thread::yield_now();
+    }
+    let current = session.confirmation().unwrap();
+    release
+        .send(JobResult::Clean(MailEvent::CleanAiPreview {
+            id: old.generation,
+            payload: Ok(Box::new(late().unwrap())),
+        }))
+        .unwrap();
+    assert_eq!(flush(&mut session), 0);
+    assert_eq!(session.confirmation(), Some(current));
+    assert_eq!(session.clean_ai().preview().unwrap().count, 2);
+    std::fs::write(home.join("cache/regen-a/data.bin"), b"changed").unwrap();
+    assert!(session.confirm(current));
+    flush(&mut session);
+    assert_eq!(adapter.call_count(), 0);
+    assert_eq!(
+        session.clean_ai().notice(),
+        Some(CleanOutcomeNotice::StalePreview)
+    );
+    assert!(!session.confirm(current));
+    crate::clean::cleanup(&home);
+}
+
+#[test]
+fn ai_filtered_bulk_review_covers_all_pages_and_previews_one_complete_category() {
+    use crate::clean_ai::{AiCategory, isolated_ai_review_home};
+    let home = isolated_ai_review_home();
+    for i in 0..100 {
+        std::fs::write(home.join(format!("cache/regen-选项-{i:03}")), [i]).unwrap();
+    }
+    let mut session = Session::unbacked();
+    assert!(session.clean_ai_open());
+    assert!(session.clean_ai_scan_home(home.clone()));
+    flush(&mut session);
+    assert!(session.clean_ai_set_category(AiCategory::Sessions));
+    assert!(session.clean_ai_select_matches(true));
+    assert_eq!(session.clean_ai().selected_count(), 1);
+    assert!(session.clean_ai_set_category(AiCategory::Cache));
+    assert!(session.clean_ai_select_matches(true));
+    assert_eq!(
+        session.clean_ai().selected_count(),
+        102,
+        "skip inspect only"
+    );
+    assert!(session.clean_set_search("选项"));
+    assert!(session.clean_ai_select_matches(false));
+    assert_eq!(session.hidden_selection_count(), 3);
+    assert_eq!(session.clean_ai().selected_count(), 2);
+    assert!(session.clean_ai_select_matches(true));
+    assert!(session.clean_ai_show_selected());
+    assert_eq!(session.shell().filtered_row_ids(Mode::Clean).len(), 103);
+    assert_eq!(session.hidden_selection_count(), 0);
+    assert!(session.clean_ai_set_category(AiCategory::Cache));
+    session.clean_set_search("regen-a");
+    assert!(session.clean_ai_preview());
+    flush(&mut session);
+    let preview = session.clean_ai().preview().unwrap();
+    assert_eq!(preview.count, 102);
+    assert_eq!(
+        session.shell().filtered_row_ids(Mode::Clean),
+        preview
+            .plan
+            .targets
+            .iter()
+            .map(|row| &row.id)
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(session.hidden_selection_count(), 1);
+    let ticket = session.confirmation().unwrap();
+    session.apply_key(NavKey::Enter);
+    assert_eq!(session.confirmation(), Some(ticket));
+    assert!(session.clean_ai_edit_preview());
+    assert!(!session.confirm(ticket));
+    assert_eq!(session.clean_ai().total_selected_count(), 103);
+    crate::clean::cleanup(&home);
+}
+
+#[test]
+fn ai_preview_late_success_cannot_rearm_confirmation_after_an_edit_or_navigation() {
+    use crate::clean_ai::{AiCategory, isolated_ai_review_home};
+    let home = isolated_ai_review_home();
+    for action in ["edit", "close", "provider", "category", "mode", "rescan"] {
+        let mut session = Session::unbacked();
+        assert!(session.clean_ai_open());
+        assert!(session.clean_ai_scan_home(home.clone()));
+        flush(&mut session);
+        let id = session
+            .clean_ai()
+            .active_row_ids()
+            .iter()
+            .find(|id| id.ends_with("cache/regen-a"))
+            .unwrap()
+            .clone();
+        assert!(session.clean_click_row(&id));
+        assert!(session.clean_ai_preview());
+        assert!(
+            session.workers_pending(),
+            "preview must not read on the caller"
+        );
+        flush(&mut session);
+        let prior = session.confirmation().unwrap();
+        // Run a real second read, but withhold delivery until after the edit.
+        assert!(session.clean_ai_preview());
+        assert!(!session.clean_ai_preview(), "no duplicate read");
+        assert!(session.clean_set_search("regen-a"));
+        assert_eq!(
+            session.shell().visible_row_ids(Mode::Clean),
+            std::slice::from_ref(&id)
+        );
+        assert!(!session.confirm(prior));
+        match action {
+            "edit" => {
+                assert!(!session.clean_click_row(&id));
+                assert!(session.clean_click_row(&id));
+            }
+            "close" => {
+                assert!(session.clean_ai_close());
+                assert!(session.open_ai_with(crate::clean::ExplicitAiHome::Isolated(home.clone())));
+            }
+            "provider" => assert!(session.clean_ai_cycle_provider()),
+            "category" => {
+                assert!(session.clean_ai_set_category(AiCategory::Sessions));
+                assert!(session.clean_ai_set_category(AiCategory::Cache));
+            }
+            "mode" => {
+                session.show_mode(Mode::Optimize);
+                session.show_mode(Mode::Clean);
+            }
+            "rescan" => assert!(session.clean_ai_scan()),
+            _ => unreachable!(),
+        }
+        flush(&mut session);
+        assert_eq!(session.shell().activity(), Activity::Idle);
+        assert!(session.confirmation().is_none(), "{action}");
+        assert!(!session.confirm(prior));
+        assert!(home.join("cache/regen-a/data.bin").is_file());
+    }
+    crate::clean::cleanup(&home);
+}
+
+#[test]
 fn terminal_ai_recovery_refusal_and_interrupted_change_leave_the_isolated_files_intact() {
     use crate::clean_ai::{AiCategory, isolated_ai_review_home};
     let home = isolated_ai_review_home();
@@ -242,6 +576,7 @@ fn terminal_ai_recovery_refusal_and_interrupted_change_leave_the_isolated_files_
         .clone();
     assert!(session.clean_click_row(&id));
     assert!(session.clean_ai_preview());
+    flush(&mut session);
     crash(&mut session);
     assert!(session.clean_ai_confirm_execute());
     assert_eq!(flush(&mut session), 1);

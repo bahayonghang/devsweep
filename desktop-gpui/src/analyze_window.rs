@@ -17,7 +17,7 @@ use devsweep_core::analysis::{
 };
 use devsweep_core::process::FlagCancelObserver;
 
-use crate::analyze::{AnalyzeBoard, TreemapRect, treemap_rects};
+use crate::analyze::{AnalyzeBoard, Projection, TreemapRect};
 #[cfg(test)]
 use crate::analyze::{NodeFace, classify};
 use crate::copy::{self, Locale};
@@ -85,7 +85,12 @@ impl AnalyzeWindow {
                 return Err("canceled".into());
             }
         };
-        let board = AnalyzeBoard::new(snapshot.nodes.clone());
+        Self::from_snapshot(snapshot)
+    }
+
+    pub(crate) fn from_snapshot(snapshot: AnalyzeSnapshotV1) -> Result<Self, String> {
+        let snapshot = Arc::new(snapshot);
+        let board = AnalyzeBoard::new(snapshot.clone());
         let parent_id = snapshot.root_node().map(|node| node.id).unwrap_or(0);
         let largest = devsweep_core::analysis::largest_analyze_files(
             &snapshot,
@@ -93,11 +98,20 @@ impl AnalyzeWindow {
             devsweep_core::analysis::ANALYZE_LIST_DEFAULT_LIMIT,
         )
         .map_err(|err| err.code().to_string())?;
+        let folder = Projection::folder(&board, parent_id);
+        let ranked = Projection::new(
+            largest
+                .files
+                .iter()
+                .filter_map(|file| board.node(file.node_id)),
+        );
         Ok(Self {
+            folder,
+            ranked,
             largest,
             largest_active: false,
             explanation: None,
-            snapshot: Arc::new(snapshot),
+            snapshot,
             comparison_generation: 0,
             comparison: None,
             board,
@@ -176,70 +190,59 @@ impl AnalyzeWindow {
         self.snapshot.clone()
     }
 
-    /// Moves the list parent when `id` is a directory. File ids stay selected.
+    /// Changing the displayed folder never changes the recycle selection.
     pub fn drill(&mut self, id: u32) -> bool {
-        let kind = self
-            .snapshot
-            .nodes
-            .iter()
-            .find(|node| node.id == id)
-            .map(|node| node.kind);
-        let Some(kind) = kind else {
+        if !self
+            .board
+            .node(id)
+            .is_some_and(|node| node.kind == devsweep_core::analysis::AnalyzeNodeKind::Directory)
+        {
             return false;
-        };
-        self.select(id);
+        }
         self.largest_active = false;
-        if kind == devsweep_core::analysis::AnalyzeNodeKind::Directory {
+        if self.parent_id != id {
             self.parent_id = id;
-            true
-        } else {
-            false
+            self.folder = Projection::folder(&self.board, id);
         }
+        self.board
+            .focus_node(self.folder.ids.first().copied().unwrap_or(id));
+        true
     }
 
     #[must_use]
-    pub fn child_ids(&self) -> Vec<u32> {
+    pub fn projection(&self) -> &Projection {
         if self.largest_active {
-            return self.largest.files.iter().map(|file| file.node_id).collect();
+            &self.ranked
+        } else {
+            &self.folder
         }
-        let mut nodes: Vec<_> = self
-            .snapshot
-            .nodes
-            .iter()
-            .filter(|node| node.parent_id == Some(self.parent_id))
-            .collect();
-        nodes.sort_unstable_by(|a, b| {
-            b.bytes
-                .cmp(&a.bytes)
-                .then(a.name.cmp(&b.name))
-                .then(a.id.cmp(&b.id))
-        });
-        nodes.into_iter().map(|node| node.id).collect()
     }
 
-    #[must_use]
-    pub fn treemap(&self) -> Vec<TreemapRect> {
-        treemap_rects(&self.snapshot.nodes)
+    pub fn child_ids(&self) -> &[u32] {
+        &self.projection().ids
+    }
+
+    pub fn treemap(&self) -> &[TreemapRect] {
+        &self.projection().cells
     }
 
     #[must_use]
     pub fn breadcrumb(&self) -> String {
+        self.display_path(self.parent_id)
+    }
+
+    /// Observation only. Never pass this display string to reveal or recycle.
+    pub fn display_path(&self, id: u32) -> String {
         let mut names = Vec::new();
-        let mut cursor = self.board.list_selection().or(Some(self.parent_id));
-        let mut guard = 0;
-        while let Some(id) = cursor {
-            let Some(node) = self.snapshot.nodes.iter().find(|node| node.id == id) else {
-                break;
-            };
-            names.push(node.name.clone());
-            cursor = node.parent_id;
-            guard += 1;
-            if guard > self.snapshot.nodes.len() {
-                break;
-            }
+        let mut cursor = self.board.node(id);
+        while let Some(node) = cursor {
+            let Some(parent) = node.parent_id else { break };
+            names.push(&node.name);
+            cursor = self.board.node(parent);
         }
-        names.reverse();
-        names.join(" / ")
+        let mut path = PathBuf::from(&self.snapshot.root.normalized);
+        path.extend(names.into_iter().rev());
+        crate::ui::display_path(&path)
     }
 
     #[must_use]
@@ -272,10 +275,7 @@ impl AnalyzeWindow {
     }
 
     pub fn show_largest(&mut self, largest: bool) {
-        if self.largest_active != largest {
-            self.largest_active = largest;
-            self.cancel_recycle();
-        }
+        self.largest_active = largest;
     }
 
     pub fn largest_active(&self) -> bool {
@@ -287,14 +287,25 @@ impl AnalyzeWindow {
     }
 
     pub fn toggle(&mut self, id: u32) {
-        self.board.toggle(id);
-        self.cancel_recycle();
+        if self.board.eligible(id) {
+            self.board.toggle(id);
+            self.cancel_recycle();
+        } else {
+            self.board.focus_node(id);
+        }
     }
 
     pub fn extend_range(&mut self, id: u32) {
-        let order = self.child_ids();
-        self.board.range(id, &order);
-        self.cancel_recycle();
+        let order = if self.largest_active {
+            &self.ranked
+        } else {
+            &self.folder
+        };
+        if !self.board.eligible(id) {
+            self.board.focus_node(id);
+        } else if self.board.range(id, &order.ids) {
+            self.cancel_recycle();
+        }
     }
 
     pub fn explain(&mut self, id: u32) {
@@ -319,6 +330,12 @@ impl AnalyzeWindow {
     }
 
     pub fn select(&mut self, id: u32) {
+        if !self.board.eligible(id)
+            || (self.board.checked_count() == 1 && self.board.is_checked(id))
+        {
+            self.board.focus_node(id);
+            return;
+        }
         self.board.select_from_list(id);
         self.cancel_recycle();
     }
@@ -343,20 +360,13 @@ impl AnalyzeWindow {
 pub fn window_lines(window: &AnalyzeWindow, locale: Locale, visible: &[String]) -> Vec<String> {
     let mut lines = Vec::new();
     let selected = window.board.list_selection();
-    let ids: Vec<u32> = if visible.is_empty() {
-        window.board.list_ids()
-    } else {
-        visible.iter().filter_map(|id| id.parse().ok()).collect()
-    };
-    for id in ids {
+    for id in visible.iter().filter_map(|id| id.parse().ok()) {
         let Some(face) = window.board.face(id) else {
             continue;
         };
         let name = window
-            .snapshot
-            .nodes
-            .iter()
-            .find(|node| node.id == id)
+            .board
+            .node(id)
             .map(|node| node.name.as_str())
             .unwrap_or("");
         let mark = if selected == Some(id) { "> " } else { "" };
@@ -365,7 +375,6 @@ pub fn window_lines(window: &AnalyzeWindow, locale: Locale, visible: &[String]) 
             face.as_str(),
             copy::analyze_face_label(locale, face.as_str())
         ));
-        lines.push(format!("treemap {id} {}", face.as_str()));
     }
     if let Some(line) = window.recycle_line() {
         lines.push(line.to_string());
@@ -378,16 +387,11 @@ pub fn window_lines(window: &AnalyzeWindow, locale: Locale, visible: &[String]) 
         window.breadcrumb(),
         window.parent_id()
     ));
-    if let Some(id) = window.board.list_selection() {
-        lines.push(window.explain_line(id));
-    }
     for rect in window.treemap() {
-        if visible.is_empty() || visible.iter().any(|item| item == &rect.id.to_string()) {
-            lines.push(format!(
-                "treemap-rect {} x={:.1} y={:.1} w={:.1} h={:.1}",
-                rect.id, rect.x, rect.y, rect.width, rect.height
-            ));
-        }
+        lines.push(format!(
+            "treemap-rect {} x={:.1} y={:.1} w={:.1} h={:.1}",
+            rect.id, rect.x, rect.y, rect.width, rect.height
+        ));
     }
     lines
 }
@@ -507,6 +511,43 @@ mod tests {
     use super::*;
     use std::{fs, process::Stdio};
 
+    #[test]
+    fn map_only_draws_positive_current_children_with_evidence() {
+        use devsweep_core::analysis::AnalyzeEvidence;
+        let root = isolated_root("map");
+        for name in ["zero", "unknown", "partial", "full"] {
+            fs::write(root.join(name), []).unwrap();
+        }
+        let mut snapshot = AnalyzeWindow::scan(&root).unwrap().snapshot().clone();
+        fs::remove_dir_all(&root).unwrap();
+        for node in &mut snapshot.nodes {
+            match node.name.as_str() {
+                "unknown" => {
+                    node.evidence = AnalyzeEvidence::Unknown;
+                    node.bytes = 100;
+                }
+                "partial" => {
+                    node.evidence = AnalyzeEvidence::Incomplete;
+                    node.bytes = 20;
+                }
+                "full" => node.bytes = 80,
+                _ => {}
+            }
+        }
+        let window = AnalyzeWindow::from_snapshot(snapshot).unwrap();
+        let map = window.treemap();
+        assert_eq!(window.child_ids().len(), 4);
+        assert_eq!(map.len(), 2);
+        let area = |name| {
+            let cell = map
+                .iter()
+                .find(|r| window.board().node(r.id).unwrap().name == name)
+                .unwrap();
+            cell.width * cell.height
+        };
+        assert!((area("full") / area("partial") - 4.).abs() < 0.001);
+    }
+
     fn isolated_root(name: &str) -> PathBuf {
         let root =
             std::env::temp_dir().join(format!("devsweep-gpui-c13-{name}-{}", std::process::id()));
@@ -536,7 +577,12 @@ mod tests {
             .status();
 
         let mut window = AnalyzeWindow::scan(&root).expect("scan");
-        assert_eq!(window.board().list_ids(), window.board().treemap_ids());
+        assert!(
+            window
+                .treemap()
+                .iter()
+                .all(|cell| window.child_ids().contains(&cell.id))
+        );
         let faces: Vec<(u32, NodeFace, String)> = window
             .snapshot
             .nodes
@@ -653,7 +699,7 @@ mod tests {
         window.select(file_id);
         let rects = window.treemap();
         assert!(rects.iter().any(|rect| rect.id == file_id));
-        assert_eq!(window.board().list_ids().len(), rects.len());
+        assert_eq!(rects.len(), 1);
         let crumb = window.breadcrumb();
         assert!(!crumb.is_empty(), "{crumb}");
         let explained = window.explain_line(file_id);
@@ -688,7 +734,7 @@ mod tests {
         let mut session = crate::shell::Session::unbacked();
         session.show_mode(crate::shell::Mode::Analyze);
         assert!(session.analyze_open_isolated_root(fixture.clone()));
-        let order = session.analyze_window().unwrap().child_ids();
+        let order = session.analyze_window().unwrap().child_ids().to_vec();
         assert_eq!(order.len(), 4);
         for &id in &order[..3] {
             session.analyze_mark(id, false);
@@ -957,7 +1003,7 @@ mod tests {
         let mut session = Session::unbacked();
         session.show_mode(Mode::Analyze);
         assert!(session.analyze_open_isolated_root(root.clone()));
-        let ids = session.analyze_window().unwrap().child_ids();
+        let ids = session.analyze_window().unwrap().child_ids().to_vec();
         assert_eq!(ids.len(), 100);
         session.analyze_mark(ids[0], false);
         session.analyze_mark(ids[47], false);

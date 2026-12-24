@@ -16,6 +16,7 @@ pub(super) enum FocusTarget {
     Section,
     Group,
     Row { id: String, nested: bool },
+    AnalyzeTile(u32),
 }
 
 impl FocusTarget {
@@ -169,10 +170,10 @@ impl ShellView {
         let geometry = gpui::ScrollHandle::new();
         control.track_scroll(&geometry).on_action(cx.listener(
             move |this, _: &RevealCleanFocus, _, cx| {
-                if let FocusTarget::Row { id, .. } = &target
-                    && !this.session.focus_visible_row(id)
-                {
-                    return;
+                match &target {
+                    FocusTarget::Row { id, .. } if !this.session.focus_visible_row(id) => return,
+                    FocusTarget::AnalyzeTile(id) => this.session.analyze_context_focus(*id),
+                    _ => {}
                 }
                 let rows = &this.paging.rows;
                 let bounds = target.page_bounds(geometry.bounds(), |b| reveal(rows, b));
