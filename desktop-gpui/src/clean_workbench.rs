@@ -1010,6 +1010,24 @@ impl CleanWorkbench {
             })
     }
 
+    /// Only an exact entry can be removed from a row. When there is no
+    /// exact entry, explain the closest covering ancestor without live I/O.
+    pub fn inherited_protection(&self, id: &str) -> Option<&str> {
+        let path = self.row(id)?.path.as_deref()?;
+        let mut ancestor = None;
+        for entry in &self.protected_paths {
+            if path_covers(entry, path) {
+                if path_covers(path, entry) {
+                    return None;
+                }
+                if ancestor.is_none_or(|parent| path_covers(parent, entry)) {
+                    ancestor = Some(entry.as_str());
+                }
+            }
+        }
+        ancestor
+    }
+
     /// True when the row was ignored for this review. An ignored row keeps its
     /// place in the report but never enters the selection.
     pub fn is_ignored(&self, id: &str) -> bool {
@@ -1657,6 +1675,7 @@ impl CleanWorkbench {
                 | "scanning"
                 | "scanned"
                 | "review"
+                | "inherited"
                 | "pages"
                 | "results-pages"
                 | "previewed"
@@ -1717,7 +1736,10 @@ impl CleanWorkbench {
         if state == "scanning" {
             self.on_scan_started(CleanScope::Project);
             self.on_scan_progress(3);
-        } else if state == "pages" {
+        } else if matches!(state, "pages" | "inherited") {
+            if state == "inherited" {
+                self.set_protected_paths(vec!["C:/review-fixture/project-0".into()]);
+            }
             self.begin_review();
         } else if matches!(state, "review" | "previewed") {
             self.toggle_selected("fixture-0");
@@ -3384,6 +3406,7 @@ mod tests {
             "scanning",
             "scanned",
             "review",
+            "inherited",
             "previewed",
             "complete",
             "mixed",

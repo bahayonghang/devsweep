@@ -32,6 +32,8 @@ path. A pending addition excludes the path immediately. A pending removal
 keeps it protected until the write succeeds. Either change invalidates the
 preview. Retry a known failure against the original path only. If the outcome
 is unknown, inspect the store and audit before reopening DevSweep.
+When only an ancestor is protected, the row names that folder and disables
+**Remove protection**. Removing an exact entry never removes a parent entry.
 
 ## 保护（简体中文）
 
@@ -39,3 +41,4 @@ is unknown, inspect the store and audit before reopening DevSweep.
 
 桌面清理审阅中的保护按钮只授权当前显示的路径。添加保护时立即排除该路径；移除时须等到写入成功才解除保护。
 两种更改都会使旧预览失效。已知失败时只对原路径重试；结果未知时，请核对保护列表和审计后再重新打开 DevSweep。
+若保护仅来自上级目录，详情会显示该目录的路径，并禁用“移除保护”。移除当前路径的保护不会移除上级目录的保护。

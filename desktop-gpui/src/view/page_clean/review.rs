@@ -121,7 +121,13 @@ fn evidence_lines(session: &Session, row: &CleanRow) -> Vec<String> {
             .into(),
         );
     }
-    if clean.is_protected(&row.id) {
+    if let Some(parent) = clean.inherited_protection(&row.id) {
+        lines.push(format!(
+            "{}: {}",
+            pick("Protected by parent folder", "继承上级目录的保护"),
+            ui::display_path_text(parent)
+        ));
+    } else if clean.is_protected(&row.id) {
         lines.push(copy::clean_row_protected(locale).into());
     }
     if clean.is_ignored(&row.id) {
@@ -129,6 +135,38 @@ fn evidence_lines(session: &Session, row: &CleanRow) -> Vec<String> {
     }
     lines.push(format!("ID: {}", row.id));
     lines
+}
+
+#[cfg(test)]
+#[test]
+fn inherited_protection_explains_the_covering_path_and_is_not_removable() {
+    let mut fixture = crate::clean_workbench::CleanWorkbench::new();
+    assert!(fixture.install_native_fixture("review"));
+    let mut row = fixture.rows()[0].clone();
+    let parent = if cfg!(windows) {
+        "Q:/protected-project"
+    } else {
+        "/protected-project"
+    };
+    let path = format!("{parent}/.pytest_cache");
+    row.path = Some(path.clone());
+    let mut session = Session::unbacked();
+    session.install_clean_rows_for_test(vec![row.clone()]);
+    assert!(session.clean_can_edit_row_protection(&row.id));
+    session.set_protections(vec![parent.into()]);
+    assert!(session.clean_workbench().is_protected(&row.id));
+    assert!(
+        evidence_lines(&session, &row)
+            .iter()
+            .any(|line| line.ends_with(&ui::display_path_text(parent)))
+    );
+    assert!(!session.clean_can_edit_row_protection(&row.id));
+    assert!(!session.clean_toggle_row_protection(&row.id));
+    assert_eq!(session.shell().protections(), [parent]);
+    assert!(!session.clean_workbench().row_selectable(&row));
+    session.set_protections(vec![parent.into(), path]);
+    assert!(session.clean_workbench().is_protected(&row.id));
+    assert!(session.clean_can_edit_row_protection(&row.id));
 }
 
 impl ShellView {
@@ -178,7 +216,7 @@ impl ShellView {
             );
         let protect = row.id.clone();
         let ignore = row.id.clone();
-        let can_protect = self.session.clean_can_edit_protection() && row.path.is_some();
+        let can_protect = self.session.clean_can_edit_row_protection(&row.id);
         let buttons = div()
             .flex()
             .flex_wrap()
