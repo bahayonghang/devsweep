@@ -132,12 +132,7 @@ fn evidence_lines(session: &Session, row: &CleanRow) -> Vec<String> {
 }
 
 impl ShellView {
-    pub(super) fn clean_detail(
-        &self,
-        t: &Theme,
-        height: gpui::Pixels,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    pub(super) fn clean_detail(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let locale = self.session.locale();
         let clean = self.session.clean_workbench();
         let shell = self.session.shell();
@@ -173,8 +168,6 @@ impl ShellView {
             .border_1()
             .border_color(ui::NO_EDGE)
             .keyboard_focus(t)
-            .max_h(height)
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(ui::SPACE_1)
@@ -235,7 +228,7 @@ impl ShellView {
                 t,
                 copy::pick(locale, "Evidence", "依据与风险"),
             ))
-            .child(details)
+            .child(self.reveal_section(details, cx))
             .child(self.reveal_section(buttons.id("clean-detail-actions"), cx))
             .into_any_element()
     }

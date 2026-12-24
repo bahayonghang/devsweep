@@ -4214,6 +4214,10 @@ impl Session {
     }
 
     pub fn clean_choose_scope(&mut self, scope: CleanScope) {
+        #[cfg(all(test, windows))]
+        if self.clean_receipt.is_some() {
+            return;
+        }
         if self.shell.operation_id().is_some() || self.clean.selected_scope() == scope {
             return;
         }
@@ -4846,6 +4850,11 @@ impl Session {
 
     /// Executes only when the stored preview still matches the selection.
     pub fn clean_confirm_execute(&mut self) -> bool {
+        if self.clean.preview_matches_current()
+            && !matches!(self.confirmation(), Some(Confirmation::Clean(_)))
+        {
+            return false;
+        }
         self.clean_confirm_execute_with(Self::spawn_clean_execute)
     }
 

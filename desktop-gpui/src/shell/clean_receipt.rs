@@ -20,6 +20,8 @@ fn clean_receipt_isolates_navigation_shortcuts_and_dispatch() {
     session.toggle_menu();
     session.open_menu_item(0);
     session.open_settings();
+    session.clean_choose_scope(CleanScope::Global);
+    assert_eq!(session.clean.selected_scope(), CleanScope::Project);
     assert!(!session.clean_ai_open());
     assert_eq!(session.shell().mode(), Mode::Clean);
     assert_eq!(session.shell().surface(), Surface::Mode);
@@ -182,6 +184,7 @@ fn clean_receipt_counts_only_a_confirmed_real_project_selection() {
     let ticket = session.confirmation().expect("current reviewed selection");
     session.clean_show_selected(false);
     assert!(session.confirmation().is_none());
+    assert!(!session.clean_confirm_execute());
     session.clean_show_selected(true);
     assert_eq!(session.confirmation(), Some(ticket));
     assert!(session.clean_confirm_execute());

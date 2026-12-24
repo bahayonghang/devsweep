@@ -1064,7 +1064,7 @@ impl CleanWorkbench {
     }
 
     pub fn selected_count(&self) -> usize {
-        self.selected.len()
+        self.selected_ids().len()
     }
 
     pub fn is_selected(&self, id: &str) -> bool {

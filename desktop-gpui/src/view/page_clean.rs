@@ -66,7 +66,8 @@ impl ShellView {
             .max(window.rem_size() * 10.0);
         let mut page = div().flex().flex_col().gap(ui::SPACE_3);
         let isolated = self.session.isolated_clean_scene();
-        if isolated && self.session.clean_workbench().native_fixture().is_none() {
+        let counting = isolated && self.session.clean_workbench().native_fixture().is_none();
+        if counting {
             page = page.child(ui::banner(
                 t,
                 Tone::Info,
@@ -117,7 +118,11 @@ impl ShellView {
                     copy::clean_retry_action(locale),
                     ButtonKind::Secondary,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.clean_retry(cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.clean_retry(cx)))
+                .on_a11y_action(
+                    gpui::AccessibleAction::Click,
+                    on_view_a11y(cx, Self::clean_retry),
+                ),
             ));
         }
         if phase == CleanPhase::Found && !self.session.clean_workbench().reviewing() {
@@ -144,7 +149,7 @@ impl ShellView {
         let bar = page_bar_on_field(t, status, figure, actions);
         let footer = (phase == CleanPhase::Found && self.session.clean_workbench().reviewing())
             .then(|| self.clean_action_bar(t, cx));
-        if !matches!(phase, CleanPhase::Scanning | CleanPhase::Cleaning) {
+        if !counting && !matches!(phase, CleanPhase::Scanning | CleanPhase::Cleaning) {
             page = page.child(self.clean_scope_tabs(t, cx));
         }
         page = page.children(self.shared_notices(t));
@@ -1363,13 +1368,17 @@ impl ShellView {
             .aria_label(copy::clean_map_recommendations(locale))
             .gap(ui::SPACE_3)
             .child(toolbar)
-            .when(workbench.report_partial(), |p| {
-                p.child(ui::banner(
-                    t,
-                    Tone::Warning,
-                    copy::clean_outcome_partial(locale),
-                ))
-            })
+            .when(
+                workbench.report_partial()
+                    && self.session.clean_outcome() != Some(CleanOutcomeNotice::Partial),
+                |p| {
+                    p.child(ui::banner(
+                        t,
+                        Tone::Warning,
+                        copy::clean_outcome_partial(locale),
+                    ))
+                },
+            )
             .when_some(workbench.failure_detail(), |p, text| {
                 p.child(ui::muted(t, review::readable(text)))
             })
@@ -1408,7 +1417,7 @@ impl ShellView {
                             .min_w_0()
                             .when(wide, |d| d.w(rems(22.)))
                             .when(!wide, |d| d.w_full())
-                            .child(self.clean_detail(t, row_height, cx)),
+                            .child(self.clean_detail(t, cx)),
                     ),
             )
             .into_any_element()
