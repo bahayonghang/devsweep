@@ -1257,7 +1257,7 @@ impl ShellView {
             GroupSelection::Mixed => gpui::Toggled::Mixed,
             GroupSelection::All => gpui::Toggled::True,
         };
-        let enabled = !group.selectable_ids.is_empty()
+        let enabled = group.matching_eligible > 0
             && self.session.clean_workbench().phase() == CleanPhase::Found;
         let id = group.id.clone();
         let accessible_id = id.clone();
@@ -1278,9 +1278,10 @@ impl ShellView {
             GroupSelection::All => copy::pick(locale, "All selected", "全选"),
         };
         let label = format!(
-            "{label} · {selection_label} · {}/{}",
+            "{label} · {selection_label} · {}/{} {}",
             group.selected_count,
-            group.selectable_ids.len()
+            group.matching_eligible,
+            copy::pick(locale, "eligible matches", "个匹配且可选")
         );
         ui::button(
             t,

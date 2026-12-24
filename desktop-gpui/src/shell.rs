@@ -4689,6 +4689,7 @@ impl Session {
             memory.rebuild_filtered_rows(|id, query| self.clean_ai.matches_query(id, query));
             memory.restore_cursor(anchor);
         } else {
+            self.clean.filter(&query);
             self.shell.set_row_query(Mode::Clean, query);
         }
         true
@@ -8201,6 +8202,35 @@ mod tests {
                 selected_by_default: false,
             })
             .collect()
+    }
+
+    #[test]
+    fn clean_group_toggle_scopes_mixed_state_to_matching_eligible_rows_across_pages() {
+        use crate::clean_workbench::GroupSelection;
+        let mut rows = page_rows(102);
+        rows[0].id = "match-a".into();
+        rows[1].id = "hidden-b".into();
+        rows[101].id = "match-c".into();
+        for row in &mut rows[2..101] {
+            row.id = format!("match-{}", row.plan_index);
+        }
+        let mut session = Session::unbacked();
+        session.install_clean_rows_for_test(rows);
+        assert!(session.clean_click_row("match-a"));
+        assert!(session.clean_click_row("hidden-b"));
+        assert!(session.clean_set_search("match-"));
+        let group = session.clean.group_for_row("match-a").unwrap();
+        assert_eq!(group.selection, GroupSelection::Mixed);
+        assert_eq!(group.selected_count, 1);
+        assert_eq!(group.ids.len(), 102);
+        let group = group.id.clone();
+        session.clean_toggle_group(&group);
+        assert_eq!(session.clean.selected_count(), 102);
+        assert!(session.clean.is_selected("match-c"));
+        session.clean_toggle_group(&group);
+        assert_eq!(session.clean.selected_count(), 1);
+        assert!(session.clean.is_selected("hidden-b"));
+        assert_eq!(session.hidden_selection_count(), 1);
     }
 
     #[test]

@@ -282,6 +282,7 @@ pub struct CleanGroup {
     pub review_only: bool,
     pub ids: Vec<String>,
     pub selectable_ids: Vec<String>,
+    pub matching_eligible: usize,
     pub capacity: CleanCapacity,
     pub recommended: CleanCapacity,
     pub selection: GroupSelection,
@@ -344,6 +345,7 @@ pub fn project_clean_groups(
                 review_only: !row.selectable(),
                 ids: Vec::new(),
                 selectable_ids: Vec::new(),
+                matching_eligible: 0,
                 capacity: CleanCapacity::default(),
                 recommended: CleanCapacity::default(),
                 selection: GroupSelection::None,
@@ -362,21 +364,30 @@ pub fn project_clean_groups(
         }
     }
     for group in &mut groups {
-        let count = group
-            .selectable_ids
-            .iter()
-            .filter(|id| selected.contains(*id))
-            .count();
-        group.selected_count = count;
-        group.selection = if count == 0 {
+        group.update_selection(selected, "", false);
+    }
+    groups
+}
+
+impl CleanGroup {
+    fn update_selection(&mut self, selected: &BTreeSet<String>, query: &str, selected_only: bool) {
+        self.matching_eligible = 0;
+        self.selected_count = 0;
+        for id in &self.selectable_ids {
+            let checked = selected.contains(id);
+            if if selected_only { checked } else { id.contains(query) } {
+                self.matching_eligible += 1;
+                self.selected_count += usize::from(checked);
+            }
+        }
+        self.selection = if self.selected_count == 0 {
             GroupSelection::None
-        } else if count == group.selectable_ids.len() {
+        } else if self.selected_count == self.matching_eligible {
             GroupSelection::All
         } else {
             GroupSelection::Mixed
         };
     }
-    groups
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -607,6 +618,8 @@ pub struct CleanWorkbench {
     groups: Vec<CleanGroup>,
     group_index: HashMap<String, usize>,
     reviewing: bool,
+    query: String,
+    selected_only: bool,
     native_fixture: Option<String>,
     effective_scope: Option<CleanScope>,
     plan: Option<UntrustedPlan>,
@@ -640,6 +653,8 @@ impl CleanWorkbench {
             groups: Vec::new(),
             group_index: HashMap::new(),
             reviewing: false,
+            query: String::new(),
+            selected_only: false,
             native_fixture: None,
             effective_scope: None,
             plan: None,
@@ -763,6 +778,9 @@ impl CleanWorkbench {
             .map(|row| row.id.clone())
             .collect();
         self.groups = project_clean_groups(&self.rows, &self.selected, &blocked);
+        if !self.query.is_empty() || self.selected_only {
+            self.refresh_selection();
+        }
         self.group_index.clear();
         self.cached_ids.clear();
         for (index, group) in self.groups.iter().enumerate() {
@@ -779,23 +797,40 @@ impl CleanWorkbench {
         let Some(group) = self.groups.iter().find(|group| group.id == id) else {
             return;
         };
-        if group.selectable_ids.is_empty() {
+        if group.matching_eligible == 0 {
             return;
         }
         let remove = group.selection == GroupSelection::All;
-        for id in group.selectable_ids.clone() {
+        for id in &group.selectable_ids {
+            if !self.selected_only && !id.contains(&self.query) {
+                continue;
+            }
             if remove {
-                self.selected.remove(&id);
+                self.selected.remove(id);
             } else {
-                self.selected.insert(id);
+                self.selected.insert(id.clone());
             }
         }
         self.selection_changed();
     }
+
+    pub fn filter(&mut self, query: &str) {
+        self.query.clear();
+        self.query.push_str(query);
+        self.selected_only = false;
+        self.refresh_selection();
+    }
+
+    fn refresh_selection(&mut self) {
+        for group in &mut self.groups {
+            group.update_selection(&self.selected, &self.query, self.selected_only);
+        }
+    }
+
     fn selection_changed(&mut self) {
         self.preview = None;
         self.reviewing = true;
-        self.rebuild_groups();
+        self.refresh_selection();
     }
 
     /// Row lookup through the cached index. O(1), so the bounded window can
@@ -869,14 +904,14 @@ impl CleanWorkbench {
     /// invalidates a reviewed digest.
     pub fn toggle_ignored(&mut self, id: &str) -> Option<bool> {
         self.row(id)?;
-        if self.ignored.remove(id) {
-            self.selection_changed();
-            return Some(false);
+        let ignored = !self.ignored.remove(id);
+        if ignored {
+            self.ignored.insert(id.to_string());
+            self.selected.remove(id);
         }
-        self.ignored.insert(id.to_string());
-        self.selected.remove(id);
-        self.selection_changed();
-        Some(true)
+        self.preview = None;
+        self.rebuild_groups();
+        Some(ignored)
     }
 
     pub fn selected_ids(&self) -> &BTreeSet<String> {
@@ -1361,6 +1396,7 @@ impl CleanWorkbench {
                                 review_only: true,
                                 ids: Vec::new(),
                                 selectable_ids: Vec::new(),
+                                matching_eligible: 0,
                                 capacity: CleanCapacity::default(),
                                 recommended: CleanCapacity::default(),
                                 selection: GroupSelection::None,

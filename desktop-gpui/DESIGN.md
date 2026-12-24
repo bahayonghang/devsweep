@@ -669,6 +669,24 @@ product keeps one named weight per role.
 - The smallest window is 720 by 560 logical px. Mode tabs keep their text
   labels at 720 and wider, at every text scale.
 
+### Clean report and receipts
+
+- Group project artifacts under the complete project root. Keep category
+  controls, but distinguish full category totals from matching eligible rows.
+  Keep the filtered map separate from the selection estimate. Name verified
+  capacity, lower bounds and unknown observations; never equate them with
+  disk space released.
+- Pair the list with a scrollable evidence well when both columns fit; stack
+  them at narrow widths or large text sizes. Long paths, rules, risk,
+  rebuild cost, refusals and the live digest must remain readable in full.
+- Reserve one opaque footer below the scrolling page. Keep the total checked
+  count, hidden count and a reversible all-checked view together. Switch from
+  Preview to explicit confirmation only after live checks; retire confirmation
+  on edits. Never animate a page turn, focus reveal or check.
+- Separate discovery, validation, moving, cancellation requested and actual
+  terminal states. Pair each receipt with its path and unabridged reason.
+  Distinguish this session from recorded History.
+
 ### Paged lists
 
 - Keep the range, number of matches and any selection outside the filter
