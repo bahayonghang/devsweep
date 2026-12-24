@@ -30,6 +30,25 @@ impl KeepAwakeVerb {
         }
     }
 
+    /// Validate the explicit tuple now, but connect only when the caller dispatches.
+    pub fn prepare(
+        self,
+        endpoint: &str,
+        token: &str,
+        owner: &str,
+    ) -> Result<impl FnOnce() -> Result<KeepAwakeStatusV1, KeepAwakeError>, KeepAwakeError> {
+        let address: SocketAddr = endpoint
+            .parse()
+            .map_err(|_| KeepAwakeError::InvalidEndpoint)?;
+        if !address.ip().is_loopback() {
+            return Err(KeepAwakeError::InvalidEndpoint);
+        }
+        if !valid_part(token) || !valid_part(owner) {
+            return Err(KeepAwakeError::InvalidRequest);
+        }
+        Ok(move || send_query(address, self, token, owner))
+    }
+
     fn parse(value: &str) -> Option<Self> {
         match value {
             "STATUS" => Some(Self::Status),
@@ -225,15 +244,16 @@ pub fn query_keep_awake(
     token: &str,
     owner: &str,
 ) -> Result<KeepAwakeStatusV1, KeepAwakeError> {
-    let address: SocketAddr = endpoint
-        .parse()
-        .map_err(|_| KeepAwakeError::InvalidEndpoint)?;
-    if !address.ip().is_loopback() {
-        return Err(KeepAwakeError::InvalidEndpoint);
-    }
-    if !valid_part(token) || !valid_part(owner) {
-        return Err(KeepAwakeError::InvalidRequest);
-    }
+    let send = verb.prepare(endpoint, token, owner)?;
+    send()
+}
+
+fn send_query(
+    address: SocketAddr,
+    verb: KeepAwakeVerb,
+    token: &str,
+    owner: &str,
+) -> Result<KeepAwakeStatusV1, KeepAwakeError> {
     let mut stream =
         TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(network)?;
     stream

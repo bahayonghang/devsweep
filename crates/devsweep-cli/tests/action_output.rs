@@ -1003,6 +1003,61 @@ impl KeepAwakeAudit for OnStop {
 }
 
 #[test]
+fn invalid_keep_awake_inputs_take_precedence_over_a_closed_pipe() {
+    let temp = isolated();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    let stop = |endpoint, token, owner| {
+        [
+            "stop",
+            "--endpoint",
+            endpoint,
+            "--token",
+            token,
+            "--owner",
+            owner,
+        ]
+    };
+    let run = [
+        "run",
+        "--owner",
+        "invalid owner",
+        "--duration-ms",
+        "1000",
+        "--confirm",
+    ];
+    for (args, code) in [
+        (stop("bad", "t", "o").as_slice(), "invalid_endpoint"),
+        (stop(&endpoint, "bad token", "o").as_slice(), "invalid_plan"),
+        (stop(&endpoint, "t", "bad owner").as_slice(), "invalid_plan"),
+        (run.as_slice(), "invalid_plan"),
+    ] {
+        for format in ["human", "json"] {
+            let out = cli(temp.path())
+                .args(["status", "keep-awake"])
+                .args(args)
+                .args(["--format", format])
+                .stdout(closed_pipe())
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+            if format == "human" {
+                assert!(
+                    String::from_utf8_lossy(&out.stderr).contains(code),
+                    "{out:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(!temp.path().join("DevSweep/audit").exists());
+}
+
+#[test]
 fn stop_is_not_sent_if_the_channel_is_known_closed() {
     let temp = tempfile::tempdir().unwrap();
     let (backend, calls) = RecordingBackend::pair();
