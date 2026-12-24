@@ -606,7 +606,7 @@ pub fn clean_preview_digest_line(locale: Locale, digest: &str, count: usize) -> 
 
 pub fn clean_confirm_action(locale: Locale) -> &'static str {
     match locale {
-        Locale::En => "Confirm move",
+        Locale::En => "Confirm move to Recycle Bin",
         Locale::ZhCn => "确认移入回收站",
     }
 }

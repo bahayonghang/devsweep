@@ -4,7 +4,9 @@
 //! authority. A completion applies only when its operation id is still current
 //! and has not been canceled.
 
+mod confirmation;
 mod optimize_batch;
+pub(crate) use confirmation::Confirmation;
 pub(crate) use optimize_batch::{BatchDelivery, BatchError, BatchJob, BatchState};
 
 use std::{
@@ -1132,8 +1134,20 @@ pub enum StatusLiveFault {
     Ended,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowClose {
+    Wait,
+    Hide,
+    Exit,
+}
+
 pub struct Session {
     shell: ShellState,
+    preview_generation: u64,
+    host_execute_generation: Option<u64>,
+    close_blocked: bool,
+    #[cfg(all(windows, test))]
+    pub(crate) activation_release: Option<std::sync::mpsc::Sender<&'static str>>,
     mailbox: Arc<SharedMailbox>,
     files: Option<PreferenceFiles>,
     draft: Draft,
@@ -1538,6 +1552,11 @@ impl Session {
         }
         Self {
             shell,
+            preview_generation: 0,
+            host_execute_generation: None,
+            close_blocked: false,
+            #[cfg(all(windows, test))]
+            activation_release: None,
             mailbox: Arc::new(SharedMailbox::new()),
             files,
             draft: Draft {
@@ -1900,24 +1919,10 @@ impl Session {
             self.shell.apply_key(key);
             return;
         }
-        if key == NavKey::Enter
-            && self.host_review.phase == HostPhase::Ready
-            && self.shell.surface() == Surface::Mode
-            && !self.shell.menu_open()
-        {
-            // Irreversible actions require their explicitly labelled Confirm
-            // control. Root/search Enter must not turn Review into dispatch.
-            if !self.host_review.intents.iter().any(|intent| {
-                matches!(
-                    intent,
-                    HostIntent::Process { .. }
-                        | HostIntent::UpdateBatch { .. }
-                        | HostIntent::Uninstall(_)
-                        | HostIntent::Leftovers(_)
-                )
-            }) {
-                self.host_confirm(true);
-            }
+        if key == NavKey::Enter && self.confirmation().is_some() {
+            // Enter on the shell or a search field must neither submit the
+            // reviewed plan nor silently toggle its first row. A focused
+            // control receives its own click through GPUI instead.
             return;
         }
         // Escape from Settings returns to the workbench that opened it.
@@ -2081,16 +2086,7 @@ impl Session {
                     )
                 )
             {
-                if !host_uninstall
-                    && self.host_review.phase == HostPhase::Ready
-                    && self
-                        .host_review
-                        .intents
-                        .iter()
-                        .any(|intent| intent.id() == id)
-                {
-                    self.host_confirm(true);
-                } else if self.host_job.is_none() {
+                if self.host_job.is_none() {
                     match self.software_review.host_intent(id) {
                         Ok(Some(intent)) => {
                             self.host_preview(vec![intent]);
@@ -2236,11 +2232,8 @@ impl Session {
                 window.select(id);
             }
         }
-        let already = window.recycle_line().is_some();
-        if already {
-            let _ = window.refuse_unconfirmed(locale);
-        } else {
-            let _ = window.preview_selected(locale);
+        if window.recycle_digest().is_none() && window.preview_selected(locale).is_ok() {
+            self.preview_generation = self.preview_generation.wrapping_add(1);
         }
         let board = window.board().clone();
         let chosen = window.board().list_selection();
@@ -2341,7 +2334,7 @@ impl Session {
 
     /// Click path for one Software, Optimize, or Analyze row: select it and run
     /// the same Enter activation the keyboard uses. Activation plans and
-    /// previews; it never confirms on the first press.
+    /// previews; repeated activations are still only review requests.
     pub fn activate_mode_row(&mut self, mode: Mode, id: impl Into<String>) {
         if self.clean.native_fixture().is_some() && mode != Mode::Clean {
             return;
@@ -2606,6 +2599,7 @@ impl Session {
             return false;
         };
         let ok = window.preview_selected(locale).is_ok();
+        self.preview_generation = self.preview_generation.wrapping_add(1);
         self.analyze_board = Some(window.board().clone());
         ok
     }
@@ -2749,6 +2743,54 @@ impl Session {
 
     pub fn host_review(&self) -> &HostReview {
         &self.host_review
+    }
+
+    // A cancellation can dismiss the UI review before the worker finishes.
+    // Follow the actual dispatch slot, not the visible page or review phase.
+    fn mutation_running(&self) -> bool {
+        self.host_job
+            .as_ref()
+            .is_some_and(|(id, _)| Some(*id) == self.host_execute_generation)
+            || self.optimize_batch.running()
+            || self
+                .shell
+                .operation
+                .as_ref()
+                .is_some_and(|op| op.class == OperationClass::Mutating)
+    }
+
+    pub(crate) fn close_blocked(&self) -> bool {
+        self.close_blocked && self.mutation_running()
+    }
+
+    pub(crate) fn request_window_close(&mut self, can_hide: bool) -> WindowClose {
+        self.close_blocked = self.mutation_running();
+        if self.close_blocked {
+            if self.screen_covered() || self.shell.menu_open() {
+                self.shell.apply_key(NavKey::Escape);
+            }
+            return WindowClose::Wait;
+        }
+        if can_hide && self.close_to_tray() {
+            return WindowClose::Hide;
+        }
+        // Hiding keeps reads alive. Only a real exit asks readers to stop;
+        // their owners retain responsibility for shutdown and joining.
+        if let Some((_, cancel)) = &self.host_job {
+            cancel.request_cancel();
+            self.host_review.invalidate();
+        }
+        if let Some((_, _, cancel)) = &self.analyze_job {
+            cancel.request_cancel();
+        }
+        if matches!(
+            self.shell.request_close(),
+            CloseAction::CancelAndJoin { .. }
+        ) && let Some(cancel) = &self.clean_cancel
+        {
+            cancel.request_cancel();
+        }
+        WindowClose::Exit
     }
 
     pub fn host_action_busy(&self) -> bool {
@@ -2974,6 +3016,7 @@ impl Session {
         let generation = self.host_review.generation;
         let cancel = Arc::new(FlagCancelObserver::new());
         self.host_job = Some((generation, cancel.clone()));
+        self.host_execute_generation = Some(generation);
         self.jobs.push(BackgroundJob::HostExecute {
             progress: self.host_review.msi_wait.clone(),
             generation,
@@ -4189,6 +4232,7 @@ impl Session {
         if !self.clean_ai.open() {
             return false;
         }
+        self.preview_generation = self.preview_generation.wrapping_add(1);
         self.clean_ai.preview_selection()
     }
 
@@ -4317,11 +4361,7 @@ impl Session {
         match self.clean_ai.phase() {
             AiSubviewPhase::Landing | AiSubviewPhase::Failed => self.clean_ai_scan(),
             AiSubviewPhase::Review => {
-                if self.clean_ai.preview_matches_current() {
-                    self.clean_ai_confirm_execute()
-                } else {
-                    self.clean_ai_preview()
-                }
+                self.clean_ai.preview_matches_current() || self.clean_ai_preview()
             }
             AiSubviewPhase::Scanning | AiSubviewPhase::Cleaning | AiSubviewPhase::Completed => {
                 false
@@ -4377,6 +4417,7 @@ impl Session {
         if self.clean.phase() != CleanPhase::Found {
             return false;
         }
+        self.preview_generation = self.preview_generation.wrapping_add(1);
         self.clean.preview_selection()
     }
 
@@ -4527,10 +4568,8 @@ impl Session {
                 if !self.clean.reviewing() {
                     self.clean.begin_review();
                     true
-                } else if self.clean.preview_matches_current() {
-                    self.clean_confirm_execute()
                 } else {
-                    self.clean_preview_selection()
+                    self.clean.preview_matches_current() || self.clean_preview_selection()
                 }
             }
             CleanPhase::Failed => self.clean_rescan(),
@@ -5637,6 +5676,48 @@ mod tests {
         assert!(shell.apply_completion(mutating, "finished"));
         assert_eq!(shell.report(Mode::Optimize), Some("finished"));
         assert_eq!(shell.report(Mode::Clean), Some("fresh"));
+    }
+
+    #[test]
+    fn window_close_waits_for_clean_and_ai_terminals_even_after_leaving_the_page() {
+        for ai in [false, true] {
+            let mut session = Session::unbacked();
+            let id = session.shell.begin_operation(OperationClass::Mutating);
+            let cancel = Arc::new(FlagCancelObserver::new());
+            session.clean_cancel = Some(cancel.clone());
+            session.show_mode(Mode::Optimize);
+            session.draft.committed.close_behavior =
+                devsweep_core::desktop_preferences::CloseBehavior::StayInTray;
+            assert_eq!(session.request_window_close(true), WindowClose::Wait);
+            assert_eq!(session.request_window_close(false), WindowClose::Wait);
+            assert!(!cancel.is_cancel_requested());
+            cancel.request_cancel();
+            let terminal = if ai {
+                MailEvent::CleanAiExecute {
+                    id,
+                    payload: CleanAiExecutePayload {
+                        report: None,
+                        error: Some(ai_failure(anyhow::anyhow!("fixture failure"))),
+                        canceled: true,
+                    },
+                }
+            } else {
+                MailEvent::CleanExecute {
+                    id,
+                    payload: CleanExecutePayload {
+                        report: None,
+                        failure: Some(crate::clean_workbench::CleanExecuteFailure::Failed),
+                        canceled: true,
+                    },
+                }
+            };
+            session.mailbox.try_post(terminal).unwrap();
+            assert_eq!(session.request_window_close(false), WindowClose::Wait);
+            assert_eq!(session.shell().operation_id(), Some(id));
+            session.drain_mail();
+            assert_eq!(session.request_window_close(true), WindowClose::Hide);
+            assert_eq!(session.request_window_close(false), WindowClose::Exit);
+        }
     }
 
     #[test]
@@ -7174,6 +7255,18 @@ mod tests {
             "panel must render the live digest: {lines:?}"
         );
 
+        session.clean_begin_review();
+        let prior = session.confirmation().unwrap();
+        assert!(session.clean_preview_selection());
+        assert_ne!(session.confirmation(), Some(prior));
+        session.clean_set_search("cache");
+        for _ in 0..3 {
+            session.apply_key(NavKey::Enter);
+            assert_eq!(session.shell().activity(), Activity::Idle);
+            assert!(session.clean_workbench().preview_matches_current());
+        }
+        session.clean_set_search("");
+
         // Any selection change invalidates the digest. The confirm gate
         // refuses without starting a worker and never moves a file.
         let second = session
@@ -7834,12 +7927,35 @@ mod tests {
             "{lines:?}"
         );
 
+        let prior = session.confirmation().unwrap();
+        assert!(session.clean_ai_preview());
+        assert_ne!(session.confirmation(), Some(prior));
+        session.clean_set_search("regen-a");
+        for _ in 0..3 {
+            session.apply_key(NavKey::Enter);
+            assert_eq!(session.shell().activity(), Activity::Idle);
+            assert!(session.clean_ai().preview_matches_current());
+        }
+        session.clean_set_search("");
+
+        // Toggling back to the original selection must not revive a digest.
+        assert!(session.clean_click_row(&regen_b));
+        assert!(session.confirmation().is_none());
+        assert!(!session.clean_click_row(&regen_b));
+        assert!(!session.clean_ai().preview_matches_current());
+        assert!(session.clean_ai().preview().is_none());
+        assert!(session.clean_ai_preview());
+        assert!(session.clean_ai_clear_selected());
+        assert!(session.clean_click_row(&regen_a));
+        assert!(session.clean_ai().preview().is_none());
+
         // A changed selection refuses the confirm gate without starting work.
+        assert!(session.clean_ai_preview());
         assert!(session.clean_click_row(&regen_b));
         assert!(!session.clean_ai_confirm_execute());
         assert_eq!(
             session.clean_ai().notice(),
-            Some(CleanOutcomeNotice::StalePreview)
+            Some(CleanOutcomeNotice::ConfirmationRequired)
         );
         assert_eq!(
             session.shell().activity(),

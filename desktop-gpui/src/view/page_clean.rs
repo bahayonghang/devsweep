@@ -134,47 +134,6 @@ impl ShellView {
                 })),
             ));
         }
-        if phase == CleanPhase::Found && self.session.clean_workbench().reviewing() {
-            let workbench = self.session.clean_workbench();
-            let previewed = workbench.preview_matches_current()
-                || workbench.native_fixture() == Some("previewed");
-            let enabled = if previewed {
-                workbench.preview_matches_current()
-            } else {
-                workbench.selected_count() > 0 && workbench.native_fixture().is_none()
-            };
-            actions.push(ui::any(
-                ui::button(
-                    t,
-                    if previewed {
-                        "clean-header-confirm"
-                    } else {
-                        "clean-header-preview"
-                    },
-                    if previewed {
-                        copy::clean_confirm_action(locale)
-                    } else {
-                        copy::clean_preview_action(locale)
-                    },
-                    if !enabled {
-                        ButtonKind::Disabled
-                    } else if previewed {
-                        ButtonKind::Danger
-                    } else {
-                        ButtonKind::Primary
-                    },
-                )
-                .when(enabled, |button| {
-                    button.on_click(cx.listener(move |this, _, _, cx| {
-                        if previewed {
-                            this.clean_confirm_execute(cx);
-                        } else {
-                            this.clean_preview(cx);
-                        }
-                    }))
-                }),
-            ));
-        }
         let figure = None;
         // Landing has no phase sentence of its own, so the first row states
         // the one fact there is: whether a folder is chosen and that nothing
@@ -1497,7 +1456,7 @@ impl ShellView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(selected_capacity.label(locale)),
                             )
-                            .child(ui::muted(t, selection.clone())),
+                            .child(ui::muted(t, selection)),
                     )
                     .children(focused_actions)
                     .child(
@@ -1510,22 +1469,13 @@ impl ShellView {
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.clean_preview(cx))),
                     )
-                    .child(
-                        ui::icon_button(
-                            t,
-                            "clean-confirm",
-                            "trash",
-                            format!("{} · {selection}", copy::clean_confirm_action(locale)),
-                            if ready {
-                                ButtonKind::Danger
-                            } else {
-                                ButtonKind::Disabled
-                            },
-                        )
-                        .when(ready, |b| {
-                            b.on_click(cx.listener(|this, _, _, cx| this.clean_confirm_execute(cx)))
-                        }),
-                    ),
+                    .child(self.confirmation_button(
+                        t,
+                        "clean-confirm",
+                        copy::clean_confirm_action(locale),
+                        ButtonKind::Danger,
+                        cx,
+                    )),
             )
             .when_some(workbench.preview(), |bar, preview| {
                 bar.child(preview_status(
@@ -1838,7 +1788,7 @@ impl ShellView {
                     .rounded(ui::RADIUS_ITEM)
                     .bg(t.well.color())
                     .when(t.high_contrast, |d| d.border_1().border_color(rgb(t.ink)))
-                    .child(div().flex_1().child(ui::muted(t, selection.clone())))
+                    .child(div().flex_1().child(ui::muted(t, selection)))
                     .child(
                         ui::button(
                             t,
@@ -1858,24 +1808,13 @@ impl ShellView {
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.clean_ai_preview(cx))),
                     )
-                    .child(
-                        ui::icon_button(
-                            t,
-                            "clean-ai-confirm",
-                            "trash",
-                            format!("{} · {selection}", copy::clean_ai_confirm_action(locale)),
-                            if ready {
-                                ButtonKind::Danger
-                            } else {
-                                ButtonKind::Disabled
-                            },
-                        )
-                        .when(ready, |b| {
-                            b.on_click(
-                                cx.listener(|this, _, _, cx| this.clean_ai_confirm_execute(cx)),
-                            )
-                        }),
-                    ),
+                    .child(self.confirmation_button(
+                        t,
+                        "clean-ai-confirm",
+                        copy::clean_ai_confirm_action(locale),
+                        ButtonKind::Danger,
+                        cx,
+                    )),
             )
             .when_some(view.preview(), |c, preview| {
                 c.child(preview_status(

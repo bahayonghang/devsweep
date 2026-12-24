@@ -56,6 +56,31 @@ pub enum Intent {
 }
 
 impl Intent {
+    pub(crate) fn confirmation_label(&self, locale: Locale) -> &'static str {
+        match self {
+            Self::Uninstall(row) if row.is_steam() => {
+                copy::pick(locale, "Confirm Steam handoff", "确认交给 Steam")
+            }
+            Self::Uninstall(_) => copy::pick(locale, "Confirm uninstall", "确认卸载"),
+            Self::Leftovers(_) => copy::clean_confirm_action(locale),
+            Self::Process { .. } => copy::pick(locale, "Confirm ending process", "确认结束进程"),
+            Self::Update { .. } => copy::pick(locale, "Confirm update", "确认更新"),
+            Self::UpdateBatch { .. } => copy::pick(locale, "Confirm updates", "确认更新"),
+            Self::Startup { enabled: true, .. } => {
+                copy::pick(locale, "Confirm enabling startup", "确认启用启动项")
+            }
+            Self::Startup { enabled: false, .. } => {
+                copy::pick(locale, "Confirm disabling startup", "确认禁用启动项")
+            }
+            Self::KeepAwake { enabled: true } => {
+                copy::pick(locale, "Confirm keep awake", "确认保持唤醒")
+            }
+            Self::KeepAwake { enabled: false } => {
+                copy::pick(locale, "Confirm stopping keep awake", "确认停止保持唤醒")
+            }
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::Uninstall(row) => &row.id,
@@ -1632,11 +1657,8 @@ mod tests {
         );
         assert!(review.lines(Locale::En).join("\n").contains("Failed"));
         assert!(review.lines(Locale::ZhCn).join("\n").contains("执行失败"));
-        let view = crate::source_lf(include_str!("view/host_review.rs"));
-        assert!(view.contains("host-action-confirm") && view.contains("on_a11y_action"));
-        let software = include_str!("view/page_workbench.rs");
-        let status = include_str!("view/page_status.rs");
-        assert!(software.contains("self.host_review_bar(t, cx)"));
-        assert!(status.contains("self.host_review_bar(t, cx)"));
+        let intent = &review.results[0].intent;
+        assert_eq!(intent.confirmation_label(Locale::En), "Confirm update");
+        assert_eq!(intent.confirmation_label(Locale::ZhCn), "确认更新");
     }
 }

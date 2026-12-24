@@ -568,6 +568,17 @@ this file and `palette style:airy-glass --palette mint --format json`
   inset `{colors.input}` ring. A 2px `{colors.input}` ring alone cannot be seen
   on the primary button, whose fill is `{colors.input}`.
 
+### Explicit confirmation and close feedback
+
+- Preview and confirmation are separate tab stops with different identities.
+  A preview never focuses its successor. Keep the labelled confirmation in
+  the review actions, not in the row or the page heading. Use the action name
+  for the visible label and UI Automation name. Keep `Danger` for destructive
+  confirmations and `Primary` for the other confirmed actions.
+- A blocked close keeps the window and task controls available. Show the reason
+  as a bilingual status below the title bar on an opaque surface, using the
+  existing body text and inset spacing. Do not cover the review or steal focus.
+
 ### Type
 
 One rem is 16px times the saved text scale.

@@ -39,6 +39,7 @@ use crate::{
     ui::{self, ButtonKind, KeyboardFocus, Theme, Tone},
 };
 
+mod confirmation;
 mod host_review;
 #[cfg(all(windows, test))]
 pub(crate) use host_review::receipt::{
@@ -536,11 +537,6 @@ impl ShellView {
         cx.notify();
     }
 
-    fn clean_confirm_execute(&mut self, cx: &mut Context<Self>) {
-        let started = self.session.clean_confirm_execute();
-        self.after_clean_action(started, cx);
-    }
-
     fn clean_sort(&mut self, cx: &mut Context<Self>) {
         self.session.clean_cycle_sort();
         cx.notify();
@@ -584,11 +580,6 @@ impl ShellView {
     fn clean_ai_preview(&mut self, cx: &mut Context<Self>) {
         self.session.clean_ai_preview();
         cx.notify();
-    }
-
-    fn clean_ai_confirm_execute(&mut self, cx: &mut Context<Self>) {
-        let started = self.session.clean_ai_confirm_execute();
-        self.after_clean_action(started, cx);
     }
 
     fn clean_ai_clear_selection(&mut self, cx: &mut Context<Self>) {
@@ -689,6 +680,17 @@ impl Render for ShellView {
         // Mode tabs keep their text from 720 logical px at every text scale.
         let tab_labels = window.viewport_size().width >= ui::TAB_LABEL_MIN_WIDTH;
         self.sync_inputs(&t, cx);
+        #[cfg(all(windows, test))]
+        if let Some(release) = self.session.activation_release.clone() {
+            self.dispatch_jobs(cx);
+            return host_review::receipt::activation_controls(
+                self,
+                &t,
+                release,
+                window.is_maximized(),
+                cx,
+            );
+        }
         // The beaver PNG and the Earth still are single frames. Do not request
         // a decorative animation frame.
         let _ = self.session.shell().decorative_deadline();
@@ -822,6 +824,7 @@ impl Render for ShellView {
             // else paints over it.
             .child(ui::field(&t))
             .child(top_bar)
+            .children(self.close_notice(&t))
             .child(
                 div()
                     .relative()
@@ -2694,22 +2697,31 @@ fn should_close_main(
     _window: &mut Window,
     cx: &mut Context<ShellView>,
 ) -> bool {
-    if view.session.host_action_busy() {
-        return false;
-    }
+    use crate::shell::WindowClose;
     #[cfg(windows)]
-    if view.session.close_to_tray()
-        && cx
-            .try_global::<tray_panel::Runtime>()
-            .is_some_and(|r| r.tray.available())
-        && crate::tray::hide(_window)
-    {
-        cx.global::<tray_panel::Runtime>().tray.set_tucked(true);
-        view.session.status_set_main_visible(false);
-        cx.notify();
-        return false;
+    let can_hide = cx
+        .try_global::<tray_panel::Runtime>()
+        .is_some_and(|r| r.tray.available());
+    #[cfg(not(windows))]
+    let can_hide = false;
+    match view.session.request_window_close(can_hide) {
+        WindowClose::Wait => {
+            cx.notify();
+            false
+        }
+        WindowClose::Hide => {
+            #[cfg(windows)]
+            if crate::tray::hide(_window) {
+                cx.global::<tray_panel::Runtime>().tray.set_tucked(true);
+                view.session.status_set_main_visible(false);
+                cx.notify();
+                return false;
+            }
+            // A failed hide must not strand the app without a usable tray.
+            view.session.request_window_close(false) == WindowClose::Exit
+        }
+        WindowClose::Exit => true,
     }
-    true
 }
 
 pub fn run(session: Session) {
@@ -2785,6 +2797,17 @@ pub fn run(session: Session) {
                 }
             };
             let (width, height) = preview_window_size().unwrap_or((1240.0, 820.0));
+            #[cfg(all(windows, test))]
+            let (width, height) = if session.activation_release.is_some() {
+                match std::env::var("DEVSWEEP_CONFIRM_WINDOW").as_deref() {
+                    Ok("720x560") => (720., 560.),
+                    Ok("720x820") => (720., 820.),
+                    Ok("1240x560") => (1240., 560.),
+                    _ => (width, height),
+                }
+            } else {
+                (width, height)
+            };
             let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
             let window = cx
                 .open_window(
@@ -4268,7 +4291,6 @@ mod tests {
         assert!(!group.contains("aria_selected"));
         assert!(!group.contains("aria_active_descendant"));
         assert!(source.contains("page.child(body).into_any_element(),\n            footer,"));
-        assert!(source.contains("clean-header-preview") && source.contains("clean-header-confirm"));
     }
 
     #[test]

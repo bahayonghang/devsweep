@@ -877,10 +877,16 @@ mod tests {
                 .sum::<u64>()
         );
         assert!(window.recycle_digest().unwrap().starts_with("sha256:"));
+        let previous = session.confirmation().unwrap();
+        session.apply_key(crate::shell::NavKey::Enter);
+        assert_eq!(session.confirmation(), Some(previous));
+        assert!(session.analyze_preview_recycle());
+        assert_ne!(session.confirmation(), Some(previous));
 
         session.analyze_context_focus(order[0]);
         assert!(session.analyze_window().unwrap().recycle_digest().is_some());
         session.analyze_select(order[0]);
+        assert!(session.confirmation().is_none());
         let window = session.analyze_window().unwrap();
         assert_eq!(window.board().recycle_ids(), vec![order[0]]);
         assert!(window.recycle_digest().is_none());

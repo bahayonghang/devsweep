@@ -50,15 +50,25 @@ fn desktop_batch_selection_preview_confirmation_and_history_use_the_same_executo
     let review = session.take_jobs().pop().unwrap().run();
     assert!(session.apply_job(review));
     let generation = session.batch_generation();
-    session.confirm_batch(generation);
-    session.confirm_batch(generation);
+    let ticket = session.confirmation().unwrap();
+    assert!(session.confirm(ticket));
+    assert!(!session.confirm(ticket));
+    assert!(
+        !session.apply_job(JobResult::OptimizeBatch {
+            generation,
+            result: Err(BatchError::Worker),
+        }),
+        "a late preview failure must not release a confirmed batch"
+    );
     let mut jobs = session.take_jobs();
     assert_eq!(jobs.len(), 1);
     assert!(session.batch().running());
+    assert_eq!(session.request_window_close(false), WindowClose::Wait);
     session.cancel_batch(previous);
     session.toggle_batch_item("dns.flush");
     assert_eq!(session.batch().selected.len(), 3);
     assert!(session.apply_job(jobs.pop().unwrap().run()));
+    assert_eq!(session.request_window_close(false), WindowClose::Exit);
     let report = session.batch().report.as_ref().unwrap();
     assert_eq!(report.outcomes.len(), 3);
     assert!(matches!(
@@ -80,6 +90,26 @@ fn desktop_batch_selection_preview_confirmation_and_history_use_the_same_executo
             .all(|item| history.contains(&item.operation_id))
     );
     assert!(history.lines().all(|line| line.contains(&report.batch_id)));
+
+    // A one-item plan uses the same explicit gate and a distinct generation.
+    for id in &ids[..2] {
+        session.toggle_batch_item(id);
+    }
+    session.review_batch();
+    let review = session.take_jobs().pop().unwrap().run();
+    assert!(session.apply_job(review));
+    let single = session.confirmation().unwrap();
+    assert!(!session.confirm(ticket));
+    session.apply_key(NavKey::Enter);
+    assert!(session.take_jobs().is_empty());
+    assert!(session.confirm(single));
+    assert!(!session.confirm(single));
+    let job = session.take_jobs().pop().unwrap();
+    assert!(session.apply_job(job.run()));
+    let outcomes = &session.batch().report.as_ref().unwrap().outcomes;
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].catalogue_id, "dns.flush");
+    assert_eq!(outcomes[0].outcome, BatchOutcome::Succeeded);
     std::fs::remove_file(path).unwrap();
     std::fs::remove_file(dir.join("optimize.lock")).unwrap();
     std::fs::remove_dir(dir).unwrap();

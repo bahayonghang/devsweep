@@ -1324,19 +1324,13 @@ impl ShellView {
                         )
                     })
                     .when(armed, |bar| {
-                        bar.child(
-                            ui::button(
-                                t,
-                                "analyze-confirm-recycle",
-                                copy::pick(locale, "Move to Recycle Bin", "移到回收站"),
-                                ButtonKind::Danger,
-                            )
-                            .accessibility_id("analyze-confirm-recycle")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let _ = this.session.analyze_confirm_recycle();
-                                cx.notify();
-                            })),
-                        )
+                        bar.child(self.confirmation_button(
+                            t,
+                            "analyze-confirm-recycle",
+                            copy::clean_confirm_action(locale),
+                            ButtonKind::Danger,
+                            cx,
+                        ))
                         .child(
                             ui::button(
                                 t,
