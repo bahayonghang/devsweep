@@ -23,8 +23,20 @@ pub struct Save {
     language: Option<LanguageTag>,
 }
 
+// Another process can replace an already completed field before the next
+// locked patch rereads the document. Such a field is not an unsaved edit.
+#[derive(Default)]
+pub(super) struct Completed {
+    pub(super) font: bool,
+    pub(super) theme: bool,
+    pub(super) scale: bool,
+    pub(super) motion: bool,
+    pub(super) closing: bool,
+}
+
 #[derive(Default)]
 pub struct Receipt {
+    completed: Completed,
     desktop: Option<DesktopPreferences>,
     language: Option<LanguageTag>,
     failure: Option<StoreError>,
@@ -73,10 +85,31 @@ impl Save {
     pub(super) fn write(self) -> Receipt {
         #[cfg(test)]
         delay_support_io();
+        self.write_with(preferences::save_desktop_patch)
+    }
+
+    fn write_with(
+        self,
+        mut write_patch: impl FnMut(
+            &PreferenceFiles,
+            DesktopPatch,
+        ) -> Result<DesktopPreferences, StoreError>,
+    ) -> Receipt {
         let mut receipt = Receipt::default();
         for patch in self.patches {
-            match preferences::save_desktop_patch(&self.files, patch) {
-                Ok(current) => receipt.desktop = Some(current),
+            let completed = match patch {
+                DesktopPatch::Font { .. } => &mut receipt.completed.font,
+                DesktopPatch::Theme { .. } => &mut receipt.completed.theme,
+                DesktopPatch::TextScalePercent { .. } => &mut receipt.completed.scale,
+                DesktopPatch::Motion { .. } => &mut receipt.completed.motion,
+                DesktopPatch::CloseBehavior { .. } => &mut receipt.completed.closing,
+                _ => unreachable!("only explicit window settings are submitted"),
+            };
+            match write_patch(&self.files, patch) {
+                Ok(current) => {
+                    *completed = true;
+                    receipt.desktop = Some(current);
+                }
                 Err(error) => {
                     receipt.failure = Some(error);
                     return receipt;
@@ -252,9 +285,10 @@ impl Session {
         let mut queued = self.saves.queued.take();
         if let Some(current) = receipt.desktop {
             if let Some(next) = &mut queued {
-                next.commit_desktop(current.clone(), &submitted);
+                next.commit_desktop(current.clone(), &submitted, &receipt.completed);
             }
-            self.draft.commit_desktop(current, &submitted);
+            self.draft
+                .commit_desktop(current, &submitted, &receipt.completed);
             self.shell.motion = self.draft.motion;
         }
         if let Some(language) = receipt.language {
@@ -271,5 +305,59 @@ impl Session {
             self.start_save(next)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn support_completed_patch_is_not_replayed_over_a_later_external_edit() {
+        let root = std::env::temp_dir().join(format!(
+            "devsweep-support-interleave-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let files = PreferenceFiles::new(root.join("settings"), root.join("protected.json"));
+        let mut session = Session::launch(files.clone());
+        session.enable_background_jobs();
+        session.set_theme(DesktopTheme::Light);
+        session.set_text_scale(125);
+        session.set_locale(Locale::ZhCn);
+        session.save_settings().unwrap();
+        let BackgroundJob::Save {
+            generation,
+            request,
+        } = session.take_jobs().pop().unwrap()
+        else {
+            unreachable!()
+        };
+        let lock = files.settings_dir.join("presentation-v1.lock");
+        fs::create_dir_all(&lock).unwrap();
+        let receipt = request.write_with(|files, patch| {
+            if matches!(patch, DesktopPatch::TextScalePercent { .. }) {
+                preferences::save_desktop_patch(
+                    files,
+                    DesktopPatch::Theme {
+                        value: DesktopTheme::System,
+                    },
+                )?;
+            }
+            preferences::save_desktop_patch(files, patch)
+        });
+        assert!(session.finish_save(generation, Ok(receipt)));
+        assert!(session.save_failure().is_some());
+        fs::remove_dir(lock).unwrap();
+        session.save_settings().unwrap();
+        session.dispatch_queued();
+        session.finish_workers();
+        assert!(!session.settings_dirty());
+        let restored = Session::launch(files);
+        assert_eq!(restored.text_scale(), 125);
+        assert_eq!(restored.locale(), Locale::ZhCn);
+        assert_eq!(restored.theme(), DesktopTheme::System);
+        fs::remove_dir_all(root).unwrap();
     }
 }

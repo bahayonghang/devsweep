@@ -585,22 +585,30 @@ struct Draft {
 impl Draft {
     /// Rebase untouched fields after every successful patch, including when a
     /// later patch fails and the user retries Save. Keep remaining user edits.
-    fn commit_desktop(&mut self, saved: DesktopPreferences, submitted: &Draft) {
-        if self.font == self.committed.font && self.font == submitted.font {
+    fn commit_desktop(
+        &mut self,
+        saved: DesktopPreferences,
+        submitted: &Draft,
+        completed: &settings::Completed,
+    ) {
+        if (completed.font || self.font == self.committed.font) && self.font == submitted.font {
             self.font = saved.font.clone();
         }
-        if self.theme == self.committed.theme && self.theme == submitted.theme {
+        if (completed.theme || self.theme == self.committed.theme) && self.theme == submitted.theme
+        {
             self.theme = saved.theme;
         }
-        if self.text_scale_percent == self.committed.text_scale_percent
+        if (completed.scale || self.text_scale_percent == self.committed.text_scale_percent)
             && self.text_scale_percent == submitted.text_scale_percent
         {
             self.text_scale_percent = saved.text_scale_percent;
         }
-        if self.motion == self.committed.motion && self.motion == submitted.motion {
+        if (completed.motion || self.motion == self.committed.motion)
+            && self.motion == submitted.motion
+        {
             self.motion = saved.motion;
         }
-        if self.close_to_tray != self.committed.close_behavior.is_exit()
+        if (completed.closing || self.close_to_tray != self.committed.close_behavior.is_exit())
             && self.close_to_tray == submitted.close_to_tray
         {
             self.close_to_tray = !saved.close_behavior.is_exit();
@@ -5165,19 +5173,6 @@ impl Session {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub fn save_protections(&mut self) -> Result<(), StoreError> {
-        let Some(files) = self.files.clone() else {
-            return Err(StoreError::Unavailable);
-        };
-        if self.protection_blocked {
-            return Err(StoreError::Blocked);
-        }
-        let paths = preferences::save_protections(&files, self.shell.protections())?;
-        self.shell.protections = paths;
-        Ok(())
-    }
-
     fn draft_desktop_dirty(&self) -> bool {
         self.draft.close_to_tray == self.draft.committed.close_behavior.is_exit()
             || self.draft.theme != self.draft.committed.theme
@@ -5375,7 +5370,13 @@ mod tests {
         // The font patch succeeded; a later scale patch may fail. Concurrent
         // theme/motion changes must already be rebased for the next Save.
         let submitted = session.draft.clone();
-        session.draft.commit_desktop(saved.clone(), &submitted);
+        let mut completed = settings::Completed {
+            font: true,
+            ..Default::default()
+        };
+        session
+            .draft
+            .commit_desktop(saved.clone(), &submitted, &completed);
         assert_eq!(session.draft.font, saved.font);
         assert_eq!(session.draft.theme, saved.theme);
         assert_eq!(session.draft.motion, saved.motion);
@@ -5383,7 +5384,8 @@ mod tests {
         assert_ne!(session.draft.text_scale_percent, saved.text_scale_percent);
         assert!(session.draft_desktop_dirty());
         saved.text_scale_percent = 125;
-        session.draft.commit_desktop(saved, &submitted);
+        completed.scale = true;
+        session.draft.commit_desktop(saved, &submitted, &completed);
         assert!(!session.draft_desktop_dirty());
     }
 
@@ -6791,7 +6793,11 @@ mod tests {
         fs::create_dir_all(&protected).unwrap();
         session.set_protections(vec![protected.display().to_string()]);
         assert!(!root.join("protect").join("protected-paths.json").exists());
-        session.save_protections().unwrap();
+        preferences::save_protections(
+            session.files.as_ref().unwrap(),
+            session.shell().protections(),
+        )
+        .unwrap();
         let protection_bytes = fs::read(root.join("protect").join("protected-paths.json")).unwrap();
         assert!(
             String::from_utf8(protection_bytes)
