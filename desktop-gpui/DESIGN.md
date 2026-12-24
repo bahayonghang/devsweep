@@ -709,6 +709,9 @@ native caption targets are optical or system geometry, not text spacing.
   Keep no default selection. Show prerequisites before confirmation and
   per-item receipts in input order. Pair a stop request with its boundary:
   it cannot undo the active item. Only completed maintenance counts.
+  Use `Danger` when the live preview includes a ready broken-startup removal,
+  even in a batch. A skipped removal or a separate Settings handoff does not
+  make the confirmation destructive.
 - Use wrapping body text for evidence, including unbroken identifiers, and
   the original value for accessibility. Keep button captions short, never
   use paths as button captions. Restore list focus without animation.

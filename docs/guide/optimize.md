@@ -30,6 +30,8 @@ Cancellation before dispatch, failure, timeout, and unknown after dispatch are d
 
 On the desktop, nothing is checked initially. Select tasks in the order you want them to run and choose **Review plan**. Read the impact, prerequisites and live digest before confirming. Use the arrow keys or Page Up and Page Down to scroll through the evidence. **Back to list** keeps the selection. Changing it requires a fresh review.
 
+If **Broken startup entries** is ready to run, the confirmation button shows a warning color even in a batch. DevSweep backs up the entries before removing them. It does not restore them automatically. A skipped removal does not trigger the warning.
+
 **Stop after current item** prevents later tasks from starting. It does not undo a task already in progress. The receipt lists each outcome in order, with its audit ID when available. Only successful maintenance tasks count. If the result is unknown after dispatch, check the audit before trying again.
 
 ## Local Windows update status

@@ -1,59 +1,34 @@
 use super::*;
 use crate::host_review::Phase;
-use devsweep_core::optimize::{MaintenanceActionClass, published_entries};
+use devsweep_core::optimize::{BatchReadiness, MaintenanceActionClass, published_entries};
 
-fn impact(locale: copy::Locale, id: &str) -> &'static str {
-    let pick = |en, zh| copy::pick(locale, en, zh);
-    match id {
-        "dns.flush" => pick(
-            "Clears cached DNS answers. The next lookup may be slower.",
-            "清空 DNS 缓存，下次查询可能较慢。",
-        ),
-        "maintenance.clock_probe" => pick(
-            "Sends three requests to time.windows.com without setting the clock.",
-            "向 time.windows.com 请求三次采样，不更改时钟。",
-        ),
-        "maintenance.clock_sync" => pick(
-            "Administrator · Clock changes can affect time-sensitive apps.",
-            "需要管理员权限。校时可能影响依赖系统时间的应用。",
-        ),
-        "maintenance.retrim" => pick(
-            "Administrator · Retrims eligible SSDs. This cannot be undone.",
-            "需要管理员权限。重新修剪符合条件的 SSD，无法撤销。",
-        ),
-        "maintenance.image_scan" => pick(
-            "Administrator · Scans the Windows image without repairing it.",
-            "需要管理员权限。扫描 Windows 映像，不执行修复。",
-        ),
-        "maintenance.image_repair" => pick(
-            "Administrator · Repairs a verified repairable Windows image. No rollback.",
-            "需要管理员权限。修复已证实可修复的 Windows 映像，无法回退。",
-        ),
-        "maintenance.dead_startup" => pick(
-            "Administrator · Backs up and removes startup entries with missing targets. No automatic undo.",
-            "需要管理员权限。备份并移除目标已丢失的启动项，不会自动恢复。",
-        ),
-        _ => pick(
-            "Only opens Windows Settings. You decide what to change there.",
-            "仅打开 Windows 设置，是否更改由你决定。",
-        ),
-    }
-}
-
-fn confirm_label(locale: copy::Locale, id: Option<&str>) -> &'static str {
-    let pick = |en, zh| copy::pick(locale, en, zh);
-    match id {
-        Some("dns.flush") => pick("Flush DNS cache", "刷新 DNS 缓存"),
-        Some("maintenance.clock_probe") => pick("Check clock offset", "检查时钟偏差"),
-        Some("maintenance.clock_sync") => pick("Resync clock", "重新同步时钟"),
-        Some("maintenance.retrim") => pick("Retrim SSDs", "重新修剪 SSD"),
-        Some("maintenance.image_scan") => pick("Scan Windows image", "扫描 Windows 映像"),
-        Some("maintenance.image_repair") => pick("Repair Windows image", "修复 Windows 映像"),
-        Some("maintenance.dead_startup") => pick("Remove broken entries", "移除失效启动项"),
-        Some("settings.search") => pick("Open search settings", "打开搜索设置"),
-        Some("settings.storage_recommendations") => pick("Open storage settings", "打开存储设置"),
-        Some("settings.energy_recommendations") => pick("Open energy settings", "打开节能设置"),
-        _ => pick("Run reviewed maintenance", "执行已审阅的维护任务"),
+impl crate::shell::BatchState {
+    pub(crate) fn confirmation_control(
+        &self,
+        locale: copy::Locale,
+    ) -> Option<(&'static str, ButtonKind)> {
+        let mut kind = ButtonKind::Primary;
+        let mut label = copy::pick(locale, "Run reviewed maintenance", "执行已审阅的维护任务");
+        if let Some(preview) = self.single_preview() {
+            let task = copy::optimize_task(locale, &preview.operation_id);
+            label = task.confirm?;
+            if task.destructive {
+                kind = ButtonKind::Danger;
+            }
+        } else {
+            let items = &self.ordered_preview()?.operations;
+            for item in items {
+                let task = copy::optimize_task(locale, &item.operation_id);
+                if items.len() == 1 {
+                    label = task.confirm?;
+                }
+                if task.destructive && matches!(item.state, BatchReadiness::Ready { .. }) {
+                    kind = ButtonKind::Danger;
+                    break;
+                }
+            }
+        }
+        Some((label, kind))
     }
 }
 
@@ -186,11 +161,12 @@ impl ShellView {
             let id = entry.id;
             let checked = batch.selected.iter().any(|s| s == id);
             let key = SharedString::from(format!("optimize-check-{id}"));
-            let title = copy::optimize_task_title(locale, id);
+            let task = copy::optimize_task(locale, id);
+            let title = task.title;
             let detail = format!(
                 "{} · {}",
                 copy::optimize_class_label(locale, "execute"),
-                impact(locale, id)
+                task.detail
             );
             let item = ui::list_row(
                 t,
@@ -276,7 +252,7 @@ impl ShellView {
                 } else {
                     copy::optimize_class_label(locale, "guidance").into()
                 };
-                let title = copy::optimize_task_title(locale, id);
+                let title = copy::optimize_task(locale, id).title;
                 let guide = div()
                     .id(ElementId::Name(key.clone()))
                     .px(ui::SPACE_2)
@@ -359,7 +335,7 @@ impl ShellView {
                     pick("Running", "正在执行"),
                     i + 1,
                     count,
-                    copy::optimize_task_title(locale, evidence.rows[i].id)
+                    copy::optimize_task(locale, evidence.rows[i].id).title
                 ),
                 None => pick("Checking the live plan", "正在核对实时计划").into(),
             },
@@ -372,7 +348,6 @@ impl ShellView {
                 count
             ),
         };
-        let ready = phase == Phase::Ready;
         let result = phase == Phase::Finished;
         let group = if result {
             "optimize-batch-results"
@@ -410,8 +385,8 @@ impl ShellView {
             "按下列顺序执行。取消只在项间生效，不会撤销已开始的任务。")));
         }
         for (index, row) in evidence.rows.iter().enumerate() {
-            let title = copy::optimize_task_title(locale, row.id);
-            let state = format!("{}. {title} · {}", index + 1, row.status);
+            let task = copy::optimize_task(locale, row.id);
+            let state = format!("{}. {} · {}", index + 1, task.title, row.status);
             let prefix = if result {
                 "optimize-result"
             } else {
@@ -434,11 +409,7 @@ impl ShellView {
                     ),
                 ));
             if !result {
-                item = item.child(format!(
-                    "{}: {}",
-                    pick("Impact", "影响"),
-                    impact(locale, row.id)
-                ));
+                item = item.child(format!("{}: {}", pick("Impact", "影响"), task.detail));
             }
             if let Some(id) = &row.audit {
                 item = item.child(ui::muted(
@@ -522,12 +493,12 @@ impl ShellView {
                 .on_click(cx.listener(move |this, _, _, cx| back(this, cx)))
                 .on_a11y_action(gpui::AccessibleAction::Click, on_view_a11y(cx, back)),
             );
-            if ready {
+            if let Some((label, kind)) = batch.confirmation_control(locale) {
                 actions = actions.child(self.confirmation_button(
                     t,
                     "optimize-batch-confirm",
-                    confirm_label(locale, (count == 1).then(|| evidence.rows[0].id)),
-                    ButtonKind::Primary,
+                    label,
+                    kind,
                     cx,
                 ));
             }
