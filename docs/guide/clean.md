@@ -63,6 +63,23 @@ devsweep clean rules list
 
 Execution appends redacted Clean V1 records only to `%LOCALAPPDATA%\DevSweep\audit\v1\clean.jsonl`. Records are `execution_transition` or `protection_mutation`. They do not contain argv, command strings, raw paths, plan payloads, or localized text. Unknown versions and corrupt bytes are preserved and fail closed. The removed `--audit-log` path and `%APPDATA%\devsweep\audit.jsonl` are never discovered or rewritten.
 
+## Choose a desktop scan scope
+
+Open **Clean** and choose a scope. With **Project artifacts** or **All**, use
+**Choose folder** if no folder is listed. Check the paths, then choose **Scan**.
+Picking, changing, removing or canceling a folder never starts a scan. The
+desktop does not substitute its working directory. Removing a root changes the
+scan list, not the files; a listed parent still covers its descendants.
+
+The desktop shares saved folders with `devsweep clean roots list`. If a folder
+is unavailable, reconnect it, change it or remove it. If an edit cannot be
+saved, the session-only notice means the next launch will use the saved list.
+
+**All** scans projects only unless you choose **Include global caches** and
+confirm the combined scan. **Global caches** also needs confirmation. Consent
+is for one scan: rescanning **All** returns to projects only. Neither option
+includes **Downloads**. AI tools are a separate view, not part of any scope.
+
 ## Browse desktop review and results
 
 Each page shows up to 48 matches. For example, the last page of 100 items shows **97–100 / 100**. Use **Previous** and **Next**, or press `Page Up` and `Page Down`. `Alt+↑` and `Alt+↓` move one row, including across page boundaries. `Alt+Home` and `Alt+End` jump to the first and last match.
