@@ -2454,8 +2454,7 @@ fn push_clean_ai_lines(session: &Session, entries: &mut Vec<PanelEntry>) {
             copy::clean_ai_phase_review(locale, view.rows().len(), view.sensitive_count())
         }
         AiSubviewPhase::Cleaning => copy::clean_ai_phase_cleaning(locale).to_string(),
-        AiSubviewPhase::Completed => copy::clean_ai_phase_completed(locale).to_string(),
-        AiSubviewPhase::Failed => copy::clean_ai_phase_failed(locale).to_string(),
+        AiSubviewPhase::Completed | AiSubviewPhase::Failed => view.result_status(locale).2,
     };
     entries.push(PanelEntry::Text(phase_line));
     if let Some(detail) = view.failure_detail() {

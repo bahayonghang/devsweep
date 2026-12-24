@@ -1666,12 +1666,18 @@ impl ShellView {
                     }),
             )
             .children(self.shared_notices(t));
-        if let Some(notice) = view.notice() {
-            page = page.child(ui::notice(
-                t,
-                Tone::Warning,
-                clean_outcome_line(locale, notice),
-            ));
+        if phase == AiSubviewPhase::Review
+            && let Some(notice) = view.notice()
+            && view.recovery_issue() != Some(notice)
+        {
+            let text = clean_outcome_line(locale, notice);
+            page = page.child(
+                ui::notice(t, Tone::Warning, text)
+                    .id("clean-ai-review-notice")
+                    .accessibility_id("clean-ai-review-notice")
+                    .role(gpui::Role::Status)
+                    .aria_label(text),
+            );
         }
         if phase == AiSubviewPhase::Review
             && let Some(detail) = view.failure_detail()
@@ -1728,25 +1734,18 @@ impl ShellView {
                 )
             }
             AiSubviewPhase::Failed | AiSubviewPhase::Completed => {
-                let unknown = view.notice() == Some(CleanOutcomeNotice::UnknownAfterDispatch);
-                let (icon, title, tone) = if unknown {
-                    ("alert", copy::clean_ai_title(locale), t.warning)
-                } else if phase == AiSubviewPhase::Failed {
-                    ("alert", copy::clean_ai_phase_failed(locale), t.danger)
-                } else {
-                    (
-                        "check-circle",
-                        copy::clean_ai_phase_completed(locale),
-                        t.input,
-                    )
-                };
+                let (icon, tone, title) = view.result_status(locale);
                 ui::any(
                     ui::paper(t)
+                        .id("clean-ai-result")
+                        .accessibility_id("clean-ai-result")
+                        .role(gpui::Role::Status)
+                        .aria_label(title.clone())
                         .p(ui::SPACE_3)
                         .flex_row()
                         .items_center()
                         .gap(ui::SPACE_3)
-                        .child(ui::icon_tile(t, icon, tone))
+                        .child(ui::icon_tile(t, icon, t.tone(tone)))
                         .child(
                             div()
                                 .flex()
@@ -2115,11 +2114,34 @@ impl ShellView {
         let locale = self.session.locale();
         let view = self.session.clean_ai();
         let mut list = div().flex().flex_col().gap(ui::SPACE_1);
-        if view.recovery_loaded() && view.recovery().is_empty() {
-            list = list.child(ui::muted(t, copy::clean_ai_recovery_empty(locale)));
+        if let Some(issue) = view.recovery_issue() {
+            let text = clean_outcome_line(locale, issue);
+            list = list.child(
+                ui::banner(t, Tone::Warning, text)
+                    .id("clean-ai-recovery-issue")
+                    .accessibility_id("clean-ai-recovery-issue")
+                    .role(gpui::Role::Status)
+                    .aria_label(text),
+            );
+        }
+        if view.recovery_loaded() {
+            let count = view.recovery().len();
+            let text = if count == 0 {
+                copy::clean_ai_recovery_empty(locale).to_string()
+            } else {
+                format!("{}: {count}", copy::clean_ai_recovery_title(locale))
+            };
+            list = list.child(
+                ui::muted(t, text.clone())
+                    .id("clean-ai-bundles")
+                    .accessibility_id("clean-ai-bundles")
+                    .role(gpui::Role::Status)
+                    .aria_label(text),
+            );
         }
         for bundle in view.recovery() {
             let bundle_id = bundle.id.clone();
+            let accessible_id = bundle.id.clone();
             list = list.child(
                 div()
                     .flex()
@@ -2145,6 +2167,15 @@ impl ShellView {
                             copy::clean_ai_restore_action(locale),
                             ButtonKind::Secondary,
                         )
+                        .accessibility_id(SharedString::from(format!(
+                            "clean-ai-restore-{bundle_id}"
+                        )))
+                        .on_a11y_action(
+                            gpui::AccessibleAction::Click,
+                            on_view_a11y(cx, move |this, cx| {
+                                this.clean_ai_restore(accessible_id.clone(), cx)
+                            }),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.clean_ai_restore(bundle_id.clone(), cx)
                         })),
@@ -2154,11 +2185,15 @@ impl ShellView {
         if let Some(plan) = view.planned_restore()
             && let Some(target) = plan.targets.first()
         {
-            list = list.child(ui::banner(
-                t,
-                Tone::Info,
-                copy::clean_ai_restore_ready(locale, &target.relative_path, &target.content_sha256),
-            ));
+            let text =
+                copy::clean_ai_restore_ready(locale, &target.relative_path, &target.content_sha256);
+            list = list.child(
+                ui::banner(t, Tone::Info, text.clone())
+                    .id("clean-ai-restore-plan")
+                    .accessibility_id("clean-ai-restore-plan")
+                    .role(gpui::Role::Status)
+                    .aria_label(text),
+            );
         }
         if let Some(bundle) = view.restore_refused_bundle() {
             list = list.child(ui::banner(
@@ -2178,6 +2213,11 @@ impl ShellView {
                         "refresh",
                         copy::clean_ai_recovery_refresh(locale),
                         ButtonKind::Ghost,
+                    )
+                    .accessibility_id("clean-ai-recovery-refresh")
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, |this, cx| this.clean_ai_refresh_recovery(cx)),
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.clean_ai_refresh_recovery(cx))),
                 ),

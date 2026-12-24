@@ -266,6 +266,7 @@ pub struct CleanAiView {
     execution: Option<(usize, usize)>,
     recovery: Vec<AiRecoveryBundle>,
     recovery_loaded: bool,
+    recovery_issue: Option<CleanOutcomeNotice>,
     restore: Option<AiPlanV1>,
     restore_refused_bundle: Option<String>,
 }
@@ -294,6 +295,7 @@ impl CleanAiView {
             execution: None,
             recovery: Vec::new(),
             recovery_loaded: false,
+            recovery_issue: None,
             restore: None,
             restore_refused_bundle: None,
         }
@@ -492,7 +494,78 @@ impl CleanAiView {
     }
 
     pub fn notice(&self) -> Option<CleanOutcomeNotice> {
-        self.notice
+        self.notice.or(self.recovery_issue)
+    }
+
+    pub fn recovery_issue(&self) -> Option<CleanOutcomeNotice> {
+        self.recovery_issue
+    }
+
+    /// A worker returning is not evidence of a move. Only report counts
+    /// actually supplied by the executor, independently of the current listing.
+    pub fn result_status(&self, locale: Locale) -> (&'static str, crate::ui::Tone, String) {
+        use crate::{copy::pick, ui::Tone};
+        use CleanOutcomeNotice::*;
+        let (icon, tone, title) = match self.notice {
+            Some(TrashReported) => (
+                "check-circle",
+                Tone::Success,
+                pick(locale, "AI move completed", "AI 移出完成"),
+            ),
+            Some(Mixed | Partial) => (
+                "alert",
+                Tone::Warning,
+                pick(
+                    locale,
+                    "AI operation partially completed",
+                    "AI 操作部分完成",
+                ),
+            ),
+            Some(Canceled) => (
+                "stop",
+                Tone::Neutral,
+                pick(locale, "AI operation canceled", "AI 操作已取消"),
+            ),
+            Some(ConfirmationRequired | Unavailable) => (
+                "lock",
+                Tone::Warning,
+                pick(locale, "AI operation refused", "AI 操作被拒绝"),
+            ),
+            Some(StalePreview) => (
+                "refresh",
+                Tone::Warning,
+                pick(
+                    locale,
+                    "AI preview expired. Scan again.",
+                    "AI 预览已过期，请重新扫描。",
+                ),
+            ),
+            Some(NotStarted) => (
+                "alert",
+                Tone::Danger,
+                pick(locale, "AI task did not start", "AI 任务未启动"),
+            ),
+            Some(Failed) => (
+                "x",
+                Tone::Danger,
+                pick(locale, "AI operation failed", "AI 操作失败"),
+            ),
+            Some(UnknownAfterDispatch | Empty) | None => {
+                ("alert", Tone::Warning, copy::clean_outcome_unknown(locale))
+            }
+        };
+        let label = match self.execution {
+            Some((moved, bundles)) => match locale {
+                Locale::En => {
+                    format!("{title} · Reported moves: {moved} · New recovery bundles: {bundles}")
+                }
+                Locale::ZhCn => {
+                    format!("{title} · 已报告移出 {moved} 项 · 新增恢复包 {bundles} 个")
+                }
+            },
+            None => title.to_owned(),
+        };
+        (icon, tone, label)
     }
 
     pub fn set_notice(&mut self, notice: Option<CleanOutcomeNotice>) {
@@ -555,6 +628,7 @@ impl CleanAiView {
         self.execution = None;
         self.recovery.clear();
         self.recovery_loaded = false;
+        self.recovery_issue = None;
         self.restore = None;
         self.restore_refused_bundle = None;
         self.failure_detail = None;
@@ -768,12 +842,13 @@ impl CleanAiView {
             .as_ref()
             .and_then(CleanOutcomeNotice::from_ai_execute_report)
             .or_else(|| {
-                payload
-                    .error
-                    .as_ref()
-                    .and_then(CleanOutcomeNotice::from_ai_error)
+                payload.error.as_ref().map(|error| {
+                    CleanOutcomeNotice::from_ai_error(error)
+                        .unwrap_or(CleanOutcomeNotice::Unavailable)
+                })
             })
-            .or(payload.canceled.then_some(CleanOutcomeNotice::Canceled));
+            .or(payload.canceled.then_some(CleanOutcomeNotice::Canceled))
+            .unwrap_or(CleanOutcomeNotice::UnknownAfterDispatch);
         self.failure_detail = payload
             .error
             .as_ref()
@@ -781,24 +856,17 @@ impl CleanAiView {
         if let Some(report) = payload.report.as_ref() {
             self.execution = Some((report.moved.len(), report.bundle_ids.len()));
         }
-        match notice {
-            Some(notice) => {
-                self.phase = if notice == CleanOutcomeNotice::Failed {
-                    AiSubviewPhase::Failed
-                } else {
-                    AiSubviewPhase::Completed
-                };
-                self.set_notice(Some(notice));
-            }
-            None => {
-                self.phase = if payload.error.is_some() {
-                    AiSubviewPhase::Failed
-                } else {
-                    AiSubviewPhase::Completed
-                };
-                self.set_notice(None);
-            }
-        }
+        self.phase = if notice == CleanOutcomeNotice::Failed {
+            AiSubviewPhase::Failed
+        } else {
+            AiSubviewPhase::Completed
+        };
+        self.set_notice(Some(notice));
+        self.recovery.clear();
+        self.recovery_loaded = false;
+        self.recovery_issue = None;
+        self.restore = None;
+        self.restore_refused_bundle = None;
     }
 
     pub(crate) fn worker_failed(
@@ -810,11 +878,12 @@ impl CleanAiView {
         if recovery {
             self.restore = None;
             self.restore_refused_bundle = None;
-        } else {
-            self.phase = AiSubviewPhase::Failed;
-            self.preview = None;
-            self.execution = None;
+            self.recovery_issue = Some(notice);
+            return;
         }
+        self.phase = AiSubviewPhase::Failed;
+        self.preview = None;
+        self.execution = None;
         self.failure_detail = Some(bounded_detail(message));
         self.set_notice(Some(notice));
     }
@@ -823,58 +892,51 @@ impl CleanAiView {
     pub fn on_recovery_result(&mut self, payload: CleanAiRecoveryPayload) {
         self.restore = None;
         self.restore_refused_bundle = None;
-        match payload.list {
-            Some(list) => {
-                self.recovery = list.bundles;
-                self.recovery_loaded = true;
-                self.failure_detail = None;
-                self.set_notice(None);
-            }
+        self.recovery_issue = None;
+        self.recovery_loaded = payload.list.is_some();
+        self.recovery = match payload.list {
+            Some(list) => list.bundles,
             None => {
-                let error = payload.error;
-                self.failure_detail = error.as_ref().map(|error| bounded_detail(&error.message));
-                self.set_notice(Some(
-                    error
+                self.recovery_issue = Some(
+                    payload
+                        .error
                         .as_ref()
                         .and_then(CleanOutcomeNotice::from_ai_error)
                         .unwrap_or(CleanOutcomeNotice::Unavailable),
-                ));
+                );
+                Vec::new()
             }
-        }
+        };
     }
 
-    /// Applies one restore-plan result. The plan never copies payload bytes.
+    /// A plan is not a restore receipt, nor can it amend an earlier move.
     pub fn on_restore_result(&mut self, payload: CleanAiRestorePayload) {
-        match payload.plan {
-            Some(plan) => {
-                self.restore = Some(plan);
-                self.restore_refused_bundle = None;
-                self.failure_detail = None;
-                self.set_notice(None);
-            }
-            None => {
-                self.restore = None;
-                self.restore_refused_bundle = Some(payload.bundle_id);
-                let error = payload.error;
-                self.failure_detail = error.as_ref().map(|error| bounded_detail(&error.message));
-                self.set_notice(Some(
-                    error
-                        .as_ref()
-                        .and_then(CleanOutcomeNotice::from_ai_error)
-                        .unwrap_or(CleanOutcomeNotice::Failed),
-                ));
-            }
+        self.restore = payload.plan;
+        self.restore_refused_bundle = None;
+        self.recovery_issue = None;
+        if self.restore.is_none() {
+            self.restore_refused_bundle = Some(payload.bundle_id);
+            self.recovery_issue = Some(
+                payload
+                    .error
+                    .as_ref()
+                    .and_then(CleanOutcomeNotice::from_ai_error)
+                    .unwrap_or(CleanOutcomeNotice::Failed),
+            );
         }
     }
 
     /// Truthful history entry for the last terminal execution, if any.
     pub fn history_entry(&self, locale: Locale) -> Option<String> {
-        let (moved, bundles) = self.execution?;
+        let Some((moved, bundles)) = self.execution else {
+            return self.notice.map(|_| self.result_status(locale).2);
+        };
         let mut entry = copy::history_clean_ai_executed(locale, moved, bundles);
         let qualification = match self.notice() {
             Some(CleanOutcomeNotice::UnknownAfterDispatch) => copy::clean_outcome_unknown(locale),
             Some(CleanOutcomeNotice::Mixed) => copy::clean_outcome_mixed(locale),
             Some(CleanOutcomeNotice::Failed) => copy::clean_outcome_failed(locale),
+            Some(CleanOutcomeNotice::Canceled) => copy::clean_outcome_canceled(locale),
             _ => return Some(entry),
         };
         entry.push(' ');
@@ -1294,6 +1356,37 @@ mod tests {
         assert!(entry.contains("AI review executed"), "{entry}");
         assert!(entry.contains("2 targets moved"), "{entry}");
         assert!(!entry.to_ascii_lowercase().contains("succeeded"), "{entry}");
+        cleanup(&home);
+    }
+
+    #[test]
+    fn ai_recovery_cannot_turn_an_unknown_move_into_success() {
+        let home = isolated_ai_review_home();
+        let mut view = reviewed_view(&home);
+        view.on_execute_result(CleanAiExecutePayload {
+            report: Some(AiExecuteReportV1 {
+                schema: "devsweep.ai.execute.v1".into(),
+                version: 1,
+                outcome: "unknown".into(),
+                code: Some("unknown_after_dispatch".into()),
+                bundle_ids: vec![RECOVERY_BUNDLE_ID.into(), "b".repeat(32)],
+                moved: vec!["cache/regen-a".into()],
+            }),
+            error: None,
+            canceled: true,
+        });
+        view.on_recovery_result(CleanAiRecoveryPayload {
+            list: Some(clean::ai_recovery_list(&home).unwrap()),
+            error: None,
+        });
+        assert_eq!(
+            view.notice(),
+            Some(CleanOutcomeNotice::UnknownAfterDispatch)
+        );
+        let entry = view.history_entry(Locale::En).unwrap();
+        assert!(entry.contains("unknown after dispatch"));
+        assert!(entry.contains("1 targets moved with 2 recovery bundles"));
+        assert!(view.recovery().is_empty());
         cleanup(&home);
     }
 

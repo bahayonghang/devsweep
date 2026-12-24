@@ -1076,20 +1076,6 @@ pub fn clean_ai_phase_cleaning(locale: Locale) -> &'static str {
     }
 }
 
-pub fn clean_ai_phase_completed(locale: Locale) -> &'static str {
-    match locale {
-        Locale::En => "The AI review action finished.",
-        Locale::ZhCn => "AI 审查操作已结束。",
-    }
-}
-
-pub fn clean_ai_phase_failed(locale: Locale) -> &'static str {
-    match locale {
-        Locale::En => "The AI review action did not finish.",
-        Locale::ZhCn => "AI 审查操作未完成。",
-    }
-}
-
 pub fn clean_ai_category_name(locale: Locale, id: &str) -> &'static str {
     match (locale, id) {
         (Locale::En, "cache") => "cache",
@@ -1216,6 +1202,9 @@ pub fn clean_ai_row_unsupported(locale: Locale) -> &'static str {
 /// Locale-neutral core reason code as user copy. Unknown codes stay verbatim.
 pub fn clean_ai_reason(locale: Locale, reason: &str) -> String {
     let mapped = match (locale, reason) {
+        (_, "selectable") => clean_ai_row_selectable(locale),
+        (_, "protected") => clean_ai_row_protected(locale),
+        (_, "unsupported_version") => clean_ai_row_unsupported(locale),
         (Locale::En, "not_regen") => "not a regenerable cache",
         (Locale::En, "current_version") => "current version",
         (Locale::En, "current_unknown") => "current version unknown",
@@ -2497,8 +2486,6 @@ mod tests {
                 clean_ai_landing_prompt(locale),
                 clean_ai_phase_scanning(locale),
                 clean_ai_phase_cleaning(locale),
-                clean_ai_phase_completed(locale),
-                clean_ai_phase_failed(locale),
                 clean_ai_confirm_action(locale),
                 clean_ai_row_selectable(locale),
                 clean_ai_row_inspect_only(locale),
