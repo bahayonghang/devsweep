@@ -9,12 +9,14 @@ require the new plan file.
 
 ```powershell
 devsweep clean scan --root . --scope all --format json --output observation.json
+devsweep clean review --observation observation.json
 devsweep clean plan --observation observation.json --select TARGET_ID --output plan.json
 devsweep clean preview --plan plan.json
 ```
 
-Read `TARGET_ID` values from `data.plan.targets[].id` in the observation
-envelope. Execute only after the live digest. Confirm the grammar with
+Copy `TARGET_ID` from the [offline review](/guide/scan#review-a-saved-report-offline)
+or `data.plan.targets[].id` in the scan envelope. `clean plan` needs the
+original scan file, not a review page. Execute only after the live digest. Confirm the grammar with
 `--help` before using it:
 
 ```powershell
@@ -27,14 +29,24 @@ There is no `--execute` flag.
 ## Safety
 
 - Scan results are not selectable until a completed report exists.
-- Preview is always a dry run. It never runs a command or moves trash.
+- Preview checks the selected targets without running cleanup commands or moving anything to the Recycle Bin. Check each ID, full path, rule, risk and action before confirming.
 - Execute requires the saved plan, the live `sha256:` digest from that preview, and `--confirm`.
 - Permanent delete is disabled. Docker is out of scope. Cargo home is inspect-only.
 - Command cleanup keeps program and argv separate. There is no `--audit-log` flag.
 
 ## Capacity
 
-Size labels show verified, partial lower-bound, or unknown evidence. Incomplete totals are never shown as exact. A trash success says the target was moved to trash; capacity becomes available after trash is emptied.
+Within one project and cleanup action, the scan merges evidence for repeated
+paths and counts a parent folder and its contents only once. Caches with the
+same name in different folders stay separate. If the scan finds multiple
+Cargo workspaces sharing a target directory, each workspace shows it as
+Inspect Only.
+
+Preview shows three estimates for the selection together. For example,
+`Verified: 100 B | Partial lower bound: 50 B | Unknown targets: 1` means
+DevSweep measured 100 B in full, counted at least 50 B elsewhere and could not
+size one target. These are not bytes freed. Moving a target to the Recycle Bin
+does not free its space until the bin is emptied.
 
 ## Protect and rules
 

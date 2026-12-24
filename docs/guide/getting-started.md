@@ -43,9 +43,11 @@ Scan, save the observation, then write a **new** plan from exact target IDs:
 
 ```powershell
 cargo run --locked --bin devsweep -- clean scan --root . --scope all --format json --output observation.json
+cargo run --locked --bin devsweep -- clean review --observation observation.json
 ```
 
-Read target IDs from `data.plan.targets[].id` in that V1 envelope. Then:
+Copy a selectable target's full ID from the review or `data.plan.targets[].id`
+in the saved scan. Replace `TARGET_ID` below, keeping the original observation:
 
 ```powershell
 cargo run --locked --bin devsweep -- clean plan --observation observation.json --select TARGET_ID --output plan.json

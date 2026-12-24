@@ -35,11 +35,12 @@ Save an observation, create a new plan from exact target IDs, then dry-run with 
 
 ```powershell
 devsweep clean scan --root . --scope all --format json --output observation.json
+devsweep clean review --observation observation.json
 devsweep clean plan --observation observation.json --select TARGET_ID --output plan.json
 devsweep clean preview --plan plan.json
 ```
 
-Read target IDs from the observation JSON (`data.plan.targets[].id` in the V1 envelope). Observation JSON is not a runnable plan; `clean preview` and `clean execute` require the **new** plan file.
+Copy a target ID from `clean review` or `data.plan.targets[].id` in the scan JSON. For a large report, [review one project at a time](docs/guide/scan.md#review-a-saved-report-offline). Pass the original scan to `clean plan`, not a review page. `clean preview` and `clean execute` require the **new** plan file.
 
 Execute only after the live digest and explicit confirmation. Confirm the grammar with `--help`; do not treat this as a first-run command:
 
@@ -61,6 +62,11 @@ devsweep clean rules list
 ```
 
 `--language <en|zh-CN>` localizes human output only. It is invalid with JSON or NDJSON.
+
+Use a new `--output` path in an existing directory. DevSweep checks the path
+before making changes, but a later write can still fail. Check the action's
+state and available history before retrying. See [saving action results](docs/reference/cli.md#saving-action-results)
+for pipe closures and exit codes.
 
 See [`docs/guide/cli-migration.md`](docs/guide/cli-migration.md) for labeled old→new mappings.
 

@@ -11,6 +11,7 @@ mod sizing;
 pub(crate) mod windows_version;
 
 pub(crate) use containment::path_contains_path;
+pub use identity::project_root_key;
 pub(crate) use identity::{PathIdentity, capture_path_identity};
 pub(crate) use identity::{
     normalize_absolute_path, normalize_path_for_compare, path_is_within, paths_equal,

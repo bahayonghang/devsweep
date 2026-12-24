@@ -41,7 +41,7 @@ explicitly adds cleanup support.
   - `just test`
 - CLI roots:
   - bare `devsweep [--language <en|zh-CN>]` opens the TUI;
-  - `clean {scan,plan,preview,execute,protect,rules}`;
+  - `clean {scan,review,plan,preview,execute,roots,protect,rules,ai}`;
   - `software {inventory,plan,preview,uninstall}`;
   - `optimize {list,plan,preview,run}`;
   - `analyze scan`, `status {snapshot,live}`, and read-only
@@ -104,12 +104,18 @@ explicitly adds cleanup support.
   well-formed but mismatched digest -> stale-authority exit 3.
 - Existing named output -> `output_exists`, exit 6, and the existing bytes are
   unchanged.
-- Agreed for [#39](https://github.com/bahayonghang/devsweep/issues/39), not
-  yet implemented uniformly: refuse a detectable closed stdout pipe before
-  dispatch. After a successful action, exit 0 for human and JSON output if
-  the only error is the reader closing that pipe. Preserve the action record;
-  a broken pipe must not mask failure, cancellation, a partial result or an
-  unknown outcome. Other result write failures exit 6. Never replay the action.
+- [Action output](https://github.com/bahayonghang/devsweep/issues/39): after
+  CLI input decoding and before mutation, execution audit or external dispatch,
+  call `preflight_action_output`. Inspect the leaf without following symlinks
+  and require an inspectable parent directory. Do not reserve an empty file.
+  Check stdout only without a named destination. Windows can detect an already
+  closed pipe and stop before dispatch with exit 0; other platforms detect
+  closure at write time only.
+- A closed stdout reader during human or JSON result delivery leaves the
+  action's exit class and audit intact. Only success exits 0. Keep live stream
+  cancellation and joining separate from one-shot result delivery. Final
+  creation stays exclusive. A late conflict, other write failure or sync
+  failure exits 6; never reopen a failed sink, claim rollback or replay an action.
 - Unsupported catalogue key, placeholder drift, duplicate visible mnemonic,
   unknown language tag, wrong Status field/type/unit/terminal, or documentation
   manifest drift -> test/build failure.
@@ -190,6 +196,11 @@ mod status;
 #### 3. Contracts
 
 - `clean preview` is always dry-run and must not call command or trash runners.
+- Render human preview rows from `ExecutionReport.outcomes` in order. Match
+  each ID to its plan details without including unselected rows. Show all
+  three `estimated_recoverable` fields, the selected count, dry-run skips and
+  the full `sha256:` digest in both languages. A valid zero-selection preview
+  still succeeds and returns the digest, with no actions listed.
 - `clean execute` requires `--plan`, the matching live `--preview-digest`, and
   `--confirm`; execution must never discover new targets.
 - The CLI/TUI validates a v2 `UntrustedPlan` once before the executor sees it.
@@ -1242,7 +1253,8 @@ cargo test --workspace --locked --all-targets --target-dir /tmp/devsweep-check
 #### 2. Signatures
 
 - Private ranking owner:
-  - `scan::ranking::rank_cleanup_plan(&mut CleanupPlan)`
+  - `scan::ranking::rank_cleanup_plan_at(&mut CleanupPlan, SystemTime, Duration)`
+  - `scan::ranking::reposition_target(&mut [CleanTarget], usize, SystemTime)`
 - Score helper:
   - `scan::ranking::freshness_tiebreaker(&CleanTarget, SystemTime) -> f64`
 - Production report boundaries:
@@ -1264,8 +1276,9 @@ cargo test --workspace --locked --all-targets --target-dir /tmp/devsweep-check
 - Ranking ownership lives in private `scan::Sweeper::full_scan_outcome`: it
   merges project and global results and calls the ranking helper exactly once
   per cumulative set. Scanner and provider modules return unranked plans and
-  must not call ranking themselves; report methods project the ranked result
-  without re-ranking it.
+  must not call ranking themselves. A reviewed size change moves just the
+  changed row using the same comparator, without repeating discovery, dedupe,
+  freshness checks or default selection. Consumers never sort the report.
 - Plan targets are ordered by descending `estimated_bytes`; ties use the shared
   size/age score, older `last_modified`, then `TargetId` for deterministic
   output.
@@ -1485,6 +1498,9 @@ if manifest.is_file() && project_root.join("target").is_dir() {
   - `devsweep clean scan [--root PATH]... [--scope <projects|global|all>]
     --format json [--rescan-target TARGET_ID]`
   - `devsweep analyze scan --root PATH [--format <human|json>] [--output FILE]`
+  - `devsweep clean review --observation FILE [--project PATH] [--offset N]
+    [--limit N] [--format <human|json>] [--output FILE]` (offline;
+    see [Scan Coverage](./scan-coverage.md))
   - `devsweep clean plan --observation FILE --select TARGET_ID... --output FILE`
   - `devsweep clean preview --plan FILE [--format <human|json>] [--output FILE]`
   - `devsweep clean execute --plan FILE --preview-digest DIGEST --confirm
@@ -1492,7 +1508,7 @@ if manifest.is_file() && project_root.join("target").is_dir() {
 - TUI inventory boundary:
   `inventory_root_with_cancel(&Path, Option<&Arc<FlagCancelObserver>>) -> Result<InventoryReport>`.
 - Review boundary:
-  `rescan_target_size(&mut CleanupPlan, &TargetId, cancel) -> Result<()>`.
+  `Sweeper::full_scan_report_rescanning_target_with_cancel(options, target_id, progress, cancel) -> Result<ScanReport>`.
 
 #### 3. Contracts
 
@@ -1512,7 +1528,10 @@ if manifest.is_file() && project_root.join("target").is_dir() {
   other for Cargo metadata behavior.
 - `--rescan-target` accepts only an exact target ID discovered by the current
   scan. It replaces that target's size observation under a larger but bounded
-  walk, reusing cancellation and reparse checks.
+  walk, reusing cancellation and reparse checks. The requested scope is
+  unchanged: `projects` skips providers, `all` still evaluates them. The
+  reviewed report recomputes all three capacity totals from the resulting
+  observations and retains independent coverage and diagnostics.
 - Capacity inventory returns read-only `InventoryReport` observations and optional
   inspect-only pnpm evidence. It has no cleanup intent/action and the plan
   decoder must reject it explicitly.
@@ -1554,7 +1573,9 @@ if manifest.is_file() && project_root.join("target").is_dir() {
   execution-ancestor tags plus an unverifiable probe.
 - Report tests assert typed truncation process metadata, total separation, and
   that warnings do not change validation or digest authority.
-- Rescan tests assert exact-ID replacement, cancellation, and reparse denial.
+- Rescan tests compare observations by ID with a fixed clock. Cover growth,
+  shrinkage, ties, complete zero, path denial, unchanged sibling selection and
+  evidence, and cancellation before review and during the higher-budget walk.
 - CLI tests assert report decoding, capacity-inventory rejection by
   `clean plan --observation`, and valid `--rescan-target` parsing.
 - Inventory tests assert observations are read-only and an orphan-pnpm finding
@@ -1574,7 +1595,7 @@ Correct:
 
 ```rust
 // Locate the reviewed object in the current scan before replacing its estimate.
-rescan_target_size(&mut plan, &target_id, None)?;
+let report = sweeper.full_scan_report_rescanning_target(&options, &target_id, &mut |_| {})?;
 ```
 
 ---

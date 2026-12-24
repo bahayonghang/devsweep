@@ -27,8 +27,8 @@ use super::super::{
         StatusProcessPlanCommand, StatusSnapshotCommand,
     },
     output::{
-        ApplicationError, ExitClass, OutputSink, ResultFormat, ensure_output_absent,
-        from_domain_code, write_json,
+        ApplicationError, ExitClass, OutputSink, ResultFormat, from_domain_code,
+        preflight_action_output, write_json,
     },
     presentation,
 };
@@ -54,7 +54,9 @@ pub(super) fn run(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
             })
             .map_err(|error| localize_process_action_error(cli, locale, error)),
             StatusCommand::KeepAwake(group) => match &group.command {
-                StatusKeepAwakeCommand::Run(command) => run_keep_awake(cli, locale, command),
+                StatusKeepAwakeCommand::Run(command) => {
+                    run_keep_awake(cli, locale, command, session_service)
+                }
                 StatusKeepAwakeCommand::Status(command) => {
                     run_keep_awake_query(cli, locale, command, "STATUS")
                 }
@@ -205,7 +207,7 @@ fn write_live_event(
             ApplicationError::failed("output_serialize_failed", error.to_string())
         })?;
         bytes.push(b'\n');
-        return sink.write_all(&bytes).map_err(classify_write);
+        return sink.write_stream_chunk(&bytes).map_err(classify_write);
     }
     let Some(text) = presentation::status::live_event(locale, event)
         .map_err(|error| ApplicationError::failed("catalogue_render_failed", error.to_string()))?
@@ -214,7 +216,7 @@ fn write_live_event(
     };
     let mut bytes = text.into_bytes();
     bytes.push(b'\n');
-    sink.write_all(&bytes).map_err(classify_write)
+    sink.write_stream_chunk(&bytes).map_err(classify_write)
 }
 
 fn write_producer_error_terminal(
@@ -235,7 +237,7 @@ fn write_producer_error_terminal(
     let mut bytes = serde_json::to_vec(&event)
         .map_err(|error| ApplicationError::failed("output_serialize_failed", error.to_string()))?;
     bytes.push(b'\n');
-    sink.write_all(&bytes).map_err(classify_write)
+    sink.write_stream_chunk(&bytes).map_err(classify_write)
 }
 
 fn classify_write(error: io::Error) -> ApplicationError {
@@ -253,7 +255,8 @@ fn write_human(cli: &Cli, text: &str) -> Result<(), ApplicationError> {
     let mut sink = OutputSink::open(cli.output_path())?;
     let mut bytes = text.as_bytes().to_vec();
     bytes.push(b'\n');
-    sink.write_all(&bytes).map_err(classify_write)
+    sink.write_all(&bytes)
+        .map_err(|error| ApplicationError::failed("output_write_failed", error.to_string()))
 }
 
 fn map_status_error(error: StatusError) -> ApplicationError {
@@ -350,7 +353,7 @@ fn run_process_terminate_with(
     killer: &mut dyn devsweep_core::status::ProcessKiller,
     audit: &mut dyn ProcessActionAudit,
 ) -> Result<(), ApplicationError> {
-    ensure_output_absent(cli.output_path())?;
+    preflight_action_output(cli.output_path())?;
     let report = terminate_bound_process_audited(
         plan,
         &command.preview_digest,
@@ -421,11 +424,13 @@ fn run_keep_awake(
     cli: &Cli,
     locale: Locale,
     command: &StatusKeepAwakeRunCommand,
+    service: impl FnOnce() -> KeepAwakeService,
 ) -> Result<(), ApplicationError> {
+    preflight_action_output(cli.output_path())?;
     install_ctrl_c_handler();
     CTRL_C.store(false, Ordering::SeqCst);
     let session = KeepAwakeSession::open(
-        session_service(),
+        service(),
         &command.owner,
         Duration::from_millis(command.duration_ms),
         command.confirm,
@@ -459,6 +464,7 @@ fn run_keep_awake_query(
     verb: &str,
 ) -> Result<(), ApplicationError> {
     let protocol_verb = if verb == "STOP" {
+        preflight_action_output(cli.output_path())?;
         KeepAwakeVerb::Stop
     } else {
         KeepAwakeVerb::Status
@@ -835,6 +841,156 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn action_result_faults_keep_the_real_dispatch_and_terminal_audit_counts() {
+        use crate::application::output::test_channel::{self, Fault};
+        use devsweep_core::status::RecordingProcessActionAudit;
+        let root = TempDir::new().unwrap();
+        let plan = bind_process_termination_plan(42, 1000, "fixture.exe").unwrap();
+        let digest = preview_bound_process(&plan, &ProcessProbeFixture)
+            .unwrap()
+            .digest;
+        for format in ["human", "json"] {
+            for (index, (fault, named, code, calls)) in [
+                (Fault::ClosedBeforeDispatch, false, 0, 0),
+                (Fault::ClosedBeforeDispatch, true, 0, 1),
+                (Fault::ClosedOnWrite, false, 0, 1),
+                (Fault::ClosedOnWrite, true, 6, 1),
+                (Fault::Write, false, 6, 1),
+                (Fault::Write, true, 6, 1),
+                (Fault::Sync, true, 6, 1),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let path = root.path().join(format!("{format}-{index}"));
+                let mut args = vec![
+                    "devsweep",
+                    "status",
+                    "process",
+                    "terminate",
+                    "--plan",
+                    "fixture",
+                    "--preview-digest",
+                    &digest,
+                    "--confirm",
+                    "--format",
+                    format,
+                ];
+                if named {
+                    args.extend(["--output", path.to_str().unwrap()]);
+                }
+                let cli = parse(&args);
+                let Some(Command::Status(group)) = &cli.command else {
+                    unreachable!()
+                };
+                let StatusCommand::Process(group) = &group.command else {
+                    unreachable!()
+                };
+                let StatusProcessCommand::Terminate(command) = &group.command else {
+                    unreachable!()
+                };
+                let mut killer = ProcessKillerFixture::default();
+                let mut audit = RecordingProcessActionAudit::default();
+                let result = test_channel::with(fault, || {
+                    run_process_terminate_with(
+                        &cli,
+                        Locale::En,
+                        command,
+                        &plan,
+                        &ProcessProbeFixture,
+                        &mut killer,
+                        &mut audit,
+                    )
+                });
+                assert_eq!(result.as_ref().err().map_or(0, |e| e.exit.code()), code);
+                assert_eq!(killer.0, calls);
+                assert_eq!(audit.0.len(), 2 * calls);
+                if code == 6 {
+                    assert_eq!(result.unwrap_err().code, "output_write_failed");
+                }
+                if named {
+                    assert_eq!(
+                        std::fs::read(path).unwrap().is_empty(),
+                        matches!(fault, Fault::Write | Fault::ClosedOnWrite)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keep_awake_start_checks_the_channel_before_opening_a_recording_session() {
+        use crate::application::output::test_channel::{self, Fault};
+        let dir = TempDir::new().unwrap();
+        let output = dir.path().join("lease");
+        let invoke = |path: Option<&Path>, expected_sessions: usize| {
+            let mut args = vec![
+                "devsweep",
+                "status",
+                "keep-awake",
+                "run",
+                "--owner",
+                "fixture",
+                "--duration-ms",
+                "10",
+                "--confirm",
+                "--format",
+                "json",
+            ];
+            if let Some(path) = path {
+                args.extend(["--output", path.to_str().unwrap()]);
+            }
+            let cli = parse(&args);
+            let Some(Command::Status(group)) = &cli.command else {
+                unreachable!()
+            };
+            let StatusCommand::KeepAwake(group) = &group.command else {
+                unreachable!()
+            };
+            let StatusKeepAwakeCommand::Run(command) = &group.command else {
+                unreachable!()
+            };
+            let (backend, calls) = RecordingBackend::pair();
+            let records = devsweep_core::status::RecordingKeepAwakeAudit::default();
+            let result = run_keep_awake(&cli, Locale::En, command, || {
+                KeepAwakeService::new_with_audit(
+                    Arc::new(SystemClock),
+                    Box::new(backend),
+                    true,
+                    Box::new(records.clone()),
+                )
+            });
+            assert_eq!(
+                calls.lock().unwrap().len(),
+                2 * expected_sessions,
+                "acquire and release"
+            );
+            assert_eq!(
+                records.0.lock().unwrap().len(),
+                4 * expected_sessions,
+                "started and terminal audit for each"
+            );
+            result
+        };
+        let refusal =
+            test_channel::with(Fault::ClosedBeforeDispatch, || invoke(None, 0)).unwrap_err();
+        assert_eq!(refusal.code, "broken_pipe");
+        assert_eq!(refusal.exit, ExitClass::Success);
+        assert_eq!(
+            invoke(Some(&dir.path().join("missing/child")), 0)
+                .unwrap_err()
+                .code,
+            "output_open_failed"
+        );
+        test_channel::with(Fault::ClosedBeforeDispatch, || invoke(Some(&output), 1)).unwrap();
+        let bytes = std::fs::read(&output).unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(doc["command"], "status.keep-awake.run");
+        assert_eq!(invoke(Some(&output), 0).unwrap_err().code, "output_exists");
+        assert_eq!(std::fs::read(output).unwrap(), bytes);
     }
 
     #[test]
@@ -1387,7 +1543,7 @@ mod tests {
             hold_keep_awake_session(session, &AtomicBool::new(true)).expect_err("clear failure"),
         );
         assert!(
-            error.output_already_emitted,
+            error.delivery == crate::application::output::ErrorDelivery::AlreadyEmitted,
             "top-level must not open the output again"
         );
         assert_eq!(error.exit, ExitClass::Failed);
