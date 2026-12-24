@@ -4072,6 +4072,7 @@ impl Session {
         }
         self.cancel_uninstall_review();
         self.leave_batch();
+        self.retire_ai_preview();
         self.shell.open_surface(Surface::Settings);
     }
 
@@ -4407,7 +4408,10 @@ impl Session {
             return false;
         }
         if self.clean_ai.open() {
-            if self.clean_ai.phase() != AiSubviewPhase::Review {
+            if self.clean_ai.phase() != AiSubviewPhase::Review
+                || self.clean_ai.showing_selected()
+                || self.clean_ai.preview().is_some()
+            {
                 return false;
             }
             if !self.clean_ai.row(id).is_some_and(|row| row.selectable()) {
@@ -4563,7 +4567,10 @@ impl Session {
     /// Retire only a read. The worker remains owned until joined, but its
     /// generation can no longer install authority or release a newer task.
     fn retire_ai_preview(&mut self) {
-        self.clean_ai.invalidate_preview();
+        if self.clean_ai.preview().is_some() {
+            self.clean_ai.invalidate_preview();
+            self.reload_clean_ai_rows();
+        }
         if let Some(id) = self.ai_preview_job.take()
             && self.shell.operation_id() == Some(id)
         {
@@ -4578,6 +4585,9 @@ impl Session {
         if !self.clean_ai.open() || self.shell.operation_id().is_some() {
             return false;
         }
+        if self.clean_ai.showing_selected() {
+            return false;
+        }
         let Some(read) = self.clean_ai.prepare_preview() else {
             return false;
         };
@@ -4590,14 +4600,39 @@ impl Session {
         })
     }
 
-    /// Clears the active AI category's selection. Other categories keep theirs.
-    pub fn clean_ai_clear_selected(&mut self) -> bool {
-        if !self.clean_ai.open() {
+    pub fn clean_ai_select_matches(&mut self, checked: bool) -> bool {
+        if !self.clean_ai.open()
+            || self.clean_ai.phase() != AiSubviewPhase::Review
+            || self.clean_ai.showing_selected()
+            || self.clean_ai.preview().is_some()
+        {
+            return false;
+        }
+        let changed = self
+            .clean_ai
+            .select_matches(self.shell.filtered_row_ids(Mode::Clean), checked);
+        if changed {
+            self.retire_ai_preview();
+        }
+        changed
+    }
+
+    pub fn clean_ai_show_selected(&mut self) -> bool {
+        if !self.clean_ai.open()
+            || self.clean_ai.phase() != AiSubviewPhase::Review
+            || self.clean_ai.total_selected_count() == 0
+        {
             return false;
         }
         self.retire_ai_preview();
-        self.clean_ai.clear_selected();
+        self.clean_ai.show_selected();
+        self.shell.memories[Mode::Clean.index()].row_query.clear();
+        self.reload_clean_ai_rows();
         true
+    }
+
+    pub fn clean_ai_edit_preview(&mut self) -> bool {
+        self.clean_ai_set_category(self.clean_ai.category())
     }
 
     /// Executes the confirmed AI plan. The gate refuses a missing or stale
@@ -4697,7 +4732,7 @@ impl Session {
         let memory = &mut self.shell.memories[Mode::Clean.index()];
         let anchor = memory.take_anchor();
         memory.row_set_installs += 1;
-        memory.row_ids = self.clean_ai.active_row_ids().to_vec();
+        memory.row_ids = self.clean_ai.review_ids();
         memory.rebuild_filtered_rows(|id, query| self.clean_ai.matches_query(id, query));
         memory.restore_cursor(anchor);
     }
@@ -4773,6 +4808,12 @@ impl Session {
         match mode {
             Mode::Clean if self.clean_ai.open() => {
                 let ai = &self.clean_ai;
+                if ai.showing_selected() {
+                    return ai.total_selected_count() - self.shell.filtered_row_ids(mode).len();
+                }
+                if query.is_empty() {
+                    return ai.total_selected_count() - ai.selected_count();
+                }
                 let matching = ai
                     .selection_for(ai.category())
                     .iter()
@@ -5065,6 +5106,10 @@ impl Session {
             MailEvent::CleanAiPreview { payload, .. } => {
                 self.clean_ai
                     .on_preview_result(payload.map(|preview| *preview));
+                if self.clean_ai.preview_matches_current() {
+                    self.shell.memories[Mode::Clean.index()].row_query.clear();
+                    self.reload_clean_ai_rows();
+                }
             }
             MailEvent::CleanAiExecute { payload, .. } => {
                 self.clean_ai.on_execute_result(payload);
@@ -8736,13 +8781,14 @@ mod tests {
         session.clean_set_search("");
 
         // Toggling back to the original selection must not revive a digest.
+        assert!(session.clean_ai_edit_preview());
         assert!(session.clean_click_row(&regen_b));
         assert!(session.confirmation().is_none());
         assert!(!session.clean_click_row(&regen_b));
         assert!(!session.clean_ai().preview_matches_current());
         assert!(session.clean_ai().preview().is_none());
         assert!(session.clean_ai_preview());
-        assert!(session.clean_ai_clear_selected());
+        assert!(session.clean_ai_select_matches(false));
         assert!(session.clean_click_row(&regen_a));
         assert!(session.clean_ai().preview().is_none());
 

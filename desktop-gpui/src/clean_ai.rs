@@ -258,6 +258,7 @@ pub struct CleanAiView {
     sensitive_count: usize,
     hidden_tool_rows: usize,
     selected: BTreeMap<AiCategory, Arc<BTreeSet<String>>>,
+    showing_selected: bool,
     observation_epoch: u64,
     preview: Option<AiPreviewState>,
     notice: Option<CleanOutcomeNotice>,
@@ -285,6 +286,7 @@ impl CleanAiView {
             sensitive_count: 0,
             hidden_tool_rows: 0,
             selected: BTreeMap::new(),
+            showing_selected: false,
             observation_epoch: 0,
             preview: None,
             notice: None,
@@ -385,9 +387,10 @@ impl CleanAiView {
     /// Switches the active section. The digest belongs to the previous section,
     /// so it is invalidated here.
     pub fn set_category(&mut self, category: AiCategory) -> bool {
-        if self.category == category {
+        if self.category == category && !self.showing_selected && self.preview.is_none() {
             return false;
         }
+        self.showing_selected = false;
         self.category = category;
         self.preview = None;
         true
@@ -456,9 +459,36 @@ impl CleanAiView {
     }
 
     pub fn is_selected(&self, id: &str) -> bool {
-        self.selected
-            .get(&self.category)
-            .is_some_and(|set| set.contains(id))
+        self.row(id)
+            .and_then(|row| row.category)
+            .is_some_and(|category| self.selection_for(category).contains(id))
+    }
+
+    pub fn showing_selected(&self) -> bool {
+        self.showing_selected
+    }
+
+    pub fn show_selected(&mut self) {
+        self.showing_selected = true;
+    }
+
+    /// Only rebuild the projection on a transition, never during paint.
+    pub fn review_ids(&self) -> Vec<String> {
+        if let Some(preview) = self.preview() {
+            preview
+                .plan
+                .targets
+                .iter()
+                .map(|row| row.id.clone())
+                .collect()
+        } else if self.showing_selected {
+            self.selected
+                .values()
+                .flat_map(|ids| ids.iter().cloned())
+                .collect()
+        } else {
+            self.active_row_ids().to_vec()
+        }
     }
 
     pub fn notice(&self) -> Option<CleanOutcomeNotice> {
@@ -512,6 +542,7 @@ impl CleanAiView {
     /// Records one explicit scan start for one explicit home.
     pub fn on_scan_started(&mut self, home: PathBuf) {
         self.gate = crate::clean::ExplicitAiHome::Isolated(home);
+        self.showing_selected = false;
         self.phase = AiSubviewPhase::Scanning;
         self.rows.clear();
         self.row_index.clear();
@@ -622,10 +653,15 @@ impl CleanAiView {
         }
     }
 
-    /// Clears the active section's selection. Other sections keep theirs.
-    pub fn clear_selected(&mut self) {
-        self.preview = None;
-        self.selected.remove(&self.category);
+    pub fn select_matches(&mut self, ids: &[String], checked: bool) -> bool {
+        let mut changed = false;
+        for id in ids {
+            if self.is_selected(id) != checked && self.row(id).is_some_and(AiRowView::selectable) {
+                self.toggle_selected(id);
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn invalidate_preview(&mut self) {

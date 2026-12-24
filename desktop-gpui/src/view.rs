@@ -583,8 +583,8 @@ impl ShellView {
         self.after_clean_action(started, cx);
     }
 
-    fn clean_ai_clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.session.clean_ai_clear_selected();
+    fn clean_ai_bulk(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.session.clean_ai_select_matches(checked);
         cx.notify();
     }
 

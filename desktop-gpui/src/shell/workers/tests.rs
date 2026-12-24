@@ -260,6 +260,61 @@ fn ai_review_latency() {
 }
 
 #[test]
+fn ai_filtered_bulk_review_covers_all_pages_and_previews_one_complete_category() {
+    use crate::clean_ai::{AiCategory, isolated_ai_review_home};
+    let home = isolated_ai_review_home();
+    for i in 0..100 {
+        std::fs::write(home.join(format!("cache/regen-选项-{i:03}")), [i]).unwrap();
+    }
+    let mut session = Session::unbacked();
+    assert!(session.clean_ai_open());
+    assert!(session.clean_ai_scan_home(home.clone()));
+    flush(&mut session);
+    assert!(session.clean_ai_set_category(AiCategory::Sessions));
+    assert!(session.clean_ai_select_matches(true));
+    assert_eq!(session.clean_ai().selected_count(), 1);
+    assert!(session.clean_ai_set_category(AiCategory::Cache));
+    assert!(session.clean_ai_select_matches(true));
+    assert_eq!(
+        session.clean_ai().selected_count(),
+        102,
+        "skip inspect only"
+    );
+    assert!(session.clean_set_search("选项"));
+    assert!(session.clean_ai_select_matches(false));
+    assert_eq!(session.hidden_selection_count(), 3);
+    assert_eq!(session.clean_ai().selected_count(), 2);
+    assert!(session.clean_ai_select_matches(true));
+    assert!(session.clean_ai_show_selected());
+    assert_eq!(session.shell().filtered_row_ids(Mode::Clean).len(), 103);
+    assert_eq!(session.hidden_selection_count(), 0);
+    assert!(session.clean_ai_set_category(AiCategory::Cache));
+    session.clean_set_search("regen-a");
+    assert!(session.clean_ai_preview());
+    flush(&mut session);
+    let preview = session.clean_ai().preview().unwrap();
+    assert_eq!(preview.count, 102);
+    assert_eq!(
+        session.shell().filtered_row_ids(Mode::Clean),
+        preview
+            .plan
+            .targets
+            .iter()
+            .map(|row| &row.id)
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(session.hidden_selection_count(), 1);
+    let ticket = session.confirmation().unwrap();
+    session.apply_key(NavKey::Enter);
+    assert_eq!(session.confirmation(), Some(ticket));
+    assert!(session.clean_ai_edit_preview());
+    assert!(!session.confirm(ticket));
+    assert_eq!(session.clean_ai().total_selected_count(), 103);
+    crate::clean::cleanup(&home);
+}
+
+#[test]
 fn ai_preview_late_success_cannot_rearm_confirmation_after_an_edit_or_navigation() {
     use crate::clean_ai::{AiCategory, isolated_ai_review_home};
     let home = isolated_ai_review_home();
