@@ -546,9 +546,7 @@ impl ShellView {
                     "调整搜索或筛选条件以显示更多项目。",
                 ),
             ));
-        } else if !any_row
-            && let Some((title, details)) = review.lines().split_first()
-        {
+        } else if !any_row && let Some((title, details)) = review.lines().split_first() {
             let body = details
                 .iter()
                 .map(|line| copy::software_review_line(locale, line))
@@ -700,19 +698,17 @@ impl ShellView {
                     }),
             )
             .when(any_row && !review.loading(), |page| {
-                page.child(
-                    div().flex().flex_col().gap(ui::SPACE_1).children(
-                        review.lines().iter().enumerate().map(|(index, line)| {
-                            let text = SharedString::from(copy::software_review_line(locale, line));
-                            let id = SharedString::from(format!("software-source-detail-{index}"));
-                            ui::muted(t, text.clone())
-                                .id(ElementId::Name(id.clone()))
-                                .accessibility_id(id)
-                                .role(gpui::Role::Label)
-                                .aria_label(text)
-                        }),
-                    ),
-                )
+                page.child(div().flex().flex_col().gap(ui::SPACE_1).children(
+                    review.lines().iter().enumerate().map(|(index, line)| {
+                        let text = SharedString::from(copy::software_review_line(locale, line));
+                        let id = SharedString::from(format!("software-source-detail-{index}"));
+                        ui::muted(t, text.clone())
+                            .id(ElementId::Name(id.clone()))
+                            .accessibility_id(id)
+                            .role(gpui::Role::Label)
+                            .aria_label(text)
+                    }),
+                ))
             })
             .into_any_element()
     }

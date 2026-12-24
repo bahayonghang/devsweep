@@ -2054,9 +2054,8 @@ pub fn software_review_line(locale: Locale, line: &str) -> String {
     // Preserve reason codes, including an inventory provider's "MSI: code"
     // pair, but not the core error's English prose.
     let detail = line[code.len()..].trim_start_matches([':', '：']).trim();
-    let token = |value: &str| {
-        !value.is_empty() && !value.contains(char::is_whitespace) && value.is_ascii()
-    };
+    let token =
+        |value: &str| !value.is_empty() && !value.contains(char::is_whitespace) && value.is_ascii();
     if token(detail)
         || (code == "inventory_unavailable"
             && detail

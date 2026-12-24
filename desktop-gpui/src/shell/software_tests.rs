@@ -151,7 +151,11 @@ fn finished_refresh_focuses_a_neighbour_without_selecting_it_when_the_last_page_
     let mut session = installed(rows.clone());
     session.enable_background_jobs();
     session.set_mode_row_window(Mode::Software, 48);
-    let removed = session.shell().focused_row(Mode::Software).unwrap().to_owned();
+    let removed = session
+        .shell()
+        .focused_row(Mode::Software)
+        .unwrap()
+        .to_owned();
     session.select_mode_row(Mode::Software, &removed);
     session.software_refresh();
     let BackgroundJob::SoftwareHost {
@@ -164,7 +168,9 @@ fn finished_refresh_focuses_a_neighbour_without_selecting_it_when_the_last_page_
     };
     rows.entries.retain(|entry| entry.id != removed);
     seal_inventory(&mut rows).unwrap();
-    progress.send(SoftwareHostLoad::Inventory(Ok(rows))).unwrap();
+    progress
+        .send(SoftwareHostLoad::Inventory(Ok(rows)))
+        .unwrap();
     assert_eq!(session.drain_mail().applied, 1);
     assert_eq!(session.shell().focused_row(Mode::Software), None);
 
@@ -255,9 +261,13 @@ fn partial_inventory_survives_tab_switches_and_finishes_only_in_its_own_tab() {
     let mut last = inventory(2);
     last.entries.remove(0);
     seal_inventory(&mut last).unwrap();
-    progress.send(SoftwareHostLoad::Inventory(Ok(last))).unwrap();
     progress
-        .send(SoftwareHostLoad::Inventory(Err("MSI: access_denied".into())))
+        .send(SoftwareHostLoad::Inventory(Ok(last)))
+        .unwrap();
+    progress
+        .send(SoftwareHostLoad::Inventory(
+            Err("MSI: access_denied".into()),
+        ))
         .unwrap();
     assert!(session.apply_job(JobResult::SoftwareHost {
         generation,

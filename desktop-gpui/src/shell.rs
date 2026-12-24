@@ -2644,7 +2644,11 @@ impl Session {
     fn software_reads(&self) -> impl Iterator<Item = &SoftwareRead> {
         self.software_read
             .iter()
-            .chain(self.software_tabs.iter().filter_map(|tab| tab.read.as_ref()))
+            .chain(
+                self.software_tabs
+                    .iter()
+                    .filter_map(|tab| tab.read.as_ref()),
+            )
             .filter(|read| read.terminal.is_none())
     }
 
