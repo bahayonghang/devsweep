@@ -610,6 +610,31 @@ fn paused_update_holds_the_slot_until_real_success_failure_or_unknown() {
 }
 
 #[test]
+fn paused_update_repeated_enter_keeps_the_reviewed_result_without_selecting_a_row() {
+    let (mut session, calls, release) = paused_update();
+    assert_eq!(session.shell().selection(Mode::Software), None);
+    assert!(session.confirm(session.confirmation().unwrap()));
+    let job = session.take_jobs().pop().unwrap();
+    let worker = std::thread::spawn(move || job.run());
+    assert_eq!(
+        calls
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap(),
+        "Atlas.Editor"
+    );
+
+    session.apply_key(NavKey::Enter);
+    release.send("fixture-terminal").unwrap();
+    assert!(session.apply_job(worker.join().unwrap()));
+    assert_eq!(session.host_review.results[0].intent.id(), "Atlas.Editor");
+    assert_eq!(session.host_review.results[0].code, "fixture-terminal");
+    assert_eq!(session.shell().selection(Mode::Software), None);
+    assert!(session.software_review().selected_updates().is_empty());
+    assert!(session.take_jobs().is_empty());
+    assert!(calls.try_recv().is_err());
+}
+
+#[test]
 fn paused_update_cancel_cannot_close_or_rearm_before_terminal_delivery() {
     let (mut session, calls, release) = paused_update();
     let ticket = session.confirmation().unwrap();

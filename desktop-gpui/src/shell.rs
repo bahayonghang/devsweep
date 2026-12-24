@@ -2060,12 +2060,6 @@ impl Session {
             self.shell.apply_key(key);
             return;
         }
-        if key == NavKey::Enter && self.confirmation().is_some() {
-            // Enter on the shell or a search field must neither submit the
-            // reviewed plan nor silently toggle its first row. A focused
-            // control receives its own click through GPUI instead.
-            return;
-        }
         // Escape from Settings returns to the workbench that opened it.
         // Only Escape on the Clean workbench can cancel its worker or close AI.
         if key == NavKey::Escape
@@ -2086,8 +2080,17 @@ impl Session {
         let before = self.shell.surface();
         let mode_before = self.shell.mode();
         if !self.shell.menu_open() && self.shell.surface() == Surface::Mode {
-            if key == NavKey::Enter && self.activate_mode_enter() {
-                return;
+            if key == NavKey::Enter {
+                // A focused control handles its own click. Once Confirm disappears,
+                // a second Enter must not select a row and cancel the running review.
+                let software_running =
+                    mode_before == Mode::Software && self.host_review.phase == HostPhase::Running;
+                if software_running || self.confirmation().is_some() {
+                    return;
+                }
+                if self.activate_mode_enter() {
+                    return;
+                }
             }
             if matches!(
                 key,
