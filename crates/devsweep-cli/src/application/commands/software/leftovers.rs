@@ -23,8 +23,8 @@ use super::super::super::{
         SoftwareLeftoversPreviewCommand, SoftwareLeftoversScanCommand,
     },
     output::{
-        ApplicationError, ExitClass, OutputSink, ResultFormat, from_domain_code,
-        preflight_action_output, write_json,
+        ApplicationError, ExitClass, OutputSink, ResultFormat, action_output_conflict,
+        from_domain_code, preflight_action_output, write_json,
     },
     presentation,
 };
@@ -95,7 +95,14 @@ pub(super) fn run_execute(
         None,
         output.as_ref(),
     )
-    .map_err(map_error)?;
+    .map_err(|error| match (error, cli.output_path()) {
+        (SoftwareLeftoverError::OutputConflict, Some(path))
+            if cli.result_format() == ResultFormat::Human =>
+        {
+            action_output_conflict(cli, path)
+        }
+        (error, _) => map_error(error),
+    })?;
     emit_execute(cli, locale, &report)?;
     match report.outcome {
         SoftwareLeftoverStrictOutcome::Succeeded => Ok(()),

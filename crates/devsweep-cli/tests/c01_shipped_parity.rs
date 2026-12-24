@@ -417,7 +417,7 @@ fn protected_leftover_scan_explains_read_only_rows_in_both_languages() {
 }
 
 #[test]
-fn leftover_preview_matches_the_core_service() {
+fn leftover_preview_matches_core_and_execute_rejects_output_inside_the_selection() {
     let _lock = lock_env();
     let temp = TempDir::new().expect("leftover roots");
     let _env = EnvGuard::set(&[
@@ -544,6 +544,62 @@ fn leftover_preview_matches_the_core_service() {
     assert!(data["refused"].is_null() && core_value["refused"].is_null());
     assert_eq!(data["label_trust"], core_value["label_trust"]);
     assert_eq!(data["error"].as_str(), core_value["error"].as_str());
+    assert_leftover_output_conflict(&inventory_path, &plan_path, &candidate, &journal);
+}
+
+fn assert_leftover_output_conflict(
+    inventory: &Path,
+    plan: &Path,
+    candidate: &Path,
+    journal: &Path,
+) {
+    let before = fs::read(journal).unwrap();
+    let receipt = candidate.join("receipt.json");
+    let path = path_arg(&receipt);
+    for (options, expected) in [
+        (
+            ["--language", "zh-CN"],
+            format!("输出路径与本次操作所需的路径冲突：{path}"),
+        ),
+        (
+            ["--language", "en"],
+            format!("output conflicts with a path required by the action: {path}"),
+        ),
+        (
+            ["--format", "json"],
+            "output is inside a selected leftover".to_string(),
+        ),
+    ] {
+        let run = run_devsweep(
+            &[
+                "software".into(),
+                "leftovers".into(),
+                "execute".into(),
+                "--inventory".into(),
+                path_arg(inventory),
+                "--plan".into(),
+                path_arg(plan),
+                "--preview-digest".into(),
+                // Never authorize a move even if the output check regresses.
+                format!("sha256:{}", "0".repeat(64)),
+                "--confirm".into(),
+                options[0].into(),
+                options[1].into(),
+                "--output".into(),
+                path.clone(),
+            ],
+            &[],
+            Stdio::piped(),
+        );
+        assert_eq!(run.status, Some(6), "{}", run.stderr);
+        assert!(run.stdout.is_empty());
+        assert_eq!(run.stderr.trim(), format!("output_open_failed: {expected}"));
+        assert!(!receipt.exists());
+        assert_eq!(fs::read(candidate.join("note.txt")).unwrap(), b"isolated");
+        assert_eq!(fs::read(journal).unwrap(), before);
+        assert!(!journal.with_file_name("software-support.jsonl").exists());
+        assert!(!journal.with_extension("lock").exists());
+    }
 }
 
 #[cfg(windows)]

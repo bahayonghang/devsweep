@@ -270,6 +270,15 @@ fn inspect_channel(cli: &Cli, path: Option<&Path>) -> Result<(), ApplicationErro
     Ok(())
 }
 
+pub(super) fn action_output_conflict(cli: &Cli, path: &Path) -> ApplicationError {
+    preflight_error(
+        cli,
+        "output_open_failed",
+        "output.v1.conflict",
+        &[("path", &path.to_string_lossy())],
+    )
+}
+
 pub(super) fn preflight_action_files(
     cli: &Cli,
     plan_requires: impl FnOnce(&ProposedFile) -> bool,
@@ -289,12 +298,7 @@ pub(super) fn preflight_action_files(
             )
         })?;
         if action_requires(cli, &proposed) || plan_requires(&proposed) {
-            return Err(preflight_error(
-                cli,
-                "output_open_failed",
-                "output.v1.conflict",
-                &[("path", &path.to_string_lossy())],
-            ));
+            return Err(action_output_conflict(cli, path));
         }
         return Ok(Some(proposed));
     }
