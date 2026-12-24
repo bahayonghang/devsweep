@@ -112,7 +112,7 @@ fn refresh_retires_the_missing_identity_and_reports_failure_instead_of_an_empty_
     session.enable_background_jobs();
     session.select_mode_row(Mode::Software, &id);
     session.software_refresh();
-    let generation = session.software_job.unwrap();
+    let generation = session.software_read.as_ref().unwrap().generation;
     let mut after = inventory(2);
     after.entries.remove(0);
     after.entries[0].display_name = Some("Evidence Fixture".into());
@@ -136,12 +136,63 @@ fn refresh_retires_the_missing_identity_and_reports_failure_instead_of_an_empty_
     assert!(session.confirmation().is_none());
     session.software_refresh();
     assert!(session.apply_job(JobResult::SoftwareHost {
-        generation: session.software_job.unwrap(),
+        generation: session.software_read.as_ref().unwrap().generation,
         load: Some(SoftwareHostLoad::Inventory(Err("access_denied".into()))),
     }));
     let failure = session.software_review().lines().join(" ");
     assert!(!failure.contains(crate::copy::software_empty_title(Locale::En)));
     assert!(failure.contains("access_denied"));
+}
+
+#[test]
+fn finished_refresh_focuses_a_neighbour_without_selecting_it_when_the_last_page_disappears() {
+    use crate::software_review::SoftwareHostLoad;
+    let mut rows = inventory(49);
+    let mut session = installed(rows.clone());
+    session.enable_background_jobs();
+    session.set_mode_row_window(Mode::Software, 48);
+    let removed = session
+        .shell()
+        .focused_row(Mode::Software)
+        .unwrap()
+        .to_owned();
+    session.select_mode_row(Mode::Software, &removed);
+    session.software_refresh();
+    let BackgroundJob::SoftwareHost {
+        generation,
+        progress,
+        ..
+    } = session.take_jobs().pop().unwrap()
+    else {
+        panic!("expected refresh");
+    };
+    rows.entries.retain(|entry| entry.id != removed);
+    seal_inventory(&mut rows).unwrap();
+    progress
+        .send(SoftwareHostLoad::Inventory(Ok(rows)))
+        .unwrap();
+    assert_eq!(session.drain_mail().applied, 1);
+    assert_eq!(session.shell().focused_row(Mode::Software), None);
+
+    assert!(session.apply_job(JobResult::SoftwareHost {
+        generation,
+        load: Some(SoftwareHostLoad::InventoryFinished),
+    }));
+    let visible = session.shell().visible_row_ids(Mode::Software);
+    assert_eq!(visible.len(), 48);
+    assert_eq!(
+        session.shell().focused_row(Mode::Software),
+        Some(visible[47].as_str())
+    );
+    assert_eq!(session.shell().selection(Mode::Software), None);
+    assert!(session.confirmation().is_none());
+    assert!(
+        session
+            .software_review()
+            .lines()
+            .join(" ")
+            .contains("no longer")
+    );
 }
 
 #[test]
@@ -153,11 +204,15 @@ fn software_inventory_keeps_arrived_rows_when_another_source_fails() {
     let id = rows.entries[1].id.clone();
     review.apply_host_load(SoftwareHostLoad::Inventory(Ok(rows)), Locale::En);
     review.apply_host_load(
-        SoftwareHostLoad::Inventory(Err("MSI unavailable".into())),
+        SoftwareHostLoad::Inventory(Err("MSI: access_denied".into())),
         Locale::En,
     );
     assert_eq!(review.item(&id).unwrap().name, "Editor 00001");
-    assert!(review.lines().join(" ").contains("MSI unavailable"));
+    for locale in [Locale::En, Locale::ZhCn] {
+        assert!(review.lines().iter().any(|line| {
+            crate::copy::software_review_line(locale, line).contains("MSI: access_denied")
+        }));
+    }
     assert!(
         !review
             .lines()
@@ -165,6 +220,69 @@ fn software_inventory_keeps_arrived_rows_when_another_source_fails() {
             .contains(crate::copy::software_empty_title(Locale::En))
     );
     assert!(review.begin_related(&id, Locale::En).is_some());
+}
+
+#[test]
+fn partial_inventory_survives_tab_switches_and_finishes_only_in_its_own_tab() {
+    use crate::{software_review::SoftwareHostLoad, workbench::SoftwareSegment};
+    let mut session = Session::unbacked();
+    session.enable_background_jobs();
+    session.show_mode(Mode::Software);
+    let BackgroundJob::SoftwareHost {
+        generation,
+        progress,
+        ..
+    } = session.take_jobs().pop().unwrap()
+    else {
+        panic!("expected inventory");
+    };
+    let first = inventory(1);
+    let id = first.entries[0].id.clone();
+    progress
+        .send(SoftwareHostLoad::Inventory(Ok(first)))
+        .unwrap();
+    assert_eq!(session.drain_mail().applied, 1);
+    session.select_mode_row(Mode::Software, &id);
+
+    session.software_open_segment(SoftwareSegment::Startup);
+    session.software_open_segment(SoftwareSegment::Uninstall);
+    assert_eq!(
+        session.shell().visible_row_ids(Mode::Software),
+        std::slice::from_ref(&id)
+    );
+    assert_eq!(
+        session.shell().focused_row(Mode::Software),
+        Some(id.as_str())
+    );
+    assert!(session.software_review().loading());
+    assert!(session.take_jobs().is_empty());
+
+    session.software_open_segment(SoftwareSegment::Startup);
+    let mut last = inventory(2);
+    last.entries.remove(0);
+    seal_inventory(&mut last).unwrap();
+    progress
+        .send(SoftwareHostLoad::Inventory(Ok(last)))
+        .unwrap();
+    progress
+        .send(SoftwareHostLoad::Inventory(
+            Err("MSI: access_denied".into()),
+        ))
+        .unwrap();
+    assert!(session.apply_job(JobResult::SoftwareHost {
+        generation,
+        load: Some(SoftwareHostLoad::InventoryFinished),
+    }));
+    assert!(session.software_review().loading());
+    assert!(session.shell().visible_row_ids(Mode::Software).is_empty());
+
+    session.software_open_segment(SoftwareSegment::Uninstall);
+    assert!(!session.software_review().loading());
+    assert_eq!(session.shell().visible_row_ids(Mode::Software).len(), 2);
+    assert_eq!(session.shell().selection(Mode::Software), Some(id.as_str()));
+    assert!(session.software_review().incomplete());
+    assert!(session.confirmation().is_none());
+    assert!(!session.background_busy());
 }
 
 #[test]

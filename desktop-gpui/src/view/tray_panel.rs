@@ -196,9 +196,9 @@ fn open_panel(main: WindowHandle<ShellView>, anchor: POINT, cx: &mut App) {
     });
     let _ = panel.update(cx, |_, window, cx| {
         cx.notify();
-        tray::place_panel(window, anchor);
         window.activate_window();
         cx.spawn(async move |this, cx| {
+            tray::place_panel(panel.into(), anchor, cx);
             let result = cx
                 .background_executor()
                 .spawn(async move {
