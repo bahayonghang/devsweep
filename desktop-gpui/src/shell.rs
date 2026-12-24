@@ -5467,6 +5467,8 @@ impl Session {
 
     pub fn clean_can_edit_protection(&self) -> bool {
         self.shell.operation_id().is_none()
+            && !self.protection_pending()
+            && !self.protection_session_only()
     }
 
     pub fn clean_preview_selection(&mut self) -> bool {
@@ -5495,7 +5497,7 @@ impl Session {
         &mut self,
         dispatch: impl FnOnce(&mut Self, CleanExecutionStart) -> bool,
     ) -> bool {
-        if self.shell.operation_id().is_some() || self.protection_pending() {
+        if !self.clean_can_edit_protection() {
             return false;
         }
         let Some(start) = self.clean.begin_execute() else {
@@ -9521,10 +9523,18 @@ mod tests {
             .and_then(|row| row.path.clone())
             .expect("pytest path");
 
+        session.clean_begin_review();
         assert!(session.clean_click_row(&row_id));
         assert!(session.clean_workbench().is_selected(&row_id));
         assert!(session.clean_preview_selection());
+        assert!(drain_until_idle(&mut session) > 0);
+        let Some(old @ Confirmation::Clean(_)) = session.confirmation() else {
+            panic!("review must be ready before changing protection");
+        };
         assert!(session.clean_toggle_row_protection(&row_id));
+        assert!(!session.clean_can_edit_protection());
+        assert!(session.confirmation().is_none());
+        assert!(!session.confirm(old));
         assert!(
             !protection_path.exists(),
             "protection changes must not write on the UI thread"
@@ -9538,6 +9548,9 @@ mod tests {
             !session.clean_workbench().is_selected(&row_id),
             "protecting a row must drop it from the reviewed selection"
         );
+        assert!(session.shell().visible_row_ids(Mode::Clean).is_empty());
+        session.clean_show_selected(false);
+        assert!(session.focus_visible_row(&row_id));
         assert!(
             !session.clean_toggle_focused_row(),
             "a protected row refuses selection"
@@ -9552,6 +9565,9 @@ mod tests {
         session.dispatch_queued();
         session.finish_workers();
         assert!(session.protection_session_only());
+        assert!(!session.clean_can_edit_protection());
+        assert!(session.clean_workbench().is_protected(&row_id));
+        assert!(!session.confirm(old));
         assert!(!protection_path.exists());
         fs::remove_file(&audit).unwrap();
         session.open_menu_item(1);
@@ -9559,6 +9575,8 @@ mod tests {
         session.dispatch_queued();
         session.finish_workers();
         assert!(!session.protection_session_only());
+        assert!(session.clean_can_edit_protection());
+        assert!(!session.clean_workbench().preview_matches_current());
         assert!(session.clean_workbench().is_protected(&row_id));
         let stored = fs::read(&protection_path).expect("protection store written");
         // The JSON store escapes `\` on Windows, so compare the decoded
@@ -9586,10 +9604,12 @@ mod tests {
         session.finish_workers();
         assert_eq!(session.shell().protections().len(), 1);
         assert!(!session.clean_workbench().is_protected(&row_id));
+        assert!(session.focus_visible_row(&row_id));
         assert!(
             session.clean_toggle_focused_row(),
             "the unprotected focused row enters the selection again"
         );
+        assert!(session.clean_workbench().is_selected(&row_id));
         let stored = fs::read(&protection_path).expect("protection store updated");
         assert!(!String::from_utf8(stored).unwrap().contains("pytest_cache"));
         let journal = fs::read_to_string(audit.join("v1/clean.jsonl")).unwrap();
