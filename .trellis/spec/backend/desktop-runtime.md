@@ -235,3 +235,9 @@ Settings opens Doctor as a background read. CLI human output and desktop clipboa
 Analyze opens with the core storage overview. Home excludes the AppData roots. Nested categories report their containing row and additivity, and unknown sizes have no byte value. Opening a Clean-owned row starts a fresh Clean review and carries no selection, plan or digest. Analyze list, tree and explanation show the verified Clean rule. The shared Analyze plan checks the live selected paths and their overlap with Clean footprints again at preview and confirmation, including a selected directory whose descendant acquired a project marker after the scan.
 
 Analyze identifies registered Windows browser and communication cache leaves independently of the owner's activity. A snapshot or saved plan that already identified a cache may still refuse it and its selected ancestors after registration changes. Clean requires its own fresh activity and eligibility checks before moving any selected leaf.
+
+## Analyze Recycle Bin review
+
+The preview button and file-row Enter enqueue the same read. A folder opens on Enter. Focus alone cannot change the checked IDs or consume a confirmation. Bind the read to the retained snapshot, checked IDs and generation. Show accepted IDs, individual refusals and covered descendants separately. All refused means no confirmation. Retire a review on a selection change, navigation away, replacement, cancellation or expiry (30 minutes). A late read cannot restore it.
+
+The explicit confirmation control consumes one review. Run the strict core plan with its live digest on a worker. Never infer move authority from the map or from a previous observation. A dispatched write owns the exit guard across cancellation, deadlines and navigation until its own terminal result. Report unknown outcomes as unknown, not as cancellation or success. Windows test windows use unbacked sessions and a counting executor without a system move path.

@@ -207,6 +207,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `desktop-gpui/src/view/page_clean.rs` - single-step scope setup, folder edits, one-scan consent, progress and review. `Session` owns the saved-root observations and edit transaction.
 - `desktop-gpui/src/fonts.rs` - cached local font catalogue, bounded searchable choices and missing-family detection; Settings owns enumeration and selection.
 - `desktop-gpui/src/view/page_*.rs` - Clean, Software/Optimize, Analyze, Status, and Settings/support pages.
+- `desktop-gpui/src/analyze_window/recycle.rs`, `shell/analyze_recycle.rs` - Analyze live review, explicit single-use dispatch and terminal receipts; `shell/analyze_recycle/native.rs` gates a Windows test window without system moves.
 - `desktop-gpui/src/view/paging.rs` - shared page range, accessible controls, native row focus and scroll reveal for the shell's ID windows.
 - `desktop-gpui/src/shell.rs` - `Session` state machine, shared close decision and generation-guarded `BackgroundJob` queue.
 - `desktop-gpui/src/shell/confirmation.rs`, `desktop-gpui/src/view/confirmation.rs` - current review identity, explicit keyboard, pointer and UIA activation, and blocked-close feedback.
