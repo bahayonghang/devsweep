@@ -32,22 +32,66 @@ pub(crate) use sizing::{
 #[cfg(windows)]
 pub(crate) use sizing::{StreamedSizeEstimates, estimate_streamed_trees};
 
-/// A new file checked against the paths a transaction may create. Resolving the
-/// existing parent handles aliases without having to reserve the file first.
-pub struct ProposedFile(std::path::PathBuf);
+/// A new file checked against both transaction destinations and move sources.
+pub struct ProposedFile {
+    resolved: ComparedPath,
+    via: Vec<std::path::PathBuf>,
+}
+
+struct ComparedPath(std::path::PathBuf);
 
 impl ProposedFile {
     pub fn new(path: &std::path::Path) -> std::io::Result<Self> {
+        // Win32 collapses ".." before traversal; Unix needs the directory to exist.
         let absolute = std::path::absolute(path)?;
-        Ok(Self(normalize_path_for_compare(&absolute)))
+        let mut output = Self {
+            resolved: ComparedPath(normalize_path_for_compare(&absolute)),
+            via: Vec::new(),
+        };
+        if let Some(parent) = absolute.parent() {
+            let mut links_left = 64;
+            output.record_detours(parent, &mut links_left)?;
+        }
+        Ok(output)
+    }
+
+    // Final create_new uses the original spelling. Retain the directories it
+    // leaves through ".." or a link, including links inside another link target.
+    fn record_detours(
+        &mut self,
+        mut path: &std::path::Path,
+        links_left: &mut usize,
+    ) -> std::io::Result<()> {
+        while !self.resolved.0.starts_with(path) {
+            let Some(parent) = path.parent() else {
+                break;
+            };
+            if path.file_name().is_none() {
+                self.via.push(normalize_path_for_compare(parent));
+            } else if path.symlink_metadata()?.is_symlink() {
+                // Bound expansion even if a link changes after the parent check.
+                *links_left = links_left.checked_sub(1).ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, "too many output links")
+                })?;
+                let directory = normalize_path_for_compare(parent);
+                let target = directory.join(path.read_link()?);
+                self.via.push(directory);
+                self.record_detours(&target, links_left)?;
+            }
+            path = parent;
+        }
+        Ok(())
     }
 
     /// Moving the source would take the result path or one of its parents.
     pub(crate) fn is_within(&self, source: &std::path::Path) -> bool {
-        match Self::new(source) {
-            Ok(source) => source.conflicts_on(&self.0, std::env::consts::OS),
-            Err(_) => true,
-        }
+        let Ok(absolute) = std::path::absolute(source) else {
+            return true;
+        };
+        let source = ComparedPath(normalize_path_for_compare(&absolute));
+        std::iter::once(&self.resolved.0)
+            .chain(&self.via)
+            .any(|path| source.conflicts_on(path, std::env::consts::OS))
     }
 
     /// A destination may need this name for itself or as a directory.
@@ -59,15 +103,20 @@ impl ProposedFile {
             .iter()
             .any(|name| matches!(name.as_encoded_bytes().last(), Some(b'.' | b' ')))
         {
-            let Ok(resolved) = Self::new(destination) else {
+            let Ok(absolute) = std::path::absolute(destination) else {
                 return true;
             };
-            return self.conflicts_on(&resolved.0, "windows");
+            return self
+                .resolved
+                .conflicts_on(&normalize_path_for_compare(&absolute), "windows");
         }
         let destination = normalize_path_for_compare(destination);
-        self.conflicts_on(&destination, std::env::consts::OS)
+        self.resolved
+            .conflicts_on(&destination, std::env::consts::OS)
     }
+}
 
+impl ComparedPath {
     fn conflicts_on(&self, destination: &std::path::Path, os: &str) -> bool {
         // Missing components retain their spelling after canonicalization. Assume
         // default NTFS and APFS case rules without writing a probe on the volume.
@@ -155,6 +204,8 @@ pub(crate) fn local_disk_root(path: &std::path::Path) -> Option<[u16; 4]> {
 
 #[cfg(test)]
 mod proposed_file_tests {
+    use super::ComparedPath;
+    #[cfg(windows)]
     use super::ProposedFile;
     use std::path::Path;
 
@@ -195,7 +246,7 @@ mod proposed_file_tests {
 
     #[test]
     fn macos_compares_non_ascii_missing_names_without_confusing_siblings() {
-        let report = ProposedFile("sessions/RÉSUMÉ.json".into());
+        let report = ComparedPath("sessions/RÉSUMÉ.json".into());
         let reserved = Path::new("sessions/résumé.json");
         assert!(report.conflicts_on(reserved, "macos"));
         assert!(!report.conflicts_on(Path::new("sessions/resume.json"), "macos"));
@@ -204,7 +255,7 @@ mod proposed_file_tests {
 
     #[test]
     fn canonical_unicode_aliases_conflict_only_on_macos() {
-        let output = ProposedFile("session/cafe\u{301}.json".into());
+        let output = ComparedPath("session/cafe\u{301}.json".into());
         let backup = Path::new("session/café.json");
         assert!(output.conflicts_on(backup, "macos"));
         assert!(output.conflicts_on(Path::new("session/CAFÉ.json/manifest"), "macos"));
@@ -217,11 +268,11 @@ mod proposed_file_tests {
     #[test]
     fn missing_protection_store_and_directories_respect_platform_case() {
         let store = Path::new("devsweep/protected-paths.json");
-        let alias = ProposedFile("devsweep/PROTECTED-PATHS.JSON".into());
-        let directory = ProposedFile("DevSweep".into());
-        let sibling = ProposedFile("devsweep/protected-paths".into());
+        let alias = ComparedPath("devsweep/PROTECTED-PATHS.JSON".into());
+        let directory = ComparedPath("DevSweep".into());
+        let sibling = ComparedPath("devsweep/protected-paths".into());
         for os in ["macos", "windows", "linux"] {
-            assert!(ProposedFile(store.into()).conflicts_on(store, os));
+            assert!(ComparedPath(store.into()).conflicts_on(store, os));
             assert!(!sibling.conflicts_on(store, os));
             assert_eq!(alias.conflicts_on(store, os), os != "linux", "{os}");
             assert_eq!(directory.conflicts_on(store, os), os != "linux", "{os}");

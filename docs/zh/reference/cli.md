@@ -42,7 +42,7 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 结果文件要避开本次操作所需的审计日志、锁文件、备份和 AI 恢复目标。即使路径尚不存在，只要预检发现它与已知文件或必需目录冲突，命令就会向标准错误写入 `output_open_failed`，退出 6，不执行操作。参数错误仍优先处理。比如，给 `--backup` 和 `--output` 指定同一个新路径属于用法错误，退出 2。
 在 macOS 上，新备份与结果文件名仅有 Unicode 组合方式的区别（如 `é` 与 `e` 加组合重音符）也会冲突。
 
-`clean execute` 的结果文件要放在选中的清理路径之外。例如，要回收 `.pytest_cache`，请把结果保存在它旁边，而不是 `.pytest_cache/result.json`。通过目录别名指定同一路径也会被拒绝。未选中的目标不影响输出。清理 AI 缓存、回收 Analyze 目录或移除软件残留时，也请把结果放在选中的目录之外。
+`clean execute` 的结果文件要放在选中的清理路径之外。例如，要回收 `.pytest_cache`，请把结果保存在它旁边，而不是 `.pytest_cache/result.json`。通过目录别名指定同一路径也会被拒绝。请勿通过待回收目录里的链接保存结果。在 Unix 上，`.pytest_cache/../result.json` 也依赖这个目录，请直接写 `result.json`。未选中的目标不影响输出。清理 AI 缓存、回收 Analyze 目录或移除软件残留时，也请把结果放在选中的目录之外。
 
 `software leftovers execute` 会先读取计划和 `--inventory` 清单。清单缺失或格式错误时，即使标准输出的读取方已经退出，命令仍退出 6。如果指定的输出文件也已存在，命令报告 `output_exists`，退出 6。
 

@@ -110,8 +110,9 @@ explicitly adds cleanup support.
   call `preflight_action_output` or `preflight_action_files` for plan-dependent
   paths. Inspect the leaf without following symlinks and require an inspectable
   parent directory. Do not reserve an empty file. Refuse results inside selected
-  cleanup paths, not unselected targets or siblings. Resolve existing parent
-  aliases and compare missing names by component, including canonical Unicode
+  cleanup paths or reached through them (including links or Unix `..`),
+  not unselected targets or siblings. Resolve existing parent aliases and
+  compare missing names by component, including canonical Unicode
   equivalence on macOS but not Windows or Linux.
   Apply this to Clean, AI cleanup and Analyze moves. Software leftover plans
   store candidate IDs, not paths: check the bound selection before opening the

@@ -411,12 +411,40 @@ fn clean_execute_keeps_results_outside_selected_sources_only() {
         std::os::unix::fs::symlink(&nested, home.join("alias")).unwrap();
         refuses_action_file(&mut execute(), Path::new("alias/result"));
     }
+    // The final parent is outside the selection, but the path to it can
+    // disappear with the selected directory.
+    #[cfg(unix)]
+    refuses_action_file(&mut execute(), &selected.join("../receipt"));
+    let escape = selected.join("outside");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&sibling, &escape).unwrap();
+    #[cfg(windows)]
+    assert!(
+        Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/j"])
+            .arg(&escape)
+            .arg(&sibling)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    refuses_action_file(&mut execute(), &escape.join("receipt"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&escape, home.join("indirect")).unwrap();
+        refuses_action_file(&mut execute(), Path::new("indirect/receipt"));
+    }
     for existing in [&selected, &keep, &link] {
         let out = execute().arg("--output").arg(existing).output().unwrap();
         assert_eq!(out.status.code(), Some(6), "{out:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("output_exists"));
     }
-    for other in [sibling, unselected] {
+    #[cfg(windows)]
+    let indirect = selected.join(".."); // Win32 collapses ".." before traversal.
+    #[cfg(unix)]
+    let indirect = sibling.join("..");
+    for other in [sibling, unselected, indirect] {
         let output = other.join("result");
         let out = execute().arg("--output").arg(&output).output().unwrap();
         assert_eq!(out.status.code(), Some(3), "{out:?}");
