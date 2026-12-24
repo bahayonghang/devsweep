@@ -30,6 +30,21 @@ related-directory view remains observational. ARP rows open the fixed Windows
 Installed apps URI. Administrator guidance copies a plan command using the
 exact core row ID and preserves the CLI eligibility checks.
 
+## Approved workbench changes (planned, not implemented)
+
+[Spec #37](https://github.com/bahayonghang/devsweep/issues/37) records the
+approved CLI and desktop work for the developer cleanup workflow. Keep the
+five labelled modes, self-painted mint airy glass, and existing host authority.
+Clean will show one primary next step. Bulk selection will affect eligible
+matches across pages, preserve hidden selections, and disclose the complete
+selection before confirmation. Only an explicitly activated, labelled
+confirmation control may dispatch a reviewed host change; search Enter must
+not submit. Exit must wait for the actual mutation terminal. Keep the AI
+entry visible but explain and disable scanning outside the isolated environment.
+
+The linked spec owns the offline report interface, acceptance matrix and
+performance gates. These are delivery requirements, not measured results.
+
 ## GPUI native control focus
 
 In `desktop-gpui`, mode tabs use real per-control keyboard focus through

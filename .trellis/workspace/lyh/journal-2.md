@@ -380,3 +380,49 @@
 - 在 GitHub 或本机删除远端分支 claude/trusting-hopper-hsnffo。
 - 如需补齐证据，把本地 feat/airy-glass-material 上两个任务的 prd.md、capture/measurements、shots/ 与 just-gpui-rerun.log 复制到对应归档目录。
 - 真实 Shift+Tab、Windows 系统级辅助功能切换与 macOS/Linux 原生界面仍未验证。
+
+
+## Session 80: 确认开发者清理工作台规格与分票
+<!-- trellis-session: v=3 fp=cd0f92088a1fd9b5 -->
+
+**Date**: 2026-12-24
+**Task**: 确认开发者清理工作台规格与分票
+**Branch**: `dev`
+
+### Summary
+
+已确认规划，尚未实施。GitHub #37 及 18 张子票覆盖 CLI 离线审阅、GPUI 五模式毛玻璃与大目录性能。
+Topics: [.trellis/spec/backend/desktop-runtime.md](../../spec/backend/desktop-runtime.md)
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- 已回读父规格及所有子票正文、标签、父子关系和 18 条原生阻塞关系。未改产品代码，未在本机执行清理。
+
+### Next Steps
+
+- 从 #37 的无阻塞子票开始，按规格逐项提供隔离测试与原生验收证据。
+
+
+## Session 81: 核验 #37 工作台工单与断管退出约定
+<!-- trellis-session: v=3 fp=a6a9d0f89db9c8e2 -->
+
+**Date**: 2026-12-24
+**Task**: 核验 #37 工作台工单与断管退出约定
+**Branch**: `dev`
+
+### Summary
+
+确认 #39 的派发前断管拒绝和成功动作后的退出语义，尚未实施。#37 原生依赖补充为 #40 等待 #43，#49 与 #52 等待 #45；其他分工保持不变。
+Topics: [.trellis/spec/backend/quality-guidelines.md](../../spec/backend/quality-guidelines.md)
+
+### Git Commits
+
+(No associated commits)
+
+### Testing
+
+- agy 的 Gemini 4 Neon 审阅后逐条核验，已核对 13 份修订正文和 3 条新增依赖的双向关系。

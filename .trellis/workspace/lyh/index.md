@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 79
-- **Last Active**: 2026-11-29
+- **Total Sessions**: 81
+- **Last Active**: 2026-12-24
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~382 | Active |
+| `journal-2.md` | ~428 | Active |
 | `journal-1.md` | ~1970 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,8 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 81 | 2026-12-24 | 核验 #37 工作台工单与断管退出约定 | - | `dev` |
+| 80 | 2026-12-24 | 确认开发者清理工作台规格与分票 | - | `dev` |
 | 79 | 2026-11-29 | 归档材质画廊与 Clean 毛玻璃任务 | `7696867`, `021579f` | `dev` |
 | 78 | 2026-11-20 | 完成 Mole GPUI 整树集成验收与归档 | - | `integration/mole-parity-1120` |
 | 77 | 2026-11-20 | R8 批量维护授权与结果验收归档 | - | `integration/mole-parity-1120` |

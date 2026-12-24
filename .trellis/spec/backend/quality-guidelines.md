@@ -104,6 +104,12 @@ explicitly adds cleanup support.
   well-formed but mismatched digest -> stale-authority exit 3.
 - Existing named output -> `output_exists`, exit 6, and the existing bytes are
   unchanged.
+- Agreed for [#39](https://github.com/bahayonghang/devsweep/issues/39), not
+  yet implemented uniformly: refuse a detectable closed stdout pipe before
+  dispatch. After a successful action, exit 0 for human and JSON output if
+  the only error is the reader closing that pipe. Preserve the action record;
+  a broken pipe must not mask failure, cancellation, a partial result or an
+  unknown outcome. Other result write failures exit 6. Never replay the action.
 - Unsupported catalogue key, placeholder drift, duplicate visible mnemonic,
   unknown language tag, wrong Status field/type/unit/terminal, or documentation
   manifest drift -> test/build failure.
