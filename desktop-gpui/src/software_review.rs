@@ -5,6 +5,7 @@
 //! use the retained inventory. No host mutation is authorized by display data.
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -231,6 +232,7 @@ pub struct SoftwareReview {
     segment: Option<SoftwareSegment>,
     source: ReviewSource,
     items: Vec<SoftwareItem>,
+    positions: HashMap<String, usize>,
     query: String,
     selected_updates: Vec<String>,
     sort: SoftwareSort,
@@ -243,6 +245,11 @@ pub struct SoftwareReview {
     loading: bool,
     now_unix_ms: u64,
     executor_calls: u32,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ITEM_PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl Default for SoftwareReview {
@@ -258,6 +265,7 @@ impl SoftwareReview {
             segment: None,
             source: ReviewSource::None,
             items: Vec::new(),
+            positions: HashMap::new(),
             query: String::new(),
             selected_updates: Vec::new(),
             sort: SoftwareSort::Name,
@@ -307,7 +315,7 @@ impl SoftwareReview {
     pub fn begin_host_load(&mut self, segment: SoftwareSegment, locale: Locale) {
         self.segment = Some(segment);
         self.source = ReviewSource::None;
-        self.items.clear();
+        self.clear_items();
         self.pending = None;
         self.related = None;
         self.loading = true;
@@ -338,7 +346,7 @@ impl SoftwareReview {
             SoftwareHostLoad::Inventory(Err(error)) => {
                 self.segment = Some(SoftwareSegment::Uninstall);
                 self.source = ReviewSource::None;
-                self.items.clear();
+                self.clear_items();
                 self.lines = vec![
                     copy::software_empty_title(locale).to_string(),
                     format!("inventory_unavailable: {error}"),
@@ -352,7 +360,7 @@ impl SoftwareReview {
             SoftwareHostLoad::Updates(SoftwareUpdatesV1::Unavailable { reason_code, .. }) => {
                 self.segment = Some(SoftwareSegment::Updates);
                 self.source = ReviewSource::None;
-                self.items.clear();
+                self.clear_items();
                 self.lines = vec![
                     copy::software_updates_unavailable(locale).to_string(),
                     update_unavailable_line(reason_code, locale),
@@ -423,8 +431,13 @@ impl SoftwareReview {
         }
     }
 
+    fn entry(&self, id: &str) -> Option<&SoftwareEntryV1> {
+        let index = self.item(id)?.inventory_index?;
+        self.inventory()?.entries.get(index)
+    }
+
     pub fn needs_settings_handoff(&self, id: &str) -> bool {
-        matches!(&self.source, ReviewSource::Inventory { path: None, inventory } if inventory.entries.iter().any(|entry| entry.id == id && Self::manual_arp(entry)))
+        self.host_backed() && self.entry(id).is_some_and(Self::manual_arp)
     }
 
     fn manual_arp(entry: &SoftwareEntryV1) -> bool {
@@ -437,11 +450,8 @@ impl SoftwareReview {
     pub fn administrator_cli(&self, id: &str) -> Option<String> {
         let item = self.item(id)?;
         match &self.source {
-            ReviewSource::Inventory {
-                path: None,
-                inventory,
-            } => {
-                let entry = inventory.entries.iter().find(|entry| entry.id == id)?;
+            ReviewSource::Inventory { path: None, .. } => {
+                let entry = self.entry(id)?;
                 if entry.eligibility.reason != SoftwareEligibilityReason::MsiRequiresAdministrator
                     || !matches!(entry.identity, SoftwareIdentity::Msi { .. })
                     || devsweep_core::software::software_entry_id(&entry.identity)
@@ -482,15 +492,8 @@ impl SoftwareReview {
         };
         match &self.source {
             ReviewSource::Inventory { path: Some(_), .. } => Err("fixture_read_only".into()),
-            ReviewSource::Inventory {
-                path: None,
-                inventory,
-            } => {
-                let entry = inventory
-                    .entries
-                    .iter()
-                    .find(|entry| entry.id == id)
-                    .ok_or("stale_confirmation")?;
+            ReviewSource::Inventory { path: None, .. } => {
+                let entry = self.entry(id).ok_or("stale_confirmation")?;
                 if Self::manual_arp(entry) {
                     return Err("arp_settings_only".into());
                 }
@@ -521,9 +524,10 @@ impl SoftwareReview {
                 }))
             }
             ReviewSource::Updates { path: Some(_), .. } => Err("fixture_read_only".to_string()),
-            ReviewSource::Updates { rows, .. } => Ok(rows
-                .iter()
-                .find(|row| row.id == id)
+            ReviewSource::Updates { rows, .. } => Ok(self
+                .positions
+                .get(id)
+                .and_then(|&index| rows.get(index))
                 .cloned()
                 .map(|row| Intent::Update { row })),
             _ => Ok(None),
@@ -531,11 +535,7 @@ impl SoftwareReview {
     }
 
     pub fn apply_host_action(&mut self, result: &crate::host_review::ActionResult, locale: Locale) {
-        if let Some(item) = self
-            .items
-            .iter_mut()
-            .find(|item| item.id == result.intent.id())
-        {
+        if let Some(item) = self.item_mut(result.intent.id()) {
             item.last = if matches!(result.intent, crate::host_review::Intent::Update { .. }) {
                 crate::host_review::update_result_label(locale, &result.code)
             } else {
@@ -603,7 +603,13 @@ impl SoftwareReview {
     /// One reviewed item by id.
     #[must_use]
     pub fn item(&self, id: &str) -> Option<&SoftwareItem> {
-        self.items.iter().find(|item| item.id == id)
+        #[cfg(test)]
+        ITEM_PROBES.set(ITEM_PROBES.get() + 1);
+        self.items.get(*self.positions.get(id)?)
+    }
+
+    fn item_mut(&mut self, id: &str) -> Option<&mut SoftwareItem> {
+        self.items.get_mut(*self.positions.get(id)?)
     }
 
     #[must_use]
@@ -643,7 +649,7 @@ impl SoftwareReview {
     pub fn open_segment(&mut self, segment: SoftwareSegment, locale: Locale) {
         if segment == SoftwareSegment::Leftovers {
             self.segment = Some(segment);
-            self.items.clear();
+            self.clear_items();
             self.lines = vec![copy::software_leftovers_unavailable(locale).to_string()];
             self.pending = None;
             return;
@@ -664,7 +670,7 @@ impl SoftwareReview {
                 } else {
                     self.segment = Some(segment);
                     self.source = ReviewSource::None;
-                    self.items.clear();
+                    self.clear_items();
                     self.lines = vec![
                         copy::software_updates_title(locale).to_string(),
                         copy::software_updates_not_checked(locale).to_string(),
@@ -706,7 +712,7 @@ impl SoftwareReview {
             }
             Err(error) => {
                 self.source = ReviewSource::None;
-                self.items.clear();
+                self.clear_items();
                 self.lines = vec![format!("inventory_unreadable: {error}")];
             }
         }
@@ -768,7 +774,7 @@ impl SoftwareReview {
                     path: Some(path.to_path_buf()),
                     rows: Vec::new(),
                 };
-                self.items.clear();
+                self.clear_items();
                 self.lines = vec![
                     copy::software_updates_unavailable(locale).to_string(),
                     update_unavailable_line(reason_code, locale),
@@ -776,7 +782,7 @@ impl SoftwareReview {
             }
             Err(error) => {
                 self.source = ReviewSource::None;
-                self.items.clear();
+                self.clear_items();
                 self.lines = vec![format!("updates_unreadable: {error}")];
             }
         }
@@ -867,7 +873,7 @@ impl SoftwareReview {
 
     #[must_use]
     pub fn row_line(&self, id: &str, locale: Locale, focused: bool) -> Option<String> {
-        let item = self.items.iter().find(|item| item.id == id)?;
+        let item = self.item(id)?;
         let mark = if focused { "> " } else { "" };
         let last = if item.last.is_empty() {
             copy::workbench_not_run(locale)
@@ -1040,7 +1046,7 @@ impl SoftwareReview {
         match executor(&pending.plan, &live.digest) {
             Ok(outcome) => {
                 self.executor_calls = self.executor_calls.saturating_add(1);
-                if let Some(item) = self.items.iter_mut().find(|item| item.id == pending.id) {
+                if let Some(item) = self.item_mut(&pending.id) {
                     item.last = outcome.clone();
                 }
                 self.lines = vec![format!(
@@ -1101,7 +1107,7 @@ impl SoftwareReview {
                         .ok()
                         .and_then(|value| value.as_str().map(str::to_string))
                         .unwrap_or_else(|| "unknown".to_string());
-                    if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+                    if let Some(item) = self.item_mut(id) {
                         item.last = outcome.clone();
                     }
                     self.lines = vec![format!(
@@ -1193,7 +1199,7 @@ impl SoftwareReview {
 
     fn probe_update_program(&mut self, program: &Path, locale: Locale) {
         self.segment = Some(SoftwareSegment::Updates);
-        self.items.clear();
+        self.clear_items();
         self.pending = None;
         self.source = ReviewSource::None;
         let line = match plan_software_update(
@@ -1214,7 +1220,7 @@ impl SoftwareReview {
 
     fn startup_missing(&mut self, locale: Locale) {
         self.segment = Some(SoftwareSegment::Startup);
-        self.items.clear();
+        self.clear_items();
         self.pending = None;
         self.source = ReviewSource::None;
         let missing = std::env::temp_dir().join("devsweep-gpui-startup-hive-missing.json");
@@ -1228,12 +1234,18 @@ impl SoftwareReview {
     fn mark_empty(&mut self, segment: SoftwareSegment, locale: Locale) {
         self.segment = Some(segment);
         self.source = ReviewSource::None;
-        self.items.clear();
+        self.clear_items();
         self.pending = None;
         self.lines = vec![
             copy::software_empty_title(locale).to_string(),
             copy::software_empty_detail(locale).to_string(),
         ];
+    }
+
+    fn clear_items(&mut self) {
+        self.items.clear();
+        self.positions.clear();
+        self.selected_updates.clear();
     }
 
     fn rebuild_items(&mut self, locale: Locale) {
@@ -1247,6 +1259,12 @@ impl SoftwareReview {
             ReviewSource::Startup { list } => startup_items(list, &last),
             ReviewSource::None => Vec::new(),
         };
+        self.positions = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.id.clone(), index))
+            .collect();
         self.lines = self.summary_lines(locale);
     }
 

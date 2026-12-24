@@ -2575,6 +2575,9 @@ impl Session {
             self.software_close_related();
             self.software_review.cancel_review(self.locale());
         }
+        if mode == Mode::Software {
+            self.shell.focus_visible_row(mode, &id);
+        }
         self.shell.select(mode, id);
     }
 
@@ -3338,10 +3341,11 @@ impl Session {
 
     pub fn software_set_query(&mut self, query: impl Into<String>) {
         let query = query.into();
-        if self.software_review.query() != query {
-            self.host_cancel();
-            self.software_review.cancel_review(self.locale());
+        if self.software_review.query() == query {
+            return;
         }
+        self.host_cancel();
+        self.software_review.cancel_review(self.locale());
         self.software_review.set_query(query);
         self.sync_software_rows();
     }
@@ -3368,6 +3372,9 @@ impl Session {
 
     pub fn software_set_sort(&mut self, sort: crate::software_review::SoftwareSort) {
         self.software_sort_open = false;
+        if self.software_review.sort() == sort {
+            return;
+        }
         self.software_review.set_sort(sort);
         self.sync_software_rows();
     }
@@ -5260,6 +5267,9 @@ fn analyze_choice_key(choice: &AnalyzeRootChoice) -> String {
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| choice.input.clone())
 }
+
+#[cfg(test)]
+mod software_tests;
 
 #[cfg(test)]
 mod tests {
