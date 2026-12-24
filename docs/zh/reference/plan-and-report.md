@@ -19,8 +19,11 @@ DevSweep 使用版本化 JSON 文档，使扫描结果可以先被复核，再�
 健康汇总区分已验证字节数、部分下界和未知目标数量。不完整的大小估算代表不确定性，
 不能据此假设精确大小。
 
-把该文件交给 `clean plan --observation`。不要把它传给 `clean preview` 或
-`clean execute`。
+`clean plan` 和 `clean review` 的 `--observation` 可以读取完整信封，也可以单独读取报告对象。
+信封必须包含上述六个字段。`outcome` 须与报告一致：扫描完整时为 `succeeded`，
+部分完成时为 `partial`。`warnings` 是字符串数组，`error` 必须为 `null`。
+扫描失败时，即使 `data` 中有报告，这两个命令也会拒绝该信封。
+不要把信封或报告直接交给 `clean preview` 或 `clean execute`。
 
 ## 离线审阅页
 
