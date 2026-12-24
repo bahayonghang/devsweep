@@ -190,7 +190,26 @@ pub(super) fn preflight_action_output(cli: &Cli) -> Result<Option<ProposedFile>,
     preflight_action_files(cli, |_| false)
 }
 
-fn inspect_channel(path: Option<&Path>) -> Result<(), ApplicationError> {
+fn preflight_error(
+    cli: &Cli,
+    code: &'static str,
+    key: &str,
+    values: &[(&str, &str)],
+) -> ApplicationError {
+    use crate::i18n::{Locale, catalogue, resolve_locale, windows_user_locale};
+
+    let locale = if cli.result_format() == ResultFormat::Human {
+        resolve_locale(cli.explicit_locale(), windows_user_locale().as_deref())
+    } else {
+        Locale::En
+    };
+    let message = catalogue(locale)
+        .render(key, values, None)
+        .unwrap_or_else(|error| error.to_string());
+    ApplicationError::sink(code, message)
+}
+
+fn inspect_channel(cli: &Cli, path: Option<&Path>) -> Result<(), ApplicationError> {
     let Some(path) = path else {
         let closed = stdout_pipe_is_closed();
         #[cfg(test)]
@@ -198,20 +217,33 @@ fn inspect_channel(path: Option<&Path>) -> Result<(), ApplicationError> {
         return if closed {
             Err(ApplicationError {
                 exit: ExitClass::Success,
-                ..ApplicationError::sink("broken_pipe", "output pipe closed")
+                ..preflight_error(cli, "broken_pipe", "output.v1.pipe_closed", &[])
             })
         } else {
             Ok(())
         };
     };
     let inspection_error = |error: io::Error| {
-        ApplicationError::sink(
+        preflight_error(
+            cli,
             "output_open_failed",
-            format!("failed to inspect output {}: {error}", path.display()),
+            "output.v1.inspect_failed",
+            &[
+                ("path", &path.to_string_lossy()),
+                ("detail", &error.to_string()),
+            ],
         )
     };
     // create_new rejects even a dangling symlink at the destination.
     match path.symlink_metadata() {
+        Ok(_) if cli.result_format() == ResultFormat::Human => {
+            return Err(preflight_error(
+                cli,
+                "output_exists",
+                "error.output_exists",
+                &[("path", &path.to_string_lossy())],
+            ));
+        }
         Ok(_) => return Err(output_exists(path)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(inspection_error(error)),
@@ -228,9 +260,11 @@ fn inspect_channel(path: Option<&Path>) -> Result<(), ApplicationError> {
             .ends_with(name.as_encoded_bytes())
     }) || !parent.metadata().map_err(inspection_error)?.is_dir()
     {
-        return Err(ApplicationError::sink(
+        return Err(preflight_error(
+            cli,
             "output_open_failed",
-            format!("invalid output path: {}", path.display()),
+            "output.v1.invalid_path",
+            &[("path", &path.to_string_lossy())],
         ));
     }
     Ok(())
@@ -241,21 +275,25 @@ pub(super) fn preflight_action_files(
     plan_requires: impl FnOnce(&ProposedFile) -> bool,
 ) -> Result<Option<ProposedFile>, ApplicationError> {
     let output = cli.output_path();
-    inspect_channel(output)?;
+    inspect_channel(cli, output)?;
     if let Some(path) = output {
         let proposed = ProposedFile::new(path).map_err(|error| {
-            ApplicationError::sink(
+            preflight_error(
+                cli,
                 "output_open_failed",
-                format!("failed to resolve output {}: {error}", path.display()),
+                "output.v1.resolve_failed",
+                &[
+                    ("path", &path.to_string_lossy()),
+                    ("detail", &error.to_string()),
+                ],
             )
         })?;
         if action_requires(cli, &proposed) || plan_requires(&proposed) {
-            return Err(ApplicationError::sink(
+            return Err(preflight_error(
+                cli,
                 "output_open_failed",
-                format!(
-                    "output conflicts with a path required by the action: {}",
-                    path.display()
-                ),
+                "output.v1.conflict",
+                &[("path", &path.to_string_lossy())],
             ));
         }
         return Ok(Some(proposed));

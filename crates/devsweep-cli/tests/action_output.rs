@@ -322,6 +322,61 @@ fn refuses_action_file(command: &mut Command, output: &Path) {
 }
 
 #[test]
+fn action_preflight_localizes_human_diagnostics_and_escapes_output_paths() {
+    let temp = isolated();
+    let home = temp.path();
+    fs::write(home.join("plan"), br#"{"version":2,"targets":[]}"#).unwrap();
+    fs::write(home.join("existing"), b"sentinel").unwrap();
+    let execute = || unconfirmed_digest_action(home, "clean execute");
+    for (language, conflict, inspection, existing) in [
+        (
+            "zh-CN",
+            "输出路径与本次操作所需的路径冲突",
+            "无法检查输出路径",
+            "输出文件已存在",
+        ),
+        (
+            "en",
+            "output conflicts with a path required by the action",
+            "failed to inspect output",
+            "Output already exists",
+        ),
+    ] {
+        for (path, code, message) in [
+            ("DevSweep", "output_open_failed", conflict),
+            ("missing/\u{202e}file", "output_open_failed", inspection),
+            ("existing", "output_exists", existing),
+        ] {
+            let out = execute()
+                .args(["--language", language, "--output", path])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(6), "{out:?}");
+            assert!(out.stdout.is_empty());
+            let diagnostic = String::from_utf8(out.stderr).unwrap();
+            assert!(
+                diagnostic.contains(&format!("{code}: {message}")),
+                "{diagnostic}"
+            );
+            assert!(diagnostic.contains(&path.replace('\u{202e}', "\\u{202e}")));
+            assert!(!diagnostic.contains('\u{202e}'));
+        }
+    }
+    let machine = execute()
+        .args(["--format", "json", "--output", "DevSweep"])
+        .output()
+        .unwrap();
+    assert_eq!(machine.status.code(), Some(6));
+    assert!(machine.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(machine.stderr).unwrap().trim(),
+        "output_open_failed: output conflicts with a path required by the action: DevSweep"
+    );
+    assert_eq!(fs::read(home.join("existing")).unwrap(), b"sentinel");
+    assert!(!home.join("DevSweep").exists());
+}
+
+#[test]
 fn clean_execute_reserves_its_journal_lock_and_required_directories() {
     let temp = isolated();
     let home = temp.path();
