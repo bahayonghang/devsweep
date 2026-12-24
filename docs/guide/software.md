@@ -41,6 +41,19 @@ Before exercising uninstall in a native build, use a disposable, user-confirmed 
 
 ## Browse desktop lists
 
+**Uninstall**, **Updates** and **Startup** each remember their search, order,
+page, focused row and selection. Switching tabs does not keep a confirmation.
+Refresh drops missing identities and explains the change. An update stays
+checked only when its package, source, installed version and target version
+still match. An ambiguous package can be inspected but not checked.
+
+Start with the text rows even while more sources or icons are loading. A
+letter stands in for a missing or unreadable icon. An incomplete source is
+not evidence that an app is absent. Compare publishers, sources and package
+identities in **Details**, beside the list or below it in narrow windows.
+**Related directories** before uninstall is read-only. Use **Review selected**
+for updates; only a separate, named confirmation can start a change.
+
 Use `Page Up` and `Page Down` to browse up to 48 matches at a time. Your checked updates stay selected across pages. If a filter hides any of them, the count appears next to the range. Clear the filter to review them before proceeding.
 
 ## Review directories after uninstall

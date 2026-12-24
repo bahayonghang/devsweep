@@ -222,6 +222,10 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
   currently approved startup/update/keep-awake/process scope.
 - `desktop-gpui/src/host_action_tests.rs` - fake-executor Session regressions for
   stale authority, inverse startup review, finite leases and lifecycle cleanup.
+- `desktop-gpui/src/view/page_workbench.rs` - Software task tabs, indexed rows,
+  responsive details and read-only directory inspection.
+- `desktop-gpui/src/shell/software_tests.rs` - isolated full-window Software
+  scenarios and 10,000-entry projection measurement.
 - `desktop-gpui/src/software_icons.rs` - bounded positive/negative icon cache and
   local fixed-drive, no-reparse resource reads for background Software jobs.
 - `desktop-gpui/src/host_review/` - reviewed uninstall identity and receipt-bound leftover moves.
