@@ -131,7 +131,7 @@ pub(super) fn run_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    preflight_action_output(cli.output_path())?;
+    preflight_action_output(cli)?;
     let plan = match plan {
         SavedPlan::Single(p) => p,
         SavedPlan::Batch(p) => return run_batch(command, cli, locale, &p),

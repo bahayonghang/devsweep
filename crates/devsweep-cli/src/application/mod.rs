@@ -132,6 +132,9 @@ fn emit_error(cli: &Cli, error: &ApplicationError) -> Result<ExitClass, Applicat
     match cli.result_format() {
         ResultFormat::Human | ResultFormat::PlanJson => Ok(diagnostic(error)),
         ResultFormat::Json => {
+            if output::error_would_create_action_file(cli) {
+                return Ok(diagnostic(error));
+            }
             let mut sink = OutputSink::open(cli.output_path())?;
             write_json(
                 &mut sink,

@@ -48,6 +48,13 @@ existing destination (`output_exists`) or an invalid or inaccessible parent
 (`output_open_failed`) stops the action with exit 6. With `--output`, a closed
 stdout pipe does not block the action.
 
+Keep results separate from files the action needs, including audit logs,
+locks, backups and AI restore destinations. Even if the path does not exist
+yet, a conflict with a known file or required directory stops the action at
+preflight (`output_open_failed` on stderr, exit 6). Argument errors still
+take precedence. For example, passing the same new path to `--backup` and
+`--output` is a usage error (exit 2).
+
 Without `--output`, Windows checks whether the stdout reader has already
 closed the pipe. If detected, DevSweep reports `broken_pipe` on stderr and
 exits 0 without starting the action. Other platforms detect a closed pipe

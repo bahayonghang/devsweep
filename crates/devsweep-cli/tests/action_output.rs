@@ -254,10 +254,271 @@ fn configuration_edits_do_not_change_the_list_or_append_audit_on_refusal() {
     }
 }
 
+fn refuses_action_file(command: &mut Command, output: &Path) {
+    let out = command.arg("--output").arg(output).output().unwrap();
+    assert_eq!(out.status.code(), Some(6), "{command:?}: {out:?}");
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("output_open_failed"),
+        "{command:?}: {out:?}"
+    );
+    assert!(!command.get_current_dir().unwrap().join(output).exists());
+}
+
+#[test]
+fn clean_execute_reserves_its_journal_lock_and_required_directories() {
+    let temp = isolated();
+    let home = temp.path();
+    let project = home.join("project");
+    let cache = project.join("node_modules");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(project.join("package.json"), "{}").unwrap();
+    fs::write(cache.join("keep"), b"fixture").unwrap();
+    let scan = cli(home)
+        .args(["clean", "scan", "--scope", "projects", "--root"])
+        .arg(&project)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    let mut doc: Value = serde_json::from_slice(&scan.stdout).unwrap();
+    let plan = &mut doc["data"]["plan"];
+    assert_eq!(plan["targets"][0]["rule_id"], "node.node_modules");
+    plan["targets"][0]["selected_by_default"] = true.into();
+    fs::write(home.join("plan"), serde_json::to_vec(plan).unwrap()).unwrap();
+
+    let execute = || unconfirmed_digest_action(home, "clean execute");
+    refuses_action_file(&mut execute(), Path::new("DevSweep"));
+    let audit = home.join("DevSweep/audit/v1");
+    fs::create_dir_all(&audit).unwrap();
+    refuses_action_file(
+        execute().args(["--format", "json"]),
+        &audit.join("clean.jsonl"),
+    );
+    refuses_action_file(&mut execute(), Path::new("DevSweep/audit/v1/clean.lock"));
+    let other = execute().args(["--output", "clean.jsonl"]).output().unwrap();
+    assert_eq!(other.status.code(), Some(3), "{other:?}");
+    assert!(String::from_utf8_lossy(&other.stderr).contains("stale_confirmation"));
+    fs::write(home.join("plan"), b"{").unwrap();
+    let invalid = execute()
+        .args(["--format", "json", "--output"])
+        .arg(audit.join("clean.jsonl"))
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid_plan"));
+    assert!(invalid.stdout.is_empty());
+    assert!(audit.read_dir().unwrap().next().is_none());
+    assert_eq!(fs::read(cache.join("keep")).unwrap(), b"fixture");
+}
+
+// Never supply a matching digest, even when testing preflight on a valid plan.
+fn unconfirmed_digest_action(home: &Path, args: &str) -> Command {
+    let mut cmd = cli(home);
+    cmd.args(args.split_ascii_whitespace())
+        .args(["--plan", "plan", "--confirm", "--preview-digest"])
+        .arg(format!("sha256:{}", "0".repeat(64)));
+    cmd
+}
+
+#[test]
+fn ai_output_cannot_take_the_recovery_directory() {
+    use devsweep_core::{
+        ai::{AiClass, AiProvider, AiScanRequest, plan_ai, scan_ai},
+        process::FlagCancelObserver,
+    };
+
+    let temp = isolated();
+    let home = temp.path();
+    fs::create_dir(home.join("cache")).unwrap();
+    let cache = home.join("cache/regen-test");
+    fs::write(&cache, b"fixture").unwrap();
+    let observation = scan_ai(
+        &AiScanRequest {
+            provider: Some(AiProvider::Codex),
+            home: Some(home.to_owned()),
+        },
+        &FlagCancelObserver::new(),
+    )
+    .unwrap();
+    let cleanup = plan_ai(&observation, AiClass::RegenerableCache).unwrap();
+    assert_eq!(cleanup.targets[0].relative_path, "cache/regen-test");
+    fs::write(home.join("plan"), serde_json::to_vec(&cleanup).unwrap()).unwrap();
+    refuses_action_file(
+        &mut unconfirmed_digest_action(home, "clean ai execute"),
+        Path::new(".devsweep-recovery"),
+    );
+    assert_eq!(fs::read(cache).unwrap(), b"fixture");
+}
+
+#[test]
+fn ai_output_cannot_take_a_restore_destination() {
+    use devsweep_core::ai::{preview_ai, restore_plan};
+
+    let temp = isolated();
+    let home = temp.path();
+    let execute = || unconfirmed_digest_action(home, "clean ai execute");
+    let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    let id = "1234567890abcdef1234567890abcdef";
+    let bundle = home.join(".devsweep-recovery").join(id);
+    fs::create_dir_all(&bundle).unwrap();
+    fs::write(bundle.join("payload"), b"abc").unwrap();
+    let manifest = json!({
+        "schema":"devsweep.ai.recovery.v1","version":1,"id":id,"provider":"codex",
+        "class":"session_archive","relative_path":"sessions/s2.json",
+        "content_sha256":hash,"kind":"file"
+    });
+    fs::write(bundle.join("manifest.json"), manifest.to_string()).unwrap();
+    let restore = restore_plan(home, id).unwrap();
+    assert_ne!(
+        preview_ai(&restore).unwrap().digest,
+        format!("sha256:{}", "0".repeat(64))
+    );
+    fs::write(home.join("plan"), serde_json::to_vec(&restore).unwrap()).unwrap();
+    refuses_action_file(&mut execute(), Path::new("sessions"));
+    fs::create_dir(home.join("sessions")).unwrap();
+    refuses_action_file(
+        execute().args(["--format", "json"]),
+        &home.join("sessions/s2.json"),
+    );
+    let other = execute().args(["--output", "s2.json"]).output().unwrap();
+    assert_eq!(other.status.code(), Some(3), "{other:?}");
+    assert!(String::from_utf8_lossy(&other.stderr).contains("stale_confirmation"));
+    assert!(!home.join("sessions/s2.json").exists());
+    assert_eq!(fs::read(bundle.join("payload")).unwrap(), b"abc");
+}
+
 fn leftover_plan() -> Value {
     json!({"version":1,"software_id":"fixture",
         "identity":{"source":"msix","package_full_name":"Example_1.0.0.0_x64__publisher"},
         "uninstall_operation_id":"fixture","selected_candidate_ids":["fixture"]})
+}
+
+#[test]
+fn software_support_output_cannot_take_either_journal_or_the_shared_lock() {
+    let dir = isolated();
+    let home = dir.path();
+    let audit = home.join("DevSweep/audit/v1");
+    fs::create_dir_all(&audit).unwrap();
+    fs::write(home.join("plan"), leftover_plan().to_string()).unwrap();
+    let args = "software leftovers execute --inventory missing";
+    let execute = || unconfirmed_digest_action(home, args);
+    for name in ["software.jsonl", "software.lock", "software-support.jsonl"] {
+        refuses_action_file(&mut execute(), &audit.join(name));
+    }
+    let other = execute()
+        .arg("--output")
+        .arg(audit.join("result"))
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&other.stderr).contains("inventory_read_failed"));
+    assert!(audit.read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn registry_result_cannot_take_the_offline_backup() {
+    let dir = isolated();
+    let home = dir.path();
+    let key = home.join("DevSweepResidue");
+    fs::write(&key, b"before").unwrap();
+    let plan = devsweep_core::software::plan_registry_residue(&key).unwrap();
+    fs::write(home.join("plan"), serde_json::to_vec(&plan).unwrap()).unwrap();
+    let execute = || {
+        unconfirmed_digest_action(
+            home,
+            "software leftovers registry-execute --key DevSweepResidue --backup backup",
+        )
+    };
+    // An exact duplicate is already a CLI usage error. Its JSON error must not
+    // create the very backup that validation refused as an output.
+    let out = execute()
+        .args(["--format", "json", "--output", "backup"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("invalid_cli"));
+    assert!(!home.join("backup").exists());
+    #[cfg(windows)]
+    let alias = home.join("BACKUP");
+    #[cfg(unix)]
+    let alias = {
+        std::os::unix::fs::symlink(home, home.join("alias")).unwrap();
+        home.join("alias/backup")
+    };
+    #[cfg(any(windows, unix))]
+    refuses_action_file(execute().args(["--format", "json"]), &alias);
+    assert_eq!(fs::read(key).unwrap(), b"before");
+}
+
+#[test]
+fn audited_actions_reject_their_own_missing_journal_before_opening_the_lock() {
+    use devsweep_core::optimize::{MaintenancePlanV2, plan_operation};
+    let dir = isolated();
+    let home = dir.path();
+    let audit = home.join("DevSweep/audit/v1");
+    fs::create_dir_all(&audit).unwrap();
+    // Directories in place of locks block live probes even on a regression.
+    for lock in ["software.lock", "optimize.lock"] {
+        fs::create_dir(audit.join(lock)).unwrap();
+    }
+    let digest = format!("sha256:{}", "0".repeat(64));
+    for (args, plan, name) in [
+        (
+            "software uninstall",
+            json!({"version":1,"inventory_fingerprint":digest,"inventory_observed_at_unix_ms":1,
+            "expires_at_unix_ms":2,"selected_ids":["software:v1:msi:fixture"]}),
+            "software.jsonl",
+        ),
+        (
+            "optimize run",
+            json!(plan_operation("dns.flush").unwrap()),
+            "optimize.jsonl",
+        ),
+        (
+            "optimize run",
+            json!(MaintenancePlanV2::new(&["dns.flush".into()]).unwrap()),
+            "optimize.jsonl",
+        ),
+        (
+            "status process terminate",
+            json!(
+                devsweep_core::status::bind_process_termination_plan(42, 1000, "fixture.exe")
+                    .unwrap()
+            ),
+            "status.jsonl",
+        ),
+    ] {
+        fs::write(home.join("plan"), plan.to_string()).unwrap();
+        refuses_action_file(&mut unconfirmed_digest_action(home, args), &audit.join(name));
+    }
+    assert!(!audit.join("status.lock").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn optimize_startup_backup_and_directory_are_not_result_files() {
+    use devsweep_core::optimize::{MaintenancePlanV2, plan_operation};
+    let dir = isolated();
+    let home = dir.path();
+    fs::create_dir_all(home.join("DevSweep/audit/v1/optimize.lock")).unwrap();
+    let operation = "maintenance.dead_startup";
+    for plan in [
+        json!(plan_operation(operation).unwrap()),
+        json!(MaintenancePlanV2::new(&["dns.flush".into(), operation.into()]).unwrap()),
+    ] {
+        fs::write(home.join("plan"), plan.to_string()).unwrap();
+        let temp = isolated();
+        let backup = temp.path().join("devsweep-dead-startup");
+        let execute = || {
+            let mut cmd = unconfirmed_digest_action(home, "optimize run");
+            cmd.env("TMP", temp.path()).env("TEMP", temp.path());
+            cmd
+        };
+        refuses_action_file(&mut execute(), &backup);
+        fs::create_dir(&backup).unwrap();
+        refuses_action_file(&mut execute(), &backup.join("dead-startup.reg"));
+    }
+    assert!(!home.join("DevSweep/audit/v1/optimize.jsonl").exists());
 }
 
 #[test]
@@ -324,17 +585,7 @@ fn action_inputs_are_decoded_before_preflight_but_no_executor_or_audit_starts() 
         .unwrap(),
     )
     .unwrap();
-    let action = |args: &str| {
-        let mut cmd = cli(home);
-        cmd.args(args.split_ascii_whitespace()).args([
-            "--plan",
-            "plan",
-            "--confirm",
-            "--preview-digest",
-            &digest,
-        ]);
-        cmd
-    };
+    let action = |args: &str| unconfirmed_digest_action(home, args);
     let package = |id| json!({"package_id":id, "source":"winget", "installed_version":"1", "available_version":"2"});
     let toggle = json!({"version":1,"entry_id":"fixture", "requested_enabled":false,
         "expected_entry_identity_sha256":"0".repeat(64), "expected_approval_identity_sha256":"1".repeat(64)});
@@ -489,6 +740,16 @@ fn analyze_rejects_unavailable_channels_before_trash_or_explorer() {
         assert_eq!(fs::read(root.join("keep")).unwrap(), b"example");
         assert!(!home.join("DevSweep/audit").exists());
     }
+    let audit = home.join("DevSweep/audit/v1");
+    fs::create_dir_all(&audit).unwrap();
+    for name in ["clean.jsonl", "clean.lock"] {
+        refuses_action_file(
+            &mut unconfirmed_digest_action(home, "analyze trash-execute"),
+            &audit.join(name),
+        );
+    }
+    assert!(audit.read_dir().unwrap().next().is_none());
+    assert_eq!(fs::read(root.join("keep")).unwrap(), b"example");
 }
 
 // Alter the channel only *after* the recording backend has released the lease.

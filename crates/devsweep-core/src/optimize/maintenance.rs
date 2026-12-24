@@ -283,6 +283,19 @@ fn resolve_image(
     Ok(native(program, argv))
 }
 
+const STARTUP_BACKUP_FILE: &str = "dead-startup.reg";
+
+fn startup_backup_dir() -> PathBuf {
+    std::env::temp_dir().join("devsweep-dead-startup")
+}
+
+/// Check the fixed Windows backup without probing startup entries or elevation.
+pub fn operation_requires_backup(id: &str, output: &crate::filesystem::ProposedFile) -> bool {
+    cfg!(windows)
+        && id == MAINTENANCE_DEAD_STARTUP_ID
+        && output.conflicts_with(&startup_backup_dir().join(STARTUP_BACKUP_FILE))
+}
+
 fn resolve_dead_startup(
     facts: &MaintenanceFacts,
 ) -> Result<ResolvedMaintenanceAction, OptimizePlanError> {
@@ -329,7 +342,7 @@ fn resolve_dead_startup(
         }
     }
     Ok(ResolvedMaintenanceAction::DeadStartup {
-        backup_path: facts.backup_dir.join("dead-startup.reg"),
+        backup_path: facts.backup_dir.join(STARTUP_BACKUP_FILE),
         backup_body: body,
         deletions,
         skip_names,
@@ -516,7 +529,7 @@ pub(super) fn live_facts() -> Result<MaintenanceFacts, OptimizePlanError> {
                 .as_deref()
                 .is_some_and(|path| retrim_cooldown_active(path, now)),
             startup: read_live_startup(),
-            backup_dir: std::env::temp_dir().join("devsweep-dead-startup"),
+            backup_dir: startup_backup_dir(),
             backup_fails: false,
         })
     }

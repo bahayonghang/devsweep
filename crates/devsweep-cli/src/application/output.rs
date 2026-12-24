@@ -8,6 +8,12 @@ use std::{
 
 use devsweep_core::filesystem::ProposedFile;
 
+use super::cli::{
+    AnalyzeCommand, CleanCommand, Cli, Command, OptimizeCommand, SoftwareCommand,
+    SoftwareLeftoversCommand, SoftwareStartupCommand, SoftwareUpdatesCommand, StatusCommand,
+    StatusKeepAwakeCommand, StatusProcessCommand,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub(super) enum ExitClass {
@@ -179,7 +185,11 @@ pub(super) mod test_channel {
 
 /// Check the selected channel without reserving a file or emitting bytes.
 /// The eventual create_new is still authoritative if the destination changes.
-pub(super) fn preflight_action_output(path: Option<&Path>) -> Result<(), ApplicationError> {
+pub(super) fn preflight_action_output(cli: &Cli) -> Result<(), ApplicationError> {
+    preflight_action_files(cli, |_| false)
+}
+
+fn inspect_channel(path: Option<&Path>) -> Result<(), ApplicationError> {
     let Some(path) = path else {
         let closed = stdout_pipe_is_closed();
         #[cfg(test)]
@@ -225,11 +235,12 @@ pub(super) fn preflight_action_output(path: Option<&Path>) -> Result<(), Applica
     Ok(())
 }
 
-pub(super) fn preflight_config_output(
-    output: Option<&Path>,
-    reserved: impl FnOnce(&ProposedFile) -> bool,
+pub(super) fn preflight_action_files(
+    cli: &Cli,
+    plan_requires: impl FnOnce(&ProposedFile) -> bool,
 ) -> Result<(), ApplicationError> {
-    preflight_action_output(output)?;
+    let output = cli.output_path();
+    inspect_channel(output)?;
     if let Some(path) = output {
         let proposed = ProposedFile::new(path).map_err(|error| {
             ApplicationError::sink(
@@ -237,17 +248,102 @@ pub(super) fn preflight_config_output(
                 format!("failed to resolve output {}: {error}", path.display()),
             )
         })?;
-        if reserved(&proposed) {
+        if action_requires(cli, &proposed) || plan_requires(&proposed) {
             return Err(ApplicationError::sink(
                 "output_open_failed",
                 format!(
-                    "output conflicts with configuration edit: {}",
+                    "output conflicts with a path required by the action: {}",
                     path.display()
                 ),
             ));
         }
     }
     Ok(())
+}
+
+fn audit_conflict(output: &ProposedFile, journal: &Path) -> bool {
+    output.conflicts_with(journal) || output.conflicts_with(&journal.with_extension("lock"))
+}
+
+// Only destinations known from the command itself. Plan-dependent files are
+// checked after decoding, without repeating a live preview or granting authority.
+fn action_requires(cli: &Cli, output: &ProposedFile) -> bool {
+    let explicit = |path: &Path| {
+        std::path::absolute(path).is_ok_and(|path| output.conflicts_with(&path))
+    };
+    let software = |support: bool| {
+        devsweep_core::software::software_audit_v1_path().is_ok_and(|mut journal| {
+            audit_conflict(output, &journal)
+                || support && {
+                    journal.set_file_name("software-support.jsonl");
+                    output.conflicts_with(&journal)
+                }
+        })
+    };
+    match cli.command.as_ref() {
+        Some(Command::Clean(group)) if matches!(group.command, CleanCommand::Execute(_)) => {
+            clean_audit_conflict(output)
+        }
+        Some(Command::Analyze(group)) => {
+            matches!(group.command, AnalyzeCommand::TrashExecute(_)) && clean_audit_conflict(output)
+        }
+        Some(Command::Optimize(group)) if matches!(group.command, OptimizeCommand::Run(_)) => {
+            devsweep_core::optimize::optimize_audit_v1_path()
+                .is_ok_and(|journal| audit_conflict(output, &journal))
+        }
+        Some(Command::Software(group)) => match &group.command {
+            SoftwareCommand::Uninstall(_) => software(false),
+            SoftwareCommand::Updates(group) => {
+                matches!(group.command, SoftwareUpdatesCommand::Execute(_)) && software(true)
+            }
+            SoftwareCommand::Startup(group) => match &group.command {
+                SoftwareStartupCommand::Execute(_) => software(true),
+                SoftwareStartupCommand::HiveExecute(cmd) => explicit(&cmd.hive),
+                SoftwareStartupCommand::RestoreExecute(cmd) => explicit(&cmd.hive),
+                _ => false,
+            },
+            SoftwareCommand::Leftovers(group) => match &group.command {
+                SoftwareLeftoversCommand::Execute(_) => software(true),
+                SoftwareLeftoversCommand::RegistryExecute(cmd) => {
+                    explicit(&cmd.key) || explicit(&cmd.backup)
+                }
+                SoftwareLeftoversCommand::RegistryRestoreExecute(cmd) => explicit(&cmd.key),
+                _ => false,
+            },
+            _ => false,
+        },
+        Some(Command::Status(group)) => {
+            let writes_local_audit = match &group.command {
+                StatusCommand::Process(group) => {
+                    matches!(group.command, StatusProcessCommand::Terminate(_))
+                }
+                // STOP is audited by the owner, not the querying process.
+                StatusCommand::KeepAwake(group) => {
+                    matches!(group.command, StatusKeepAwakeCommand::Run(_))
+                }
+                _ => false,
+            };
+            writes_local_audit
+                && devsweep_core::status::status_audit_v1_path()
+                    .is_ok_and(|journal| audit_conflict(output, &journal))
+        }
+        _ => false,
+    }
+}
+
+fn clean_audit_conflict(output: &ProposedFile) -> bool {
+    devsweep_core::execution::clean_audit_v1_path()
+        .is_ok_and(|journal| audit_conflict(output, &journal))
+}
+
+// Early input errors keep their original exit class. Their JSON envelopes
+// must not initialize a missing journal, backup or other action-owned file.
+pub(super) fn error_would_create_action_file(cli: &Cli) -> bool {
+    cli.output_path().is_some_and(|path| {
+        path.symlink_metadata()
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            && ProposedFile::new(path).is_ok_and(|output| action_requires(cli, &output))
+    })
 }
 
 fn output_exists(path: &Path) -> ApplicationError {

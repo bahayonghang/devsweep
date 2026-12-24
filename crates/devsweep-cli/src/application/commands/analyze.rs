@@ -300,7 +300,7 @@ fn run_reveal(
     cli: &Cli,
 ) -> Result<(), ApplicationError> {
     let snapshot = load_snapshot(&command.snapshot)?;
-    preflight_action_output(cli.output_path())?;
+    preflight_action_output(cli)?;
     reveal_saved_analyze_node(&snapshot, command.node).map_err(map_saved)?;
     match cli.result_format() {
         ResultFormat::Human => {
@@ -351,7 +351,7 @@ fn run_trash_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    preflight_action_output(cli.output_path())?;
+    preflight_action_output(cli)?;
     let report = execute_analyze_trash_plan(&plan, &command.preview_digest, command.confirm, None)
         .map_err(map_saved)?;
     emit_execute(cli, locale, &report)?;

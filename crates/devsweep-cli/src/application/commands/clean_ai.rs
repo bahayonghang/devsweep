@@ -17,7 +17,9 @@ use crate::{
             CleanAiRecoveryListCommand, CleanAiRestorePlanCommand, CleanAiScanCommand,
             CleanCommand, Cli, Command,
         },
-        output::{ApplicationError, ExitClass, OutputSink, ResultFormat, write_json},
+        output::{
+            ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_files, write_json,
+        },
     },
     i18n::{Locale, catalogue},
 };
@@ -126,7 +128,7 @@ fn run_execute(
     command: &crate::application::cli::PlanExecutionCommand,
 ) -> Result<(), ApplicationError> {
     let plan = load_plan(locale, &command.plan)?;
-    super::preflight_action_output(cli.output_path())?;
+    preflight_action_files(cli, |output| plan.execution_requires_path(output))?;
     let report = execute_ai(
         &plan,
         &command.preview_digest,

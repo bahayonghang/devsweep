@@ -42,6 +42,7 @@ pub use execution::{
 };
 pub use maintenance::{
     DiskHealthDeviceV1, DiskHealthReportV1, DiskHealthStatus, observe_disk_health,
+    operation_requires_backup,
 };
 pub use plan::{
     MaintenancePlanV1, MaintenancePreviewV1, OPTIMIZE_PLAN_VERSION, OPTIMIZE_PREVIEW_VERSION,

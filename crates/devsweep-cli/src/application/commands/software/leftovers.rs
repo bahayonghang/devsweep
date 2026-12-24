@@ -78,7 +78,7 @@ pub(super) fn run_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    preflight_action_output(cli.output_path())?;
+    preflight_action_output(cli)?;
     let inventory = super::inventory::load_inventory(&command.inventory)?;
     let report = execute_software_leftover_plan(
         &inventory,
@@ -138,7 +138,7 @@ pub(super) fn run_registry_execute(
         ));
     }
     let plan = load_registry_plan(&command.plan)?;
-    preflight_action_output(cli.output_path())?;
+    preflight_action_output(cli)?;
     let report = execute_registry_residue(
         &command.key,
         &command.backup,
@@ -181,7 +181,7 @@ pub(super) fn run_registry_restore_execute(
         ));
     }
     let plan = load_residue_restore_plan(&command.plan)?;
-    preflight_action_output(cli.output_path())?;
+    preflight_action_output(cli)?;
     execute_registry_residue_restore(
         &command.key,
         &command.backup,

@@ -61,7 +61,7 @@ pub(super) fn run_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    preflight_action_output(cli.output_path())?;
+    preflight_action_output(cli)?;
     let report = execute_startup_toggle(&plan, &command.preview_digest, command.confirm)
         .map_err(map_startup)?;
     emit_execute(cli, locale, &report)?;
@@ -110,7 +110,7 @@ pub(super) fn run_hive_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    preflight_action_output(cli.output_path())?;
+    preflight_action_output(cli)?;
     let report = execute_startup_hive(
         &command.hive,
         &plan,
@@ -158,7 +158,7 @@ pub(super) fn run_restore_execute(
         ));
     }
     let plan = load_restore_plan(&command.plan)?;
-    preflight_action_output(cli.output_path())?;
+    preflight_action_output(cli)?;
     execute_startup_restore(
         &command.hive,
         &plan,

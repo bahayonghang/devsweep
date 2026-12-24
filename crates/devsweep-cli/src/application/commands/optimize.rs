@@ -11,7 +11,7 @@ use devsweep_core::optimize::{
 use super::super::{
     cli::{Cli, Command, OptimizeCommand, PlanExecutionCommand, PlanPresentationCommand},
     output::{
-        ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_output, write_json,
+        ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_files, write_json,
     },
     presentation,
 };
@@ -166,7 +166,9 @@ fn run_run(
             return batch_run(&MaintenanceExecutor::default(), &plan, command, cli, locale);
         }
     };
-    preflight_action_output(cli.output_path())?;
+    preflight_action_files(cli, |output| {
+        devsweep_core::optimize::operation_requires_backup(&plan.operation_id, output)
+    })?;
     let report = MaintenanceExecutor::default()
         .execute(devsweep_core::optimize::MaintenanceExecutionRequest {
             plan: &plan,
@@ -271,7 +273,11 @@ fn batch_run(
     cli: &Cli,
     locale: Locale,
 ) -> Result<(), ApplicationError> {
-    preflight_action_output(cli.output_path())?;
+    preflight_action_files(cli, |output| {
+        plan.operations.iter().any(|item| {
+            devsweep_core::optimize::operation_requires_backup(&item.operation_id, output)
+        })
+    })?;
     let report = executor
         .execute_batch(
             plan,

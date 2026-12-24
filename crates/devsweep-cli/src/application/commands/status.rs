@@ -353,7 +353,7 @@ fn run_process_terminate_with(
     killer: &mut dyn devsweep_core::status::ProcessKiller,
     audit: &mut dyn ProcessActionAudit,
 ) -> Result<(), ApplicationError> {
-    preflight_action_output(cli.output_path())?;
+    preflight_action_output(cli)?;
     let report = terminate_bound_process_audited(
         plan,
         &command.preview_digest,
@@ -426,7 +426,7 @@ fn run_keep_awake(
     command: &StatusKeepAwakeRunCommand,
     service: impl FnOnce() -> KeepAwakeService,
 ) -> Result<(), ApplicationError> {
-    preflight_action_output(cli.output_path())?;
+    preflight_action_output(cli)?;
     install_ctrl_c_handler();
     CTRL_C.store(false, Ordering::SeqCst);
     let session = KeepAwakeSession::open(
@@ -464,7 +464,7 @@ fn run_keep_awake_query(
     verb: &str,
 ) -> Result<(), ApplicationError> {
     let protocol_verb = if verb == "STOP" {
-        preflight_action_output(cli.output_path())?;
+        preflight_action_output(cli)?;
         KeepAwakeVerb::Stop
     } else {
         KeepAwakeVerb::Status

@@ -89,7 +89,7 @@ fn run_uninstall_with(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    preflight_action_output(cli.output_path())?;
+    preflight_action_output(cli)?;
     let report = execute(
         SoftwareExecutionRequest {
             plan: &plan,

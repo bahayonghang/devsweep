@@ -209,7 +209,7 @@ fn run_execute(
         .preview_digest
         .strip_prefix("sha256:")
         .unwrap_or(&command.preview_digest);
-    preflight_action_output(cli.output_path())?;
+    preflight_action_output(cli)?;
     let report = match Executor::default().run_plan(
         &validated,
         ExecutionRequest {
