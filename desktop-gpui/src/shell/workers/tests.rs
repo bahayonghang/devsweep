@@ -510,7 +510,10 @@ fn ai_preview_late_success_cannot_rearm_confirmation_after_an_edit_or_navigation
         assert!(session.clean_ai_preview());
         assert!(!session.clean_ai_preview(), "no duplicate read");
         assert!(session.clean_set_search("regen-a"));
-        assert_eq!(session.shell().visible_row_ids(Mode::Clean), [id.clone()]);
+        assert_eq!(
+            session.shell().visible_row_ids(Mode::Clean),
+            std::slice::from_ref(&id)
+        );
         assert!(!session.confirm(prior));
         match action {
             "edit" => {
