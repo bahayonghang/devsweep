@@ -98,3 +98,6 @@ just gpui-dev
 ```
 
 `just gpui-dev` 从仓库根目录启动 GPUI 桌面窗口。
+最小窗口也会显示五个模式的名称。用 Alt+左方向键或 Alt+右方向键切换模式，
+F10 打开菜单，Tab 或 Shift+Tab 移动焦点。Enter 或空格激活当前控件。
+在[清理](./clean.md)中，先选择文件夹，再扫描项目。

@@ -467,8 +467,8 @@ pub fn clean_root_line(locale: Locale, root: &str) -> String {
 
 pub fn clean_root_session_only(locale: Locale) -> &'static str {
     match locale {
-        Locale::En => "The folder could not be remembered. It stays active for this session only.",
-        Locale::ZhCn => "该文件夹无法保存，仅在本次会话中生效。",
+        Locale::En => "Could not save the folder list. Changes apply only to this session.",
+        Locale::ZhCn => "文件夹列表未能保存，修改仅在本次会话中生效。",
     }
 }
 
@@ -2309,18 +2309,18 @@ pub fn clean_scope_detail(locale: Locale, scope: &str) -> &'static str {
         ),
         "all" => pick(
             locale,
-            "Explicit project folders. Global caches are included only after a new confirmation.",
-            "显式项目目录；只有再次明确确认后才包含全局缓存。",
+            "Scan checks projects only. Including global caches requires separate consent each time. Downloads are separate.",
+            "默认只扫描项目。每次包含全局缓存都需要单独确认。下载目录需另选。",
         ),
         "project" => pick(
             locale,
-            "Build outputs and dependency folders inside the project folders you choose.",
-            "你选择的项目文件夹中的构建产物和依赖目录。",
+            "Check build outputs and dependencies in the folders you choose. Choosing a folder does not start a scan.",
+            "检查所选文件夹中的构建产物和依赖。选择文件夹后不会自动扫描。",
         ),
         _ => pick(
             locale,
-            "Package-manager and tool caches in your user profile. Nothing is selected until you review it.",
-            "用户目录中的包管理器与工具缓存。审阅之前不会选中任何项。",
+            "Check tool and package caches in your user profile. Each scan requires confirmation.",
+            "检查用户目录中的工具与包管理器缓存。每次扫描都需要确认。",
         ),
     }
 }

@@ -53,36 +53,27 @@ impl ShellView {
         }
         let locale = self.session.locale();
         let phase = self.session.clean_workbench().phase();
+        let ai = ui::icon_button(
+            t,
+            "clean-ai-open",
+            "sparkle",
+            copy::clean_ai_open_action(locale),
+            ButtonKind::Ghost,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.clean_ai_open(cx)))
+        .on_a11y_action(
+            gpui::AccessibleAction::Click,
+            on_view_a11y(cx, |this, cx| this.clean_ai_open(cx)),
+        );
+        if phase == CleanPhase::Landing {
+            return self.clean_landing(t, ai, cx);
+        }
         // Reserve chrome, scope, toolbar and actions; the row viewport uses the
         // remaining height. Short lists stay compact and long lists scroll.
         let row_height =
             (window.viewport_size().height - window.rem_size() * 26.0).max(window.rem_size() * 8.0);
-        // The page column sits on the field. Each child is a paper, or `ink`
-        // text and controls that may sit on the field directly.
         let mut page = div().flex().flex_col().gap(ui::SPACE_3);
-        let mut actions = vec![ui::any(
-            ui::icon_button(
-                t,
-                "clean-ai-open",
-                "sparkle",
-                copy::clean_ai_open_action(locale),
-                ButtonKind::Ghost,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.clean_ai_open(cx))),
-        )];
-        if phase == CleanPhase::Landing
-            && self.session.clean_workbench().prompt() == CleanLandingPrompt::None
-        {
-            actions.push(ui::any(
-                ui::button(
-                    t,
-                    "clean-header-scan",
-                    copy::pick(locale, "Scan", "扫描"),
-                    ButtonKind::Primary,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.clean_start_scope(cx))),
-            ));
-        }
+        let mut actions = vec![ui::any(ai)];
         if matches!(
             phase,
             CleanPhase::Found | CleanPhase::AllClean | CleanPhase::Completed | CleanPhase::Failed
@@ -99,13 +90,13 @@ impl ShellView {
                         t,
                         "clean-root-choose",
                         "folder",
-                        copy::pick(locale, "Change folder", "更换文件夹"),
+                        copy::pick(locale, "Edit folders", "修改文件夹"),
                         ButtonKind::Ghost,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.clean_pick_root(cx)))
+                    .on_click(cx.listener(|this, _, _, cx| this.clean_edit_folders(cx)))
                     .on_a11y_action(
                         gpui::AccessibleAction::Click,
-                        on_view_a11y(cx, |this, cx| this.clean_pick_root(cx)),
+                        on_view_a11y(cx, |this, cx| this.clean_edit_folders(cx)),
                     ),
                 ));
             }
@@ -176,25 +167,7 @@ impl ShellView {
             ));
         }
         let figure = None;
-        // Landing has no phase sentence of its own, so the first row states
-        // the one fact there is: whether a folder is chosen and that nothing
-        // has been scanned.
-        let status = clean_phase_line(&self.session).or_else(|| {
-            (phase == CleanPhase::Landing).then(|| {
-                let scope = self.session.clean_workbench().selected_scope();
-                if scope == CleanScope::Downloads {
-                    return copy::pick(
-                        locale,
-                        "Downloads review is ready.",
-                        "可以开始审阅下载目录。",
-                    )
-                    .into();
-                }
-                let project = scope.uses_projects();
-                copy::clean_landing_status(locale, project, self.session.shell().scan_roots().len())
-            })
-        });
-        let status = status.map(|status| {
+        let status = clean_phase_line(&self.session).map(|status| {
             if self.session.clean_workbench().global_omitted() {
                 format!("{status} · {}", copy::clean_global_omitted(locale))
             } else {
@@ -210,7 +183,7 @@ impl ShellView {
         page = page.children(self.shared_notices(t));
         page = page.children(self.clean_context_banners(t));
         let body = match phase {
-            CleanPhase::Landing => self.clean_landing(t, cx),
+            CleanPhase::Landing => unreachable!("setup has its own scroll frame"),
             CleanPhase::Scanning | CleanPhase::Cleaning => self.clean_progress(t, cx),
             CleanPhase::Found => self.clean_review(t, row_height, cx),
             CleanPhase::AllClean => ui::any(ui::paper(t).child(ui::empty_state(
@@ -279,124 +252,285 @@ impl ShellView {
         banners
     }
 
-    fn clean_landing(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn clean_edit_folders(&mut self, cx: &mut Context<Self>) {
+        self.session.clean_edit_folders();
+        self.clean_page_scroll
+            .set_offset(gpui::point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    fn clean_landing(
+        &self,
+        t: &Theme,
+        ai: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let locale = self.session.locale();
         let workbench = self.session.clean_workbench();
-        let project = workbench.selected_scope().uses_projects();
-        // Two papers on the field: what the scope covers, then the folders
-        // and the action that starts the scan.
-        let mut scope = ui::paper(t)
-            .p(ui::SPACE_3)
+        let scope = workbench.selected_scope();
+        let project = scope.uses_projects();
+        let roots = self.session.shell().scan_roots();
+        let confirming = workbench.prompt() == CleanLandingPrompt::ConfirmGlobal;
+        let detail = copy::clean_scope_detail(locale, scope.id());
+        let mut setup = ui::paper(t)
+            .w_full()
+            .max_w(rems(44.0))
+            .p(ui::SPACE_4)
             .gap(ui::SPACE_2)
-            .child(ui::muted(
-                t,
-                copy::clean_scope_detail(locale, workbench.selected_scope().id()),
-            ));
-        let column = div().flex().flex_col().gap(ui::SPACE_3);
-        if workbench.prompt() == CleanLandingPrompt::ConfirmGlobal {
-            return column
-                .child(scope)
-                .child(self.clean_global_confirm(t, cx))
-                .into_any_element();
+            .child(
+                ui::card_header(t, copy::clean_scope_prompt(locale))
+                    .flex_wrap()
+                    .child(
+                        ui::muted(t, copy::clean_landing_status(locale, project, roots.len()))
+                            .text_size(ui::TYPE_META),
+                    ),
+            )
+            .child(self.clean_scope_tabs(t, cx))
+            .when(!confirming, |sheet| {
+                sheet.child(
+                    ui::muted(t, detail)
+                        .id("clean-scope-detail")
+                        .accessibility_id("clean-scope-detail")
+                        .role(gpui::Role::Status)
+                        .aria_label(detail),
+                )
+            })
+            .children(self.shared_banners(t));
+        if project {
+            if let Some(notice) = self.session.root_notice() {
+                use crate::shell::RootNotice;
+                let text = match notice {
+                    RootNotice::Invalid => copy::pick(
+                        locale,
+                        "Cannot use this folder. Choose an existing folder without links or junctions.",
+                        "无法使用该文件夹。请选择已存在且不含链接或联接点的文件夹。",
+                    ),
+                    RootNotice::Reloaded => copy::pick(
+                        locale,
+                        "The saved folders changed elsewhere. Review the reloaded list and try again.",
+                        "其他程序修改了已保存的文件夹。请核对重新加载的列表后重试。",
+                    ),
+                    RootNotice::CheckFailed => copy::pick(
+                        locale,
+                        "Could not check the saved folders. Verify the paths before scanning.",
+                        "无法检查已保存的文件夹。扫描前请核对路径。",
+                    ),
+                };
+                setup = setup.child(ui::banner(t, Tone::Warning, text));
+            }
+            if workbench.root_session_only() {
+                setup = setup.child(ui::banner(
+                    t,
+                    Tone::Info,
+                    copy::clean_root_session_only(locale),
+                ));
+            }
+            if !roots.is_empty() {
+                setup = setup.child(
+                    div()
+                        .id("clean-project-roots")
+                        .flex()
+                        .flex_col()
+                        .gap(ui::SPACE_1)
+                        .children(roots.iter().enumerate().map(|(index, root)| {
+                            self.clean_setup_root(t, index, root, confirming, cx)
+                        })),
+                );
+            }
         }
-        if workbench.selected_scope() == CleanScope::All {
-            scope = scope.child(
-                div().flex().child(
+        let actions = if confirming {
+            self.clean_global_confirm(t, cx)
+        } else {
+            self.clean_setup_actions(t, cx)
+        };
+        setup = setup
+            .child(self.reveal_clean_section(div().id("clean-setup-actions").child(actions), cx));
+        if workbench.prompt() == CleanLandingPrompt::RootRequired
+            && !workbench.suggestions().is_empty()
+        {
+            setup = setup.child(self.clean_root_picker(t, cx));
+        }
+        if self.session.protection_session_only() {
+            setup = setup.child(ui::banner(
+                t,
+                Tone::Info,
+                copy::clean_protection_session_only(locale),
+            ));
+        }
+        if workbench.native_fixture().is_some() {
+            setup = setup.child(ui::banner(
+                t,
+                Tone::Warning,
+                copy::clean_fixture_notice(locale),
+            ));
+        }
+        let column = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(ui::SPACE_3)
+            .py(ui::SPACE_3)
+            .child(setup)
+            .when(!confirming, |column| {
+                column.child(self.reveal_clean_section(ai, cx))
+            });
+        div()
+            .id("page-scroll")
+            .track_scroll(&self.clean_page_scroll)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(column)
+            .into_any_element()
+    }
+
+    fn clean_setup_root(
+        &self,
+        t: &Theme,
+        index: usize,
+        root: &str,
+        confirming: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let locale = self.session.locale();
+        let path = SharedString::from(ui::display_path_text(root));
+        let mut row = div()
+            .id(ElementId::named_usize("clean-saved-root", index))
+            .flex()
+            .items_center()
+            .gap(ui::SPACE_1)
+            .min_w_0()
+            .child(ui::icon("folder", t.input))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(ui::TYPE_BODY)
+                    .child(path.clone()),
+            );
+        if !confirming {
+            let current = SharedString::from(root.to_owned());
+            let change = current.clone();
+            let invoke_change = current.clone();
+            let remove = current.clone();
+            let change_label = copy::pick(locale, "Change", "更换");
+            let remove_label = copy::pick(locale, "Remove", "移除");
+            row = row
+                .child(
                     ui::button(
                         t,
-                        "clean-include-global",
-                        copy::clean_include_global(locale),
+                        ElementId::named_usize("clean-root-change", index),
+                        change_label,
                         ButtonKind::Secondary,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.session.clean_request_global_confirmation();
+                    .aria_label(format!("{change_label}: {path}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.clean_pick_root(Some(change.clone()), cx)
+                    }))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, move |this, cx| {
+                            this.clean_pick_root(Some(invoke_change.clone()), cx)
+                        }),
+                    ),
+                )
+                .child(
+                    ui::button(
+                        t,
+                        ElementId::named_usize("clean-root-remove", index),
+                        remove_label,
+                        ButtonKind::Ghost,
+                    )
+                    .aria_label(format!("{remove_label}: {path}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.session.clean_edit_scan_root(&remove, None);
                         cx.notify();
-                    })),
-                ),
+                    }))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, move |this, cx| {
+                            this.session.clean_edit_scan_root(&current, None);
+                            cx.notify();
+                        }),
+                    ),
+                );
+        }
+        ui::card(t)
+            .p(ui::SPACE_2)
+            .gap(ui::SPACE_1)
+            .child(self.reveal_clean_section(row, cx))
+            .when(self.session.root_unavailable(root), |card| {
+                card.child(ui::banner(
+                    t,
+                    Tone::Warning,
+                    copy::pick(
+                        locale,
+                        "Folder unavailable. Reconnect it, change it or remove it from the list.",
+                        "文件夹不可用。请重新连接、更换文件夹或从列表中移除。",
+                    ),
+                ))
+            })
+            .into_any_element()
+    }
+
+    fn clean_setup_actions(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let locale = self.session.locale();
+        let scope = self.session.clean_workbench().selected_scope();
+        let choose = scope.uses_projects() && self.session.shell().scan_roots().is_empty();
+        let mut row = div().flex().flex_wrap().items_center().gap(ui::SPACE_1);
+        if !choose {
+            let label = match scope {
+                CleanScope::Project | CleanScope::All => copy::pick(locale, "Scan", "扫描"),
+                CleanScope::Downloads => copy::pick(locale, "Review installers", "审阅安装包"),
+                CleanScope::Global => copy::pick(locale, "Review access…", "确认扫描范围…"),
+            };
+            row = row.child(
+                ui::icon_button(t, "clean-scan-primary", "play", label, ButtonKind::Primary)
+                    .accessibility_id("clean-scan-primary")
+                    .on_click(cx.listener(|this, _, _, cx| this.clean_start_scope(cx)))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, |this, cx| this.clean_start_scope(cx)),
+                    ),
             );
         }
-        let mut configuration = ui::paper(t).p(ui::SPACE_3).gap(ui::SPACE_2);
-        if project {
-            let roots = self.session.shell().scan_roots();
-            configuration = configuration.child(
-                div().id("clean-project-roots").flex().flex_col().gap(ui::SPACE_1)
-                    .when(roots.is_empty(), |d| d.child(ui::muted(t, copy::pick(locale,
-                        "Choose a project folder before scanning. Nothing is scanned automatically.",
-                        "先选择项目文件夹，再开始扫描。不会自动扫描。"))))
-                    .children(roots.iter().enumerate().map(|(index, root)| {
-                        div().id(ElementId::named_usize("clean-saved-root", index))
-                            .flex().items_center().gap(ui::SPACE_1).min_w_0()
-                            .child(ui::icon("folder", t.input))
-                            .child(div().flex_1().min_w_0().overflow_hidden().text_size(ui::TYPE_BODY)
-                                .child(ui::display_path_text(root)))
-                    })),
+        if scope.uses_projects() {
+            let (label, kind) = if choose {
+                (copy::clean_root_choose(locale), ButtonKind::Primary)
+            } else {
+                (
+                    copy::pick(locale, "Add folder…", "添加文件夹…"),
+                    ButtonKind::Secondary,
+                )
+            };
+            row = row.child(
+                ui::icon_button(t, "clean-root-choose", "folder", label, kind)
+                    .accessibility_id("clean-root-choose")
+                    .on_click(cx.listener(|this, _, _, cx| this.clean_pick_root(None, cx)))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, |this, cx| this.clean_pick_root(None, cx)),
+                    ),
             );
         }
-        let has_roots = !self.session.shell().scan_roots().is_empty();
-        configuration = configuration.child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(ui::SPACE_2)
-                .when(project, |d| {
-                    d.child(
-                        ui::icon_button(
-                            t,
-                            "clean-root-choose",
-                            "folder",
-                            copy::clean_root_choose(locale),
-                            if has_roots {
-                                ButtonKind::Secondary
-                            } else {
-                                ButtonKind::Primary
-                            },
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.clean_pick_root(cx)))
-                        .on_a11y_action(
-                            gpui::AccessibleAction::Click,
-                            on_view_a11y(cx, |this, cx| this.clean_pick_root(cx)),
-                        ),
-                    )
-                })
-                .when(!project || has_roots, |d| {
-                    d.child(
-                        ui::icon_button(
-                            t,
-                            "clean-scan-primary",
-                            "play",
-                            copy::pick(
-                                locale,
-                                if project {
-                                    "Scan projects"
-                                } else if workbench.selected_scope() == CleanScope::Downloads {
-                                    "Review installers"
-                                } else {
-                                    "Scan global caches"
-                                },
-                                if project {
-                                    "扫描项目"
-                                } else if workbench.selected_scope() == CleanScope::Downloads {
-                                    "审阅安装包"
-                                } else {
-                                    "扫描全局缓存"
-                                },
-                            ),
-                            ButtonKind::Primary,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.clean_start_scope(cx)))
-                        .on_a11y_action(
-                            gpui::AccessibleAction::Click,
-                            on_view_a11y(cx, |this, cx| this.clean_start_scope(cx)),
-                        ),
-                    )
-                }),
-        );
-        if workbench.prompt() == CleanLandingPrompt::RootRequired {
-            configuration = configuration.child(self.clean_root_picker(t, cx));
+        if scope == CleanScope::All && !choose {
+            let include = |this: &mut Self, cx: &mut Context<Self>| {
+                this.session.clean_request_global_confirmation();
+                cx.notify();
+            };
+            row = row.child(
+                ui::button(
+                    t,
+                    "clean-include-global",
+                    copy::clean_include_global(locale),
+                    ButtonKind::Secondary,
+                )
+                .accessibility_id("clean-include-global")
+                .on_click(cx.listener(move |this, _, _, cx| include(this, cx)))
+                .on_a11y_action(gpui::AccessibleAction::Click, on_view_a11y(cx, include)),
+            );
         }
-        column.child(scope).child(configuration).into_any_element()
+        row.into_any_element()
     }
 
     fn clean_scope_tabs(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -446,25 +580,40 @@ impl ShellView {
 
     fn clean_root_picker(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let locale = self.session.locale();
-        let suggestions = self.session.clean_workbench().suggestions().to_vec();
-        let rows = suggestions.into_iter().enumerate().map(|(index, root)| {
-            let label = root.display().to_string();
-            let shown = ui::display_path(&root);
-            ui::list_row(
-                t,
-                ElementId::Name(SharedString::from(format!("clean-root-suggestion-{index}"))),
-                false,
-                false,
-            )
-            .role(gpui::Role::Button)
-            .aria_label(SharedString::from(label.clone()))
-            .on_click(
-                cx.listener(move |this, _, _, cx| this.clean_pick_suggestion(root.clone(), cx)),
-            )
-            .child(ui::icon("folder", t.input))
-            .child(div().flex_1().min_w_0().truncate().child(shown))
-            .child(ui::icon("chevron-right", t.muted))
-        });
+        let rows = self
+            .session
+            .clean_workbench()
+            .suggestions()
+            .iter()
+            .enumerate()
+            .map(|(index, root)| {
+                let label = root.display().to_string();
+                let shown = ui::display_path(root);
+                let root = root.clone();
+                let click = root.clone();
+                ui::list_row(
+                    t,
+                    ElementId::Name(SharedString::from(format!("clean-root-suggestion-{index}"))),
+                    false,
+                    false,
+                )
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.clean_pick_suggestion(click.clone(), cx)
+                    }),
+                )
+                .on_a11y_action(
+                    gpui::AccessibleAction::Click,
+                    on_view_a11y(cx, move |this, cx| {
+                        this.clean_pick_suggestion(root.clone(), cx)
+                    }),
+                )
+                .child(ui::icon("folder", t.input))
+                .child(div().flex_1().min_w_0().child(shown))
+                .child(ui::icon("chevron-right", t.muted))
+            });
         div()
             .flex()
             .flex_col()
@@ -476,12 +625,23 @@ impl ShellView {
 
     fn clean_global_confirm(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let locale = self.session.locale();
-        ui::paper(t)
-            .p(ui::SPACE_3)
-            .w_full()
-            .max_w(rems(40.0))
-            .gap(ui::SPACE_3)
-            .child(ui::card_header(t, copy::clean_scope_global(locale)))
+        let back = |this: &mut Self, cx: &mut Context<Self>| {
+            this.session.clean_cancel_prompt();
+            cx.notify();
+        };
+        let action = if self.session.clean_workbench().selected_scope() == CleanScope::All {
+            copy::pick(
+                locale,
+                "Scan projects and global caches",
+                "扫描项目和全局缓存",
+            )
+        } else {
+            copy::clean_global_scan_action(locale)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(ui::SPACE_2)
             .child(ui::banner(
                 t,
                 Tone::Info,
@@ -491,7 +651,7 @@ impl ShellView {
                 div()
                     .flex()
                     .flex_row()
-                    .justify_end()
+                    .flex_wrap()
                     .gap(ui::SPACE_1)
                     .child(
                         ui::button(
@@ -500,19 +660,18 @@ impl ShellView {
                             copy::back_label(locale),
                             ButtonKind::Ghost,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.session.clean_cancel_prompt();
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(move |this, _, _, cx| back(this, cx)))
+                        .on_a11y_action(gpui::AccessibleAction::Click, on_view_a11y(cx, back)),
                     )
                     .child(
                         ui::icon_button(
                             t,
                             "clean-global-confirm",
                             "play",
-                            copy::clean_global_scan_action(locale),
+                            action,
                             ButtonKind::Primary,
                         )
+                        .accessibility_id("clean-global-confirm")
                         .on_click(cx.listener(|this, _, _, cx| this.clean_confirm_global(cx)))
                         .on_a11y_action(
                             gpui::AccessibleAction::Click,
@@ -536,7 +695,6 @@ impl ShellView {
             (copy::clean_phase_cleaning(locale).to_string(), "trash")
         };
         ui::paper(t)
-            .p(ui::SPACE_3)
             .id("clean-progress")
             .role(gpui::Role::Status)
             .aria_label(SharedString::from(title.clone()))
@@ -567,7 +725,11 @@ impl ShellView {
                             copy::clean_cancel_action(locale),
                             ButtonKind::Secondary,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.clean_cancel(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.clean_cancel(cx)))
+                        .on_a11y_action(
+                            gpui::AccessibleAction::Click,
+                            on_view_a11y(cx, |this, cx| this.clean_cancel(cx)),
+                        ),
                     ),
             )
             .child(ui::progress_track(t))
@@ -583,33 +745,33 @@ impl ShellView {
                     )
                 },
             ))
-            .child(ui::muted(
+            .when(phase == CleanPhase::Scanning, |page| {
+                page.child(ui::muted(
                 t,
                 copy::pick(
                     locale,
                     "Read-only discovery. Nothing moves until you preview and confirm a selection.",
-                    "只读发现。在你预览并确认选择之前，不会移动任何内容。",
+                    "只读扫描。预览并确认所选项目后才会移动文件。",
                 ),
             ))
+            })
             .into_any_element()
     }
 
     fn clean_failed(&self, t: &Theme) -> gpui::AnyElement {
         let locale = self.session.locale();
+        let title = copy::clean_phase_failed(locale);
         let detail = self
             .session
             .clean_workbench()
             .failure_detail()
-            .map(str::to_string)
             .unwrap_or_default();
         ui::paper(t)
+            .id("clean-failure")
+            .role(gpui::Role::Alert)
+            .aria_label(format!("{title}: {detail}"))
             .p(ui::SPACE_3)
-            .child(ui::empty_state(
-                t,
-                "alert",
-                copy::clean_phase_failed(locale),
-                detail,
-            ))
+            .child(ui::empty_state(t, "alert", title, detail.to_owned()))
             .into_any_element()
     }
 
@@ -1009,23 +1171,11 @@ impl ShellView {
                 copy::pick(locale, "CONTENT CLASS", "内容类别"),
             ))
             .children(map.categories.iter().map(|category| {
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(ui::SPACE_1)
-                    .child(
-                        div()
-                            .size(rems(0.7))
-                            .rounded(ui::RADIUS_CHECK)
-                            .bg(rgb(t.category(category_index(*category)))),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui::TYPE_META)
-                            .text_color(rgb(t.muted))
-                            .child(copy::clean_map_category(locale, category.as_str())),
-                    )
+                ui::legend_key(
+                    t,
+                    t.category(category_index(*category)),
+                    copy::clean_map_category(locale, category.as_str()),
+                )
             }));
         ui::paper(t)
             .p(ui::SPACE_3)

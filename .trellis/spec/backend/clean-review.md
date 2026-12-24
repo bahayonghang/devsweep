@@ -36,6 +36,16 @@ preview snapshot; view code only projects that state.
   fresh confirmation. Unconfirmed All scans projects only and explains the
   omitted global scope; confirmed All enables both flags for one scan. A rescan
   cannot silently reuse global consent.
+- The setup sheet has one primary control. Without a project folder, offer
+  Choose folder, not Scan or global consent for All. Once a folder is chosen,
+  show full paths, allow changing or removing a single root, and require an
+  explicit scan. Cancellation does not alter the list. Observe saved roots
+  off the UI thread; an unavailable path is a warning, not permission to
+  drop it or replace it with the working directory. Never use an observation
+  as a substitute for the scanner's live checks.
+- The global prompt names what will actually be scanned. Only activating
+  its scan control consumes consent; shell Enter is not consent. Escape,
+  folder edits (including a stale edit reload), and scope changes dismiss it.
 - Downloads requires its own scan request in CLI or desktop. Global and All
   omit Downloads. Use the current user's Windows known folder, accept only idle
   direct MSI files at least 14 days old by both creation and last write, and
@@ -70,7 +80,11 @@ preview snapshot; view code only projects that state.
   semantics to these Toggle controls or make the focused node its own active
   descendant. Verify Mixed as native UIA Indeterminate, not only a painted dash.
 - `DEVSWEEP_CLEAN_REVIEW_FIXTURE` is an optional explicit native review hook.
-  Its closed value is `<en|zh>:<landing|scanning|scanned|review|previewed|complete|mixed|canceled|audit-failed>`.
+  Its closed value is `<en|zh>:<empty|landing|session|missing|long|scanning|scanned|review|previewed|complete|mixed|canceled|audit-failed>`,
+  optionally followed by `:100`, `:110` or `:125` for text scale. `landing`
+  has one saved path, `empty` none, `session` a temporary path, `missing`
+  an unavailable path, and `long` two paths including a long Unicode name.
+  These scenes never probe their synthetic paths or offer home suggestions.
   An absent variable launches normally; invalid/non-Unicode values fail closed
   rather than falling back to host startup. A fixture has no accepted cleanup
   plan, never creates a usable digest, and disables scans, execution and navigation

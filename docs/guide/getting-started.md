@@ -102,3 +102,7 @@ just gpui-dev
 ```
 
 `just gpui-dev` starts the GPUI desktop window from the repository root.
+The five mode tabs keep their labels at the minimum window size. Switch with
+Alt+Left or Alt+Right, open the menu with F10, and use Tab or Shift+Tab to
+move focus. Enter or Space activates the focused control. In [Clean](./clean.md),
+choose a folder before scanning projects.

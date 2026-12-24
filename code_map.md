@@ -189,8 +189,9 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 
 - `desktop-gpui/src/main.rs` - native entry; loads preferences, then `view::run`;
   explicit Clean review fixtures use an isolated unbacked session and fail closed.
-- `desktop-gpui/src/ui.rs` - design tokens (dark/light/high contrast), components, packaged icon table.
-- `desktop-gpui/src/view.rs` - `ShellView`: actions, key bindings, top bar, fallback focus and background-job dispatch; `panel_entries` is a test-only text projection.
+- `desktop-gpui/DESIGN.md` and `src/ui.rs` - native mint contract, themes, material and shared controls; `src/input.rs` shapes search text at the inherited app scale.
+- `desktop-gpui/src/view.rs` - `ShellView`: actions, key bindings, responsive five-tab title bar, fallback focus and background-job dispatch; `panel_entries` is a test-only text projection.
+- `desktop-gpui/src/view/page_clean.rs` - single-step scope setup, folder edits, one-scan consent, progress and review. `Session` owns the saved-root observations and edit transaction.
 - `desktop-gpui/src/fonts.rs` - cached local font catalogue, bounded searchable choices and missing-family detection; Settings owns enumeration and selection.
 - `desktop-gpui/src/view/page_*.rs` - Clean, Software/Optimize, Analyze, Status, and Settings/support pages.
 - `desktop-gpui/src/shell.rs` - `Session` state machine and the generation-guarded `BackgroundJob` queue.

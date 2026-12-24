@@ -120,7 +120,7 @@ impl Theme {
     /// The same theme with opaque paper, for reduced transparency.
     #[must_use]
     pub fn with_solid_paper(mut self) -> Self {
-        self.sheet = self.sheet_solid;
+        self.sheet = Tint::solid(self.sheet_solid.rgb);
         self
     }
 
@@ -324,9 +324,10 @@ pub const NO_EDGE: gpui::Hsla = gpui::Hsla {
 pub const FONT_FAMILY: &str = "Figtree";
 pub const FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/Figtree-wght.ttf");
 
-/// Mode tabs keep their text labels from this window width, in logical
-/// pixels. It does not grow with the text scale.
-pub const TAB_LABEL_MIN_WIDTH: Pixels = px(720.0);
+/// The Windows caption buttons retain their native logical width at every scale.
+pub const CAPTION_WIDTH: Pixels = px(46.0);
+pub const CONTROL_HEIGHT: Rems = rems(2.25);
+pub const CONTROL_LINE: Rems = rems(1.25);
 
 /// Smallest window the layout is checked at, in logical pixels.
 pub const WINDOW_MIN_WIDTH: f32 = 720.0;
@@ -517,7 +518,7 @@ pub fn overlay(t: &Theme) -> Div {
         .flex()
         .flex_col()
         .rounded(RADIUS_WELL)
-        .bg(t.sheet_solid.color())
+        .bg(rgb(t.sheet_solid.rgb))
         .border_1()
         .border_color(t.sheet_edge.color());
     if t.high_contrast {
@@ -709,9 +710,6 @@ impl KeyboardFocus for Stateful<Div> {}
 const FILL_HOVER_STEP: f32 = 0.15;
 const FILL_PRESS_STEP: f32 = 0.32;
 
-/// Opacity of a disabled control.
-const DISABLED_OPACITY: f32 = 0.5;
-
 /// Base clickable button. Callers add `.on_click`.
 pub fn button(
     t: &Theme,
@@ -741,7 +739,8 @@ fn button_base(
     let (bg, hover, pressed) = match kind {
         ButtonKind::Primary => filled(t.input),
         ButtonKind::Danger => filled(t.danger),
-        ButtonKind::Secondary | ButtonKind::Disabled => (
+        ButtonKind::Disabled => (Some(t.well.color()), t.well.color(), t.well.color()),
+        ButtonKind::Secondary => (
             Some(t.control_fill.color()),
             t.control_fill.plus(t.well),
             t.control_fill.plus(t.control_fill),
@@ -760,7 +759,7 @@ fn button_base(
         .items_center()
         .justify_center()
         .gap(SPACE_1)
-        .h(rems(2.25))
+        .h(CONTROL_HEIGHT)
         .px(SPACE_3)
         .rounded_full()
         .border_1()
@@ -769,15 +768,14 @@ fn button_base(
         .when_some(bg, |b, bg| b.bg(bg))
         .text_color(rgb(fg))
         .text_size(TYPE_BODY)
-        .font_weight(FontWeight::SEMIBOLD)
         .whitespace_nowrap()
         .when(kind == ButtonKind::Disabled, |b| {
-            b.opacity(DISABLED_OPACITY)
-                .cursor_not_allowed()
+            b.cursor_not_allowed()
                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
         })
         .when(kind != ButtonKind::Disabled, |b| {
-            b.cursor_pointer()
+            b.font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .active(move |s| s.bg(pressed))
                 .keyboard_focus(t)
@@ -801,7 +799,7 @@ pub fn icon_button(
 ) -> Stateful<Div> {
     let label = label.into();
     let base = button_base(t, id, label.clone(), kind);
-    base.child(icon(icon_name, button_ink(t, kind)).size(rems(0.95)))
+    base.child(icon(icon_name, button_ink(t, kind)))
         .child(label)
 }
 
@@ -862,7 +860,7 @@ pub fn badge(t: &Theme, text: impl Into<SharedString>, tone: Tone) -> Div {
         .flex()
         .flex_shrink_0()
         .items_center()
-        .h(rems(1.375))
+        .h(rems(1.5))
         .px(SPACE_1)
         .rounded_full()
         .bg(t.tone_wash(t.tone(tone)))
@@ -872,6 +870,25 @@ pub fn badge(t: &Theme, text: impl Into<SharedString>, tone: Tone) -> Div {
         .text_color(rgb(t.tone_ink(tone)))
         .whitespace_nowrap()
         .child(text.into())
+}
+
+/// Pair the category with its name even when high contrast merges swatches.
+#[must_use]
+pub fn legend_key(t: &Theme, color: u32, label: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(SPACE_1)
+        .text_size(TYPE_META)
+        .text_color(rgb(t.muted))
+        .child(
+            div()
+                .size(rems(0.75))
+                .flex_shrink_0()
+                .rounded(RADIUS_CHECK)
+                .bg(rgb(color)),
+        )
+        .child(label.into())
 }
 
 /// A filled status dot.
@@ -892,11 +909,11 @@ pub fn icon_tile(t: &Theme, name: &'static str, color: u32) -> Div {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .size(rems(2.25))
+        .size(CONTROL_HEIGHT)
         .rounded(RADIUS_ITEM)
         .bg(t.tone_wash(color))
         .when(t.high_contrast, |d| d.border_1().border_color(rgb(t.ink)))
-        .child(icon(name, color).size(rems(1.15)))
+        .child(icon(name, color).size(rems(1.25)))
 }
 
 /// Horizontal meter. `fraction` is clamped to 0..=1.
@@ -909,7 +926,7 @@ pub fn meter(t: &Theme, fraction: f32, color: u32) -> Div {
     };
     div()
         .w_full()
-        .h(rems(0.4))
+        .h(SPACE_1)
         .rounded_full()
         .bg(t.control_fill.color())
         .when(t.high_contrast, |d| d.border_1().border_color(rgb(t.ink)))
@@ -929,7 +946,7 @@ pub fn meter(t: &Theme, fraction: f32, color: u32) -> Div {
 pub fn progress_track(t: &Theme) -> Div {
     div()
         .w_full()
-        .h(rems(0.4))
+        .h(SPACE_1)
         .rounded_full()
         .bg(t.control_fill.color())
         .overflow_hidden()
@@ -939,8 +956,7 @@ pub fn progress_track(t: &Theme) -> Div {
         .children((0..24).map(|index| {
             div()
                 .h_full()
-                .w(rems(0.9))
-                .flex_shrink_0()
+                .flex_1()
                 .rounded_full()
                 .bg(if t.high_contrast {
                     rgb(t.input)
@@ -1099,16 +1115,18 @@ pub fn empty_state(
         )
 }
 
-/// Segmented-control track: a `control_fill` pill with no outline.
+/// The track can grow vertically, but individual labels never break.
 #[must_use]
 pub fn segmented(t: &Theme) -> Div {
     div()
         .flex()
         .flex_row()
         .items_center()
-        .p(px(3.0))
-        .gap(px(2.0))
-        .rounded_full()
+        .flex_wrap()
+        .max_w(relative(1.0))
+        .p(px(4.0))
+        .gap(SPACE_1)
+        .rounded(RADIUS_SHEET)
         .bg(t.control_fill.color())
         .when(t.high_contrast, |d| d.border_1().border_color(rgb(t.ink)))
 }
@@ -1122,15 +1140,24 @@ pub fn segment(
     active: bool,
 ) -> Stateful<Div> {
     let label = label.into();
+    segment_surface(t, id, active)
+        .role(gpui::Role::Tab)
+        .aria_label(label.clone())
+        .aria_selected(active)
+        .keyboard_focus(t)
+        .child(label)
+}
+
+/// Shell tabs and in-page options share sizing and state colours. The
+/// caller supplies the accessible name and optional leading icon.
+pub fn segment_surface(t: &Theme, id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
     let hover = t.well.color();
     let pressed = t.control_fill.color();
     let outlined = t.high_contrast && active;
     div()
         .id(id)
-        .role(gpui::Role::Tab)
-        .aria_label(label.clone())
-        .aria_selected(active)
         .flex()
+        .flex_shrink_0()
         .items_center()
         .gap(SPACE_1)
         .h(rems(2.0))
@@ -1147,14 +1174,12 @@ pub fn segment(
         .border_1()
         .border_color(NO_EDGE)
         .when(outlined, |s| s.border_color(rgb(t.ink)))
-        .keyboard_focus(t)
         .when(active, |s| s.bg(rgb(t.input_wash)).text_color(rgb(t.input)))
         .when(!active, |s| {
             s.text_color(rgb(t.ink))
                 .hover(move |h| h.bg(hover))
                 .active(move |s| s.bg(pressed))
         })
-        .child(label)
 }
 
 /// Checkbox glyph.
@@ -1180,7 +1205,7 @@ pub fn checkbox_state(t: &Theme, state: gpui::Toggled, enabled: bool) -> Div {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .size(rems(1.1))
+        .size(rems(1.25))
         .rounded(RADIUS_CHECK)
         .border_1()
         .border_color(if checked {
@@ -1189,9 +1214,11 @@ pub fn checkbox_state(t: &Theme, state: gpui::Toggled, enabled: bool) -> Div {
             t.control_edge.color()
         })
         .when(checked, |c| c.bg(rgb(t.input)))
-        .when(!enabled, |c| c.opacity(DISABLED_OPACITY))
+        .when(!enabled, |c| {
+            c.cursor_not_allowed().border_color(rgb(t.muted))
+        })
         .when(state == gpui::Toggled::True, |c| {
-            c.child(icon("check", t.on_input).size(rems(0.8)))
+            c.child(icon("check", t.on_input).size(rems(0.75)))
         })
         .when(state == gpui::Toggled::Mixed, |c| {
             c.child(div().w(rems(0.5)).h(px(2.0)).bg(rgb(t.on_input)))
@@ -1207,6 +1234,7 @@ pub fn list_row(
     focused: bool,
 ) -> Stateful<Div> {
     let hover = t.well.color();
+    let pressed = t.control_fill.color();
     div()
         .id(id)
         .role(gpui::Role::ListItem)
@@ -1225,7 +1253,9 @@ pub fn list_row(
             NO_EDGE.into()
         })
         .when(selected, |r| r.bg(rgb(t.input_wash)))
-        .when(!selected, |r| r.hover(move |h| h.bg(hover)))
+        .when(!selected, |r| {
+            r.hover(move |h| h.bg(hover)).active(move |s| s.bg(pressed))
+        })
         .cursor_pointer()
         .keyboard_focus(t)
 }
@@ -1536,12 +1566,41 @@ mod tests {
     }
 
     #[test]
+    fn shared_controls_are_legible_on_their_actual_layers() {
+        for t in [
+            LIGHT,
+            DARK,
+            LIGHT.with_solid_paper(),
+            DARK.with_solid_paper(),
+            HIGH_CONTRAST,
+        ] {
+            for field in fields(&t) {
+                let track = over(t.control_fill, field);
+                assert!(contrast(t.ink, track) >= 4.5);
+                assert!(contrast(t.input, track) >= 3.0);
+                assert!(contrast(t.input, t.input_wash) >= 4.5);
+                let paper = over(t.sheet, field);
+                let well = over(t.well, paper);
+                for surface in [paper, well, t.sheet_solid.rgb] {
+                    assert!(contrast(over(t.control_edge, surface), surface) >= 3.0);
+                    assert!(contrast(t.input, surface) >= 3.0);
+                    let label = button_ink(&t, ButtonKind::Disabled);
+                    let ratio = contrast(label, over(t.well, surface));
+                    assert!(ratio >= 4.5, "disabled label on {surface:#x}: {ratio:.2}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reduced_transparency_and_high_contrast_make_paper_opaque() {
         for t in [LIGHT, DARK] {
             assert!(t.sheet.alpha < t.sheet_solid.alpha);
             let solid = t.with_solid_paper();
-            assert_eq!(solid.sheet, t.sheet_solid);
-            assert_eq!(solid.sheet.rgb, t.sheet.rgb, "same hue, higher opacity");
+            for backdrop in fields(&t) {
+                assert_eq!(over(solid.sheet, backdrop), t.sheet_solid.rgb);
+            }
+            assert_eq!(solid.sheet.alpha, 1.0);
         }
         for tint in [
             HIGH_CONTRAST.sheet,

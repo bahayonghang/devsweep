@@ -30,12 +30,14 @@ related-directory view remains observational. ARP rows open the fixed Windows
 Installed apps URI. Administrator guidance copies a plan command using the
 exact core row ID and preserves the CLI eligibility checks.
 
-## Approved workbench changes (planned, not implemented)
+## Workbench scope
 
 [Spec #37](https://github.com/bahayonghang/devsweep/issues/37) records the
 approved CLI and desktop work for the developer cleanup workflow. Keep the
 five labelled modes, self-painted mint airy glass, and existing host authority.
-Clean will show one primary next step. Bulk selection will affect eligible
+Clean setup groups the scope, constraints, paths and one primary next step.
+See [Clean Review](./clean-review.md) for root and consent handling.
+Bulk selection will affect eligible
 matches across pages, preserve hidden selections, and disclose the complete
 selection before confirmation. Only an explicitly activated, labelled
 confirmation control may dispatch a reviewed host change; search Enter must
@@ -46,6 +48,12 @@ The linked spec owns the offline report interface, acceptance matrix and
 performance gates. These are delivery requirements, not measured results.
 
 ## GPUI native control focus
+
+Keep all five text labels at the 720 by 560 logical minimum, including 125%
+text. Reserve the native caption targets, menu, theme, settings and a drag
+area before laying out the modes. Move the group to its own row rather than
+squeezing labels. Let a segment wrap as a unit. The title bar and the page
+must use the same rem size, which also scales search text and placeholders.
 
 In `desktop-gpui`, mode tabs use real per-control keyboard focus through
 `KeyboardFocus::keyboard_focus` (`tab_index(0)`). Keep `Role::Tab`, stable
@@ -118,6 +126,9 @@ no outline) and `ui::overlay` (the opaque paper colour, heavier shadow).
 - `LIGHT` and `DARK` in `ui.rs` equal `palette style:airy-glass --palette mint
   --format json` of design-atlas. Change the colourway with `apply`, then copy
   the values; do not tune a token in place.
+- Use the **RGB** of `sheet_solid` at full opacity for menus, tooltips,
+  overlays and reduced-transparency paper. The catalogue's fallback
+  tint by itself would still transmit four percent of the backing field.
 - Paper is not nested, and it has no `overflow_hidden`: the ground shadow is a
   child painted outside the paper's bounds.
 - Wells and labelled buttons are bounded by fill. Only inputs and checkboxes

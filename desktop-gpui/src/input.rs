@@ -16,18 +16,6 @@ actions!(
     [Backspace, Delete, Left, Right, Home, End, SelectAll, Paste]
 );
 
-/// Text input metrics at 100 percent scale.
-const INPUT_FONT_PX: f32 = 20.0;
-const INPUT_LINE_HEIGHT_PX: f32 = 28.0;
-
-/// Input font and line height in pixels for the app text scale. The helper is
-/// pure so the 100/110/125 percent cases are testable without a window.
-#[cfg(test)]
-pub(crate) fn scaled_text_metrics(text_scale_percent: u8) -> (f32, f32) {
-    let scale = f32::from(text_scale_percent) / 100.0;
-    (INPUT_FONT_PX * scale, INPUT_LINE_HEIGHT_PX * scale)
-}
-
 /// Theme colors for one field. The shell passes the active design tokens so
 /// the field follows dark, light, and high-contrast palettes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,14 +28,10 @@ pub struct InputStyle {
     pub placeholder: u32,
     pub caret: u32,
     pub selection: u32,
-    /// Base font and line height in pixels at 100 percent text scale.
-    pub font_px: f32,
-    pub line_px: f32,
 }
 
-impl Default for InputStyle {
-    fn default() -> Self {
-        let theme = ui::DARK;
+impl InputStyle {
+    pub fn from_theme(theme: &ui::Theme) -> Self {
         Self {
             border: theme.control_edge,
             focus_border: theme.input,
@@ -55,8 +39,6 @@ impl Default for InputStyle {
             placeholder: theme.muted,
             caret: theme.input,
             selection: (theme.input << 8) | 0x55,
-            font_px: INPUT_FONT_PX,
-            line_px: INPUT_LINE_HEIGHT_PX,
         }
     }
 }
@@ -66,7 +48,6 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     buffer: TextBuffer,
     placeholder: &'static str,
-    text_scale_percent: u8,
     access: AccessibleControl,
     element_id: &'static str,
     tab_index: isize,
@@ -85,11 +66,10 @@ impl TextInput {
     ) -> Self {
         let focus_handle = cx.focus_handle().tab_index(0).tab_stop(true);
         Self {
-            style: InputStyle::default(),
+            style: InputStyle::from_theme(&ui::DARK),
             focus_handle,
             buffer: TextBuffer::new(),
             placeholder,
-            text_scale_percent: 100,
             access,
             element_id,
             tab_index: 0,
@@ -97,16 +77,6 @@ impl TextInput {
             last_bounds: None,
             scroll_x: px(0.0),
         }
-    }
-
-    /// Follow the app text scale. Notifies only when the value changes, so a
-    /// render-time sync cannot schedule itself forever.
-    pub fn set_text_scale_percent(&mut self, text_scale_percent: u8, cx: &mut Context<Self>) {
-        if self.text_scale_percent == text_scale_percent {
-            return;
-        }
-        self.text_scale_percent = text_scale_percent;
-        cx.notify();
     }
 
     /// Follow the active design tokens. Notifies only when the value changes.
@@ -629,8 +599,6 @@ impl Render for TextInput {
         let input = cx.entity().downgrade();
         let access = self.access;
         let style = self.style;
-        let scale = f32::from(self.text_scale_percent) / 100.0;
-        let (font_px, line_px) = (style.font_px * scale, style.line_px * scale);
         div()
             .id(self.element_id)
             .role(gpui::Role::TextInput)
@@ -663,14 +631,17 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .w_full()
-            .px(px(12.0 * scale))
-            .py(px(7.0 * scale))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .h(ui::CONTROL_HEIGHT)
+            .px(ui::SPACE_2)
             .border_1()
             .border_color(style.border.color())
             .rounded(ui::RADIUS_ITEM)
             .text_color(rgb(style.text))
-            .text_size(px(font_px))
-            .line_height(px(line_px))
+            .text_size(ui::TYPE_BODY)
+            .line_height(ui::CONTROL_LINE)
             // The focus ring is drawn inside the control: the edge turns to
             // the focus colour and a 2px inset ring joins it.
             .focus(move |focused| {
@@ -696,27 +667,6 @@ impl Render for TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn assert_close(actual: f32, expected: f32) {
-        assert!(
-            (actual - expected).abs() < 0.001,
-            "expected {expected}, got {actual}"
-        );
-    }
-
-    #[test]
-    fn input_text_metrics_follow_the_app_scale() {
-        let (font, line) = scaled_text_metrics(100);
-        assert_eq!((font, line), (20.0, 28.0), "100% stays 20/28 px");
-
-        let (font, line) = scaled_text_metrics(110);
-        assert_close(font, 22.0);
-        assert_close(line, 30.8);
-
-        let (font, line) = scaled_text_metrics(125);
-        assert_close(font, 25.0);
-        assert_close(line, 35.0);
-    }
 
     #[test]
     fn long_text_keeps_its_caret_visible_after_navigation_and_resize() {

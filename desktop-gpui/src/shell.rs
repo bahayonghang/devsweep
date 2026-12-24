@@ -8,7 +8,7 @@ mod optimize_batch;
 pub(crate) use optimize_batch::{BatchDelivery, BatchError, BatchJob, BatchState};
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -25,8 +25,8 @@ use crate::{
         CleanAiRestorePayload, CleanAiScanPayload, CleanAiView,
     },
     clean_workbench::{
-        CleanExecutePayload, CleanExecutionStart, CleanPhase, CleanScanPayload, CleanScope,
-        CleanWorkbench, execute_clean_plan, scan_clean_rows,
+        CleanExecutePayload, CleanExecutionStart, CleanLandingPrompt, CleanPhase, CleanScanPayload,
+        CleanScope, CleanWorkbench, execute_clean_plan, scan_clean_rows,
     },
     copy::{Locale, StoreName},
     host_review::{self, ActionExecutor, HostReview, Intent as HostIntent, Phase as HostPhase},
@@ -893,6 +893,10 @@ impl ShellState {
 
     pub fn set_scan_roots(&mut self, roots: Vec<String>) {
         self.scan_roots = roots;
+        self.scan_roots_changed();
+    }
+
+    fn scan_roots_changed(&mut self) {
         let memory = &mut self.memories[Mode::Clean.index()];
         memory.selection = None;
         memory.review = Review::StaleScanRoots;
@@ -1132,6 +1136,13 @@ pub enum StatusLiveFault {
     Ended,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootNotice {
+    Invalid,
+    Reloaded,
+    CheckFailed,
+}
+
 pub struct Session {
     shell: ShellState,
     mailbox: Arc<SharedMailbox>,
@@ -1141,6 +1152,9 @@ pub struct Session {
     language_blocked: bool,
     scan_blocked: bool,
     committed_scan_roots: Vec<String>,
+    root_check: Option<u64>,
+    unavailable_roots: HashSet<String>,
+    root_notice: Option<RootNotice>,
     protection_blocked: bool,
     pub(crate) diagnostics: Option<DoctorReport>,
     pub(crate) diagnostics_job: Option<u64>,
@@ -1231,6 +1245,10 @@ impl Drop for Session {
 /// One slow operation run on a worker. Host dispatch holds an immutable
 /// reviewed plan; the other variants carry read-only observations.
 pub enum BackgroundJob {
+    CleanRoots {
+        generation: u64,
+        roots: Vec<String>,
+    },
     Doctor {
         generation: u64,
         language: PresentationLanguageTag,
@@ -1281,6 +1299,10 @@ pub enum BackgroundJob {
 
 /// The finished result of one [`BackgroundJob`].
 pub enum JobResult {
+    CleanRoots {
+        generation: u64,
+        result: Result<HashSet<String>, String>,
+    },
     Doctor {
         generation: u64,
         report: Option<DoctorReport>,
@@ -1331,6 +1353,10 @@ pub enum JobResult {
 impl BackgroundJob {
     pub fn spawn_failure(&self) -> Option<JobResult> {
         match self {
+            Self::CleanRoots { generation, .. } => Some(JobResult::CleanRoots {
+                generation: *generation,
+                result: Err("worker_unavailable".into()),
+            }),
             Self::Doctor { generation, .. } => Some(JobResult::Doctor {
                 generation: *generation,
                 report: None,
@@ -1397,6 +1423,17 @@ impl BackgroundJob {
     #[must_use]
     pub fn run(self) -> JobResult {
         match self {
+            Self::CleanRoots { generation, roots } => JobResult::CleanRoots {
+                generation,
+                result: Ok(roots
+                    .into_iter()
+                    .filter(|root| {
+                        devsweep_core::scan_preferences::observe_saved_root(Path::new(root))
+                            .readable
+                            != Some(true)
+                    })
+                    .collect()),
+            },
             Self::Doctor {
                 generation,
                 language,
@@ -1554,6 +1591,9 @@ impl Session {
             language_blocked: loaded.language_blocked,
             scan_blocked: loaded.scan_blocked,
             committed_scan_roots: loaded.scan_roots,
+            root_check: None,
+            unavailable_roots: HashSet::new(),
+            root_notice: None,
             protection_blocked: loaded.protection_blocked,
             notices,
             analyze_board: None,
@@ -1620,6 +1660,34 @@ impl Session {
     /// The window opts in: slow read-only work becomes background jobs.
     pub fn enable_background_jobs(&mut self) {
         self.background_jobs = true;
+        self.check_scan_roots();
+    }
+
+    /// Only annotate the visible list. A stale probe can neither replace a
+    /// folder nor shrink the set the user requested.
+    fn check_scan_roots(&mut self) {
+        self.root_check = None;
+        if self.clean.native_fixture().is_some() {
+            return;
+        }
+        self.unavailable_roots.clear();
+        if !self.background_jobs || self.files.is_none() || self.shell.scan_roots().is_empty() {
+            return;
+        }
+        let generation = self.next_generation();
+        self.root_check = Some(generation);
+        self.jobs.push(BackgroundJob::CleanRoots {
+            generation,
+            roots: self.shell.scan_roots().to_vec(),
+        });
+    }
+
+    pub fn root_unavailable(&self, root: &str) -> bool {
+        self.unavailable_roots.contains(root)
+    }
+
+    pub fn root_notice(&self) -> Option<RootNotice> {
+        self.root_notice
     }
 
     /// Drains queued jobs for the window to run off the UI thread.
@@ -1667,6 +1735,17 @@ impl Session {
     /// the outstanding request (superseded or canceled) are dropped.
     pub fn apply_job(&mut self, result: JobResult) -> bool {
         match result {
+            JobResult::CleanRoots { generation, result } => {
+                if self.root_check != Some(generation) {
+                    return false;
+                }
+                self.root_check = None;
+                match result {
+                    Ok(unavailable) => self.unavailable_roots = unavailable,
+                    Err(_) => self.root_notice = Some(RootNotice::CheckFailed),
+                }
+                true
+            }
             JobResult::Doctor { generation, report } => {
                 if self.diagnostics_job != Some(generation) {
                     return false;
@@ -3817,6 +3896,8 @@ impl Session {
         self.host_cancel();
         self.shell.set_scan_roots(roots);
         self.clean.invalidate_review();
+        self.clean.cancel_prompt();
+        self.check_scan_roots();
     }
 
     /// The accepted Clean scan projection owned by this session.
@@ -3833,12 +3914,43 @@ impl Session {
             "zh" => Locale::ZhCn,
             _ => return false,
         };
-        if !self.clean.install_native_fixture(state) {
+        let (state, scale) = match state.split_once(':') {
+            Some((scene, "100")) => (scene, 100),
+            Some((scene, "110")) => (scene, 110),
+            Some((scene, "125")) => (scene, 125),
+            None => (state, 100),
+            _ => return false,
+        };
+        let phase = match state {
+            "empty" | "session" | "missing" | "long" => "landing",
+            _ => state,
+        };
+        if !self.clean.install_native_fixture(phase) {
             return false;
         }
         self.shell.locale = locale;
-        self.shell
-            .set_scan_roots(vec!["C:/review-fixture".to_string()]);
+        self.set_text_scale(scale);
+        self.clean.set_root_session_only(state == "session");
+        self.unavailable_roots.clear();
+        self.root_check = None;
+        self.root_notice = None;
+        let roots = match state {
+            "empty" => Vec::new(),
+            "long" => vec![
+                format!(
+                    "C:/review-fixture/项目开发/{}/output",
+                    "workspace".repeat(14)
+                ),
+                "D:/review-fixture/项目开发/output".into(),
+            ],
+            "missing" => {
+                let root = String::from("C:/review-fixture/unavailable");
+                self.unavailable_roots.insert(root.clone());
+                vec![root]
+            }
+            _ => vec!["C:/review-fixture".to_string()],
+        };
+        self.shell.set_scan_roots(roots);
         // The fixed display observations already match this display-only root.
         // This does not clear production invalidations or grant a fixture plan.
         self.shell.memories[Mode::Clean.index()].review = Review::Valid;
@@ -3923,6 +4035,8 @@ impl Session {
     /// Explicitly request a new global confirmation; choosing All alone never grants it.
     pub fn clean_request_global_confirmation(&mut self) {
         if self.shell.operation_id().is_some()
+            || (self.clean.selected_scope() == CleanScope::All
+                && self.shell.scan_roots().is_empty())
             || !matches!(
                 self.clean.selected_scope(),
                 CleanScope::Global | CleanScope::All
@@ -3942,7 +4056,16 @@ impl Session {
         self.clean.toggle_group(id);
     }
 
-    /// Stores one explicitly picked project folder as the scan root.
+    pub fn clean_edit_folders(&mut self) {
+        if self.shell.operation_id().is_some() || !self.clean.selected_scope().uses_projects() {
+            return;
+        }
+        self.clean.reset_to_landing();
+        self.reset_clean_row_view();
+        self.check_scan_roots();
+    }
+
+    /// Adds an explicitly picked folder without replacing saved siblings.
     ///
     /// The folder is remembered through the existing scan-root store when one
     /// is available; otherwise it stays explicit for this session only.
@@ -3950,25 +4073,69 @@ impl Session {
         if self.shell.operation_id().is_some() || !self.clean.selected_scope().uses_projects() {
             return false;
         }
-        let Ok(validated) =
-            devsweep_core::scan_preferences::validate_scan_roots(std::slice::from_ref(&root))
+        let Some(picked) = self.validate_clean_root(root) else {
+            return false;
+        };
+        if !self.shell.scan_roots.contains(&picked) {
+            self.shell.scan_roots.push(picked);
+        }
+        self.commit_clean_roots()
+    }
+
+    /// Target the displayed path, not an index that a concurrent edit can reuse.
+    pub fn clean_edit_scan_root(&mut self, current: &str, replacement: Option<PathBuf>) -> bool {
+        if self.shell.operation_id().is_some() || !self.clean.selected_scope().uses_projects() {
+            return false;
+        }
+        let Some(index) = self
+            .shell
+            .scan_roots()
+            .iter()
+            .position(|path| path == current)
         else {
             return false;
         };
-        let Some(picked) = validated.into_iter().next() else {
-            return false;
-        };
-        self.shell
-            .set_scan_roots(vec![picked.display().to_string()]);
-        let session_only = match self.save_scan_roots() {
-            Ok(()) => false,
-            Err(StoreError::ScanRootsChanged) => return false,
-            Err(_) => true,
-        };
-        self.clean.set_root_session_only(session_only);
+        if let Some(path) = replacement {
+            let Some(picked) = self.validate_clean_root(path) else {
+                return false;
+            };
+            if current != picked && self.shell.scan_roots().contains(&picked) {
+                self.shell.scan_roots.remove(index);
+            } else {
+                self.shell.scan_roots[index] = picked;
+            }
+        } else {
+            self.shell.scan_roots.remove(index);
+        }
+        self.commit_clean_roots()
+    }
+
+    fn validate_clean_root(&mut self, root: PathBuf) -> Option<String> {
+        match devsweep_core::scan_preferences::validate_scan_roots(&[root]) {
+            Ok(mut roots) => roots.pop().map(|root| root.display().to_string()),
+            Err(_) => {
+                self.root_notice = Some(RootNotice::Invalid);
+                None
+            }
+        }
+    }
+
+    fn commit_clean_roots(&mut self) -> bool {
+        self.shell.scan_roots_changed();
+        self.root_notice = None;
+        // Disarm before attempting persistence: even a stale edit can replace
+        // the on-screen list with a different one from the shared CLI store.
         self.clean.reset_to_landing();
         self.reset_clean_row_view();
-        true
+        let result = self.save_scan_roots();
+        let reloaded = matches!(result, Err(StoreError::ScanRootsChanged));
+        if reloaded {
+            self.root_notice = Some(RootNotice::Reloaded);
+        }
+        self.clean
+            .set_root_session_only(result.is_err() && !reloaded);
+        self.check_scan_roots();
+        !reloaded
     }
 
     /// Cancels a landing prompt without starting anything.
@@ -4096,9 +4263,16 @@ impl Session {
         true
     }
 
-    /// Escape on the Clean surface: leave the AI subview first.
+    /// Escape dismisses a scope prompt without starting the scan.
     pub fn clean_back(&mut self) -> bool {
-        self.clean_ai_close()
+        if self.clean_ai.open() {
+            return self.clean_ai_close();
+        }
+        if self.clean.prompt() != CleanLandingPrompt::None {
+            self.clean_cancel_prompt();
+            return true;
+        }
+        false
     }
 
     /// Cycles the closed provider set the next explicit scan will use.
@@ -4421,7 +4595,10 @@ impl Session {
     }
 
     fn request_project_scan(&mut self) -> bool {
-        if self.shell.operation_id().is_some() {
+        if self.shell.operation_id().is_some()
+            || self.clean.prompt() == CleanLandingPrompt::ConfirmGlobal
+            || !self.clean.selected_scope().uses_projects()
+        {
             return false;
         }
         let roots: Vec<PathBuf> = self
@@ -4432,7 +4609,7 @@ impl Session {
             .map(PathBuf::from)
             .collect();
         if roots.is_empty() {
-            if self.clean.phase() == CleanPhase::Landing {
+            if self.clean.phase() == CleanPhase::Landing && self.clean.native_fixture().is_none() {
                 self.clean
                     .require_root(devsweep_core::scan_preferences::scan_root_suggestions());
             }
@@ -4514,14 +4691,13 @@ impl Session {
     fn clean_enter(&mut self) -> bool {
         match self.clean.phase() {
             CleanPhase::Landing => match self.clean.prompt() {
-                crate::clean_workbench::CleanLandingPrompt::None => {
+                CleanLandingPrompt::None => {
                     let _ = self.clean_start_selected_scope();
                     true
                 }
-                crate::clean_workbench::CleanLandingPrompt::RootRequired => false,
-                crate::clean_workbench::CleanLandingPrompt::ConfirmGlobal => {
-                    self.clean_confirm_global_scan()
-                }
+                CleanLandingPrompt::RootRequired => false,
+                // Enter on a focused button clicks it. Shell Enter is not consent.
+                CleanLandingPrompt::ConfirmGlobal => true,
             },
             CleanPhase::Found => {
                 if !self.clean.reviewing() {
@@ -5708,6 +5884,33 @@ mod tests {
         assert!(!session.request_project_rows());
         assert_eq!(session.shell.activity(), Activity::Idle);
         assert!(session.shell.visible_row_ids(Mode::Clean).is_empty());
+    }
+
+    #[test]
+    fn clean_landing_all_needs_a_root_before_global_consent() {
+        let mut session = Session::unbacked();
+        session.clean_choose_scope(CleanScope::All);
+        session.clean_request_global_confirmation();
+        assert_ne!(
+            session.clean_workbench().prompt(),
+            CleanLandingPrompt::ConfirmGlobal
+        );
+        assert!(session.shell().scan_roots().is_empty());
+        assert_eq!(session.shell().activity(), Activity::Idle);
+
+        let root = isolated_multi_cache_project();
+        assert!(session.clean_pick_scan_root(root.clone()));
+        session.clean_request_global_confirmation();
+        assert_eq!(
+            session.clean_workbench().prompt(),
+            CleanLandingPrompt::ConfirmGlobal
+        );
+        assert!(!session.request_project_rows());
+        assert_eq!(session.shell().activity(), Activity::Idle);
+        session.clean_cancel_prompt();
+        assert!(!session.clean_confirm_global_scan());
+        assert_eq!(session.shell().activity(), Activity::Idle);
+        cleanup(&root);
     }
 
     #[test]
@@ -7229,6 +7432,135 @@ mod tests {
         assert!(session.clean.take_global_confirmation());
         assert!(!session.clean.take_global_confirmation());
         workbench_cleanup(&root);
+    }
+
+    #[test]
+    fn clean_landing_adding_a_folder_preserves_unavailable_siblings_and_rejects_late_checks() {
+        let root = isolated_multi_cache_project();
+        let files = PreferenceFiles::new(root.join("settings"), root.join("protect.json"));
+        let old = root.join("旧项目");
+        fs::create_dir(&old).unwrap();
+        let mut first = Session::launch(files.clone());
+        assert!(first.clean_pick_scan_root(old.clone()));
+        fs::remove_dir(&old).unwrap();
+
+        let mut session = Session::launch(files.clone());
+        session.enable_background_jobs();
+        let initial = session.take_jobs().pop().unwrap().run();
+        assert!(session.apply_job(initial));
+        let retained = session.shell().scan_roots()[0].clone();
+        assert!(session.root_unavailable(&retained));
+        assert!(!session.clean_pick_scan_root(old));
+        assert_eq!(session.root_notice(), Some(RootNotice::Invalid));
+        assert!(session.clean_pick_scan_root(root.clone()));
+        assert_eq!(session.shell().scan_roots().len(), 2);
+        assert_eq!(session.shell().scan_roots()[0], retained);
+        assert_eq!(session.root_notice(), None);
+        let late = session.take_jobs().pop().unwrap().run();
+        assert!(session.clean_pick_scan_root(root.clone()));
+        assert_eq!(session.shell().scan_roots().len(), 2);
+        assert!(!session.apply_job(late));
+        let latest = session.take_jobs().pop().unwrap().run();
+        assert!(session.apply_job(latest));
+        assert!(session.root_unavailable(&retained));
+        assert!(!session.root_unavailable(&session.shell().scan_roots()[1]));
+        assert_eq!(
+            Session::launch(files.clone()).shell().scan_roots(),
+            session.shell().scan_roots()
+        );
+        let sibling = session.shell().scan_roots()[1].clone();
+        assert!(session.clean_edit_scan_root(&retained, Some(root.join(".pytest_cache"))));
+        assert_eq!(session.shell().scan_roots()[1], sibling);
+        assert!(!session.clean_edit_scan_root(&retained, None));
+        assert!(session.clean_edit_scan_root(&sibling, None));
+        let remaining = session.shell().scan_roots()[0].clone();
+        assert!(remaining.ends_with(".pytest_cache"));
+        assert_eq!(
+            Session::launch(files.clone()).shell().scan_roots(),
+            &[remaining.as_str()]
+        );
+        session.clean_choose_scope(CleanScope::All);
+        session.clean_request_global_confirmation();
+        assert!(session.clean_edit_scan_root(&remaining, None));
+        assert!(Session::launch(files).shell().scan_roots().is_empty());
+        assert!(!session.clean_confirm_global_scan());
+        assert!(root.join(".pytest_cache").join("payload").is_file());
+        assert_eq!(session.shell().activity(), Activity::Idle);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn clean_landing_root_enter_cannot_consume_global_consent() {
+        for scope in [CleanScope::Global, CleanScope::All] {
+            let mut session = Session::unbacked();
+            assert!(session.install_clean_review_fixture("en:landing"));
+            session.clean_choose_scope(scope);
+            session.clean_request_global_confirmation();
+            session.apply_key(NavKey::Enter);
+            assert_eq!(
+                session.clean_workbench().prompt(),
+                CleanLandingPrompt::ConfirmGlobal
+            );
+            session.apply_key(NavKey::Escape);
+            assert_eq!(session.clean_workbench().prompt(), CleanLandingPrompt::None);
+            assert_eq!(session.shell().activity(), Activity::Idle);
+        }
+    }
+
+    #[test]
+    fn clean_landing_stale_folder_edit_disarms_consent_before_showing_reloaded_roots() {
+        let root = isolated_multi_cache_project();
+        let files = PreferenceFiles::new(root.join("settings"), root.join("protect.json"));
+        let mut session = Session::launch(files.clone());
+        assert!(session.clean_pick_scan_root(root.clone()));
+        assert!(!session.clean_workbench().root_session_only());
+        session.clean_choose_scope(CleanScope::All);
+        session.clean_request_global_confirmation();
+        assert_eq!(
+            session.clean_workbench().prompt(),
+            CleanLandingPrompt::ConfirmGlobal
+        );
+
+        preferences::save_scan_roots(&files, session.shell().scan_roots(), &[]).unwrap();
+        assert!(!session.clean_pick_scan_root(root.clone()));
+        assert!(session.shell().scan_roots().is_empty());
+        assert_eq!(session.clean_workbench().prompt(), CleanLandingPrompt::None);
+        assert_eq!(session.shell().activity(), Activity::Idle);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn clean_landing_fixtures_keep_scale_and_scope_but_never_grant_a_scan() {
+        for (scene, locale, scale, roots, temporary) in [
+            ("zh:empty:125", Locale::ZhCn, 125, 0, false),
+            ("en:session:110", Locale::En, 110, 1, true),
+            ("zh:missing", Locale::ZhCn, 100, 1, false),
+            ("en:long:100", Locale::En, 100, 2, false),
+        ] {
+            let mut session = Session::unbacked();
+            assert!(session.install_clean_review_fixture(scene), "{scene}");
+            session.enable_background_jobs();
+            assert_eq!(session.locale(), locale);
+            assert_eq!(session.text_scale(), scale);
+            assert_eq!(session.shell().scan_roots().len(), roots);
+            assert_eq!(session.clean_workbench().root_session_only(), temporary);
+            assert_eq!(session.clean_workbench().phase(), CleanPhase::Landing);
+            for scope in [
+                CleanScope::Project,
+                CleanScope::All,
+                CleanScope::Global,
+                CleanScope::Downloads,
+            ] {
+                session.clean_choose_scope(scope);
+                assert!(!session.clean_start_selected_scope());
+                assert!(!session.clean_confirm_global_scan());
+                assert_eq!(session.shell().activity(), Activity::Idle);
+            }
+            assert!(session.take_jobs().is_empty());
+        }
+        for invalid in ["en:empty:101", "zh:long:", "en:landing:125:extra"] {
+            assert!(!Session::unbacked().install_clean_review_fixture(invalid));
+        }
     }
 
     #[test]

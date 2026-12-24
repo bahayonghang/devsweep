@@ -6,7 +6,7 @@
 //!
 //! The in-window beaver control uses the packaged DevSweep master PNG. The
 //! window and notification-area glyph use the offline-derived multi-size ICO
-//! from `icon.rs`. The Clean landing shows the packaged licensed Earth still.
+//! from `icon.rs`.
 //! Render does not request an animation frame and never starts a scan.
 
 use std::{
@@ -339,7 +339,7 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         window.focus_next(cx);
-        if self.clean_review_active() {
+        if self.session.shell().mode() == Mode::Clean {
             window.dispatch_action(Box::new(RevealCleanFocus), cx);
         }
     }
@@ -351,7 +351,7 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         window.focus_prev(cx);
-        if self.clean_review_active() {
+        if self.session.shell().mode() == Mode::Clean {
             window.dispatch_action(Box::new(RevealCleanFocus), cx);
         }
     }
@@ -475,7 +475,8 @@ impl ShellView {
         cx.notify();
     }
 
-    fn clean_pick_root(&mut self, cx: &mut Context<Self>) {
+    fn clean_pick_root(&mut self, current: Option<SharedString>, cx: &mut Context<Self>) {
+        let scope = self.session.clean_workbench().selected_scope();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -491,7 +492,21 @@ impl ShellView {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.session.clean_pick_scan_root(root);
+                let shell = this.session.shell();
+                let workbench = this.session.clean_workbench();
+                if shell.mode() != Mode::Clean
+                    || shell.surface() != Surface::Mode
+                    || this.session.clean_ai().open()
+                    || workbench.phase() != CleanPhase::Landing
+                    || workbench.selected_scope() != scope
+                {
+                    return;
+                }
+                if let Some(current) = current {
+                    this.session.clean_edit_scan_root(&current, Some(root));
+                } else {
+                    this.session.clean_pick_scan_root(root);
+                }
                 cx.notify();
             });
         })
@@ -685,9 +700,6 @@ impl Render for ShellView {
         // whole layout, not only the root font.
         window.set_rem_size(px(16.0 * f32::from(self.session.text_scale()) / 100.0));
         let compact = window.viewport_size().width < window.rem_size() * 69.0;
-        let narrow = window.viewport_size().width < window.rem_size() * 36.0;
-        // Mode tabs keep their text from 720 logical px at every text scale.
-        let tab_labels = window.viewport_size().width >= ui::TAB_LABEL_MIN_WIDTH;
         self.sync_inputs(&t, cx);
         // The beaver PNG and the Earth still are single frames. Do not request
         // a decorative animation frame.
@@ -732,7 +744,7 @@ impl Render for ShellView {
         let shell_access = accessible_control(locale, AccessibleSlot::Shell);
         let maximized = window.is_maximized();
         let top_bar = self.top_bar(
-            &t, locale, selected, surface, menu_open, maximized, compact, narrow, tab_labels, cx,
+            &t, locale, selected, surface, menu_open, maximized, window, cx,
         );
         let page = self.page(&t, window, cx);
         let font_family = match self.session.font() {
@@ -974,23 +986,12 @@ impl ShellView {
 
     /// Keeps search on the app scale, locale, and design tokens.
     fn sync_inputs(&self, t: &Theme, cx: &mut Context<Self>) {
-        let percent = self.session.text_scale();
         let locale = self.session.locale();
-        let base = InputStyle {
-            border: t.control_edge,
-            focus_border: t.input,
-            text: t.ink,
-            placeholder: t.muted,
-            caret: t.input,
-            selection: (t.input << 8) | 0x55,
-            font_px: 14.0,
-            line_px: 20.0,
-        };
+        let base = InputStyle::from_theme(t);
         self.search.update(cx, |search, cx| {
             // Presentation updates notify observers too. Restore the active
             // model first so another mode's query cannot be published here.
             search.restore_content(self.session.search_query());
-            search.set_text_scale_percent(percent, cx);
             search.set_style(base, cx);
             let placeholder = if self.session.shell().mode() == Mode::Software {
                 match self.session.software_review().segment() {
@@ -1009,7 +1010,6 @@ impl ShellView {
             search.set_accessible_label(placeholder, cx);
         });
         self.font_search.update(cx, |search, cx| {
-            search.set_text_scale_percent(percent, cx);
             search.set_style(base, cx);
             search.set_placeholder(
                 copy::pick(locale, "Search installed fonts", "搜索已安装字体"),
@@ -1031,64 +1031,53 @@ impl ShellView {
         surface: Surface,
         menu_open: bool,
         maximized: bool,
-        compact: bool,
-        narrow: bool,
-        tab_labels: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let tooltip_theme = *t;
+        let busy =
+            self.session.shell().activity() == Activity::Busy || self.session.background_busy();
+        // Budget the caption in logical pixels, the label/drag group and
+        // utility controls in rem. Never trade mode names for extra space.
+        let mut available = window.viewport_size().width;
+        if CUSTOM_CAPTION {
+            available -= ui::CAPTION_WIDTH * 3.0;
+        }
+        if busy {
+            available -= window.rem_size() * 7.0;
+        }
+        let stacked = available < window.rem_size() * 64.0;
+        let icons = window.viewport_size().width >= window.rem_size() * 44.0;
         let tabs = Mode::ORDER
             .into_iter()
             .map(|mode| {
                 let access = accessible_control(locale, AccessibleSlot::Mode(mode));
                 let active = mode == selected && surface == Surface::Mode;
-                let hover_text = t.ink;
-                div()
-                    .id(mode.element_id())
+                ui::segment_surface(t, mode.element_id(), active)
                     .role(gpui::Role::Tab)
                     .accessibility_id(access.id)
                     .aria_label(access.label)
                     .aria_selected(active)
-                    // Each tab owns real focus; an active-descendant override
-                    // would point back to the focused node and panic in GPUI.
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(ui::SPACE_1)
-                    .h(rems(2.1))
-                    .px(if compact { ui::SPACE_2 } else { ui::SPACE_3 })
-                    .rounded_full()
-                    .text_size(ui::TYPE_BODY)
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(ui::NO_EDGE)
+                    // A directly focusable tab must not be its own active descendant.
                     .keyboard_focus(t)
-                    // A segmented item: the selected tab is the input wash
-                    // with an `input` label. The tabs sit on the field, so
-                    // the other labels are `ink`, not `muted`.
-                    .when(active, |tab| {
-                        tab.bg(rgb(t.input_wash))
-                            .text_color(rgb(t.input))
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(active && t.high_contrast, |tab| {
-                        tab.border_color(rgb(t.ink))
-                    })
-                    .when(!active, |tab| {
-                        tab.text_color(rgb(hover_text))
-                            .hover(move |s| s.bg(t.well.color()))
-                            .active(move |s| s.bg(t.control_fill.color()))
-                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.session.show_mode(mode);
                         cx.notify();
                     }))
-                    .child(
-                        ui::icon(mode_icon(mode), if active { t.input } else { t.ink })
-                            .size(rems(0.95)),
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, move |this, cx| {
+                            this.session.show_mode(mode);
+                            cx.notify();
+                        }),
                     )
-                    .when(tab_labels || active, |tab| tab.child(access.label))
+                    .when(icons, |tab| {
+                        tab.child(ui::icon(
+                            mode_icon(mode),
+                            if active { t.input } else { t.ink },
+                        ))
+                    })
+                    .child(access.label)
                     .tooltip(move |_, cx| {
                         cx.new(|_| TooltipText(access.label.into(), tooltip_theme))
                             .into()
@@ -1111,13 +1100,15 @@ impl ShellView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(rems(2.2))
+                .flex_shrink_0()
+                .size(ui::CONTROL_HEIGHT)
                 .rounded_full()
                 .border_1()
                 .border_color(ui::NO_EDGE)
                 .when(t.high_contrast, |b| b.border_color(rgb(t.ink)))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
+                .active(move |s| s.bg(t.control_fill.plus(t.control_fill)))
                 .keyboard_focus(t)
                 .tooltip(move |_, cx| cx.new(|_| TooltipText(label.into(), tooltip_theme)).into())
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1164,21 +1155,19 @@ impl ShellView {
             .role(gpui::Role::TabList)
             .aria_label(copy::modes_label(locale))
             .children(tabs);
-        let (inline_tabs, lower_tabs) = if narrow {
+        let (inline_tabs, lower_tabs) = if stacked {
             (None, Some(tabs))
         } else {
             (Some(tabs), None)
         };
-        let busy =
-            self.session.shell().activity() == Activity::Busy || self.session.background_busy();
         let bar = div()
             .id("top-bar")
             .flex()
             .flex_row()
             .flex_shrink_0()
             .items_center()
-            .h(rems(3.75))
-            .pl(ui::SPACE_4)
+            .min_h(rems(3.75))
+            .pl(ui::SPACE_3)
             .when(!CUSTOM_CAPTION, |bar| bar.pr(ui::SPACE_4))
             // The bar has no fill and no rule: the field shows through, and
             // only `ink` text and icons sit on it.
@@ -1187,75 +1176,82 @@ impl ShellView {
             // occludes it, so clicks on controls never start a drag.
             .window_control_area(WindowControlArea::Drag)
             .child(
-                div().flex_1().flex().flex_row().items_center().child(
-                    div()
-                        .id("beaver-menu")
-                        .occlude()
-                        .role(gpui::Role::Button)
-                        .aria_label(copy::menu_label(locale))
-                        .tooltip(move |_, cx| {
-                            cx.new(|_| {
-                                TooltipText(copy::mode_keys_hint(locale).into(), tooltip_theme)
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .items_center()
+                    .child(
+                        div()
+                            .id("beaver-menu")
+                            .accessibility_id("beaver-menu")
+                            .occlude()
+                            .role(gpui::Role::Button)
+                            .aria_label(copy::menu_label(locale))
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| {
+                                    TooltipText(copy::mode_keys_hint(locale).into(), tooltip_theme)
+                                })
+                                .into()
                             })
-                            .into()
-                        })
-                        .aria_expanded(menu_open)
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(ui::SPACE_1)
-                        .h(rems(2.3))
-                        .pl(ui::SPACE_1)
-                        .pr(ui::SPACE_1)
-                        .rounded(ui::RADIUS_ITEM)
-                        .cursor_pointer()
-                        .border_1()
-                        .border_color(ui::NO_EDGE)
-                        .keyboard_focus(t)
-                        .when(menu_open, |b| b.bg(t.control_fill.color()))
-                        .hover(|s| s.bg(t.control_fill.color()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.session.toggle_menu();
-                            cx.notify();
-                        }))
-                        // aria-expanded makes this ExpandCollapse, not Invoke.
-                        // AccessKit sends Expand/Collapse, which GPUI does not
-                        // route to on_click.
-                        .on_a11y_action(
-                            gpui::AccessibleAction::Expand,
-                            on_view_a11y(cx, |this, cx| {
-                                if !this.session.shell().menu_open() {
-                                    this.session.toggle_menu();
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                        .on_a11y_action(
-                            gpui::AccessibleAction::Collapse,
-                            on_view_a11y(cx, |this, cx| {
-                                if this.session.shell().menu_open() {
-                                    this.session.toggle_menu();
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                        .child(
-                            img(ICON_NAME)
-                                .id("beaver-icon")
-                                .size(rems(1.75))
-                                .with_fallback(|| div().child("DevSweep").into_any_element()),
-                        )
-                        .when(!compact || narrow, |brand| {
-                            brand.child(
-                                div()
-                                    .text_size(ui::TYPE_TITLE)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(WINDOW_TITLE),
+                            .aria_expanded(menu_open)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(ui::SPACE_1)
+                            .h(ui::CONTROL_HEIGHT)
+                            .pl(ui::SPACE_1)
+                            .pr(ui::SPACE_1)
+                            .rounded(ui::RADIUS_ITEM)
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(ui::NO_EDGE)
+                            .keyboard_focus(t)
+                            .when(menu_open, |b| b.bg(t.control_fill.color()))
+                            .hover(|s| s.bg(t.control_fill.color()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.session.toggle_menu();
+                                cx.notify();
+                            }))
+                            // aria-expanded makes this ExpandCollapse, not Invoke.
+                            // AccessKit sends Expand/Collapse, which GPUI does not
+                            // route to on_click.
+                            .on_a11y_action(
+                                gpui::AccessibleAction::Expand,
+                                on_view_a11y(cx, |this, cx| {
+                                    if !this.session.shell().menu_open() {
+                                        this.session.toggle_menu();
+                                        cx.notify();
+                                    }
+                                }),
                             )
-                        })
-                        .child(ui::icon("chevron-right", t.ink).size(rems(0.8))),
-                ),
+                            .on_a11y_action(
+                                gpui::AccessibleAction::Collapse,
+                                on_view_a11y(cx, |this, cx| {
+                                    if this.session.shell().menu_open() {
+                                        this.session.toggle_menu();
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .child(
+                                img(ICON_NAME)
+                                    .id("beaver-icon")
+                                    .size(rems(1.75))
+                                    .with_fallback(|| div().child("DevSweep").into_any_element()),
+                            )
+                            .when(icons, |brand| {
+                                brand.child(
+                                    div()
+                                        .text_size(ui::TYPE_TITLE)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(WINDOW_TITLE),
+                                )
+                            })
+                            .child(ui::icon("chevron-right", t.ink).size(rems(0.75))),
+                    ),
             )
+            .child(div().flex_1().min_w(ui::SPACE_6))
             .children(inline_tabs)
             .when(busy, |bar| {
                 bar.child(
@@ -1271,7 +1267,8 @@ impl ShellView {
             })
             .child(
                 div()
-                    .flex_1()
+                    .flex_grow(1.0)
+                    .flex_shrink_0()
                     .flex()
                     .flex_row()
                     .justify_end()
@@ -1293,7 +1290,14 @@ impl ShellView {
             .flex_shrink_0()
             .child(bar)
             .when_some(lower_tabs, |shell, tabs| {
-                shell.child(div().flex().justify_center().pb(ui::SPACE_1).child(tabs))
+                shell.child(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .px(ui::SPACE_3)
+                        .pb(ui::SPACE_1)
+                        .child(tabs),
+                )
             })
             .into_any_element()
     }
@@ -1371,8 +1375,8 @@ impl ShellView {
                     .role(gpui::Role::Menu)
                     .aria_label(copy::menu_label(locale))
                     .absolute()
-                    .top(rems(0.35))
-                    .left(rems(1.0))
+                    .top(ui::SPACE_1)
+                    .left(ui::SPACE_3)
                     .w(rems(15.0))
                     .p(ui::SPACE_1)
                     .children(items)
@@ -1485,7 +1489,11 @@ impl ShellView {
             let mode = self.session.shell().mode();
             match self.session.shell().review(mode) {
                 crate::shell::Review::StaleScanRoots => {
-                    lines.push((Tone::Warning, copy::stale_scan_roots(locale).to_string()));
+                    if mode != Mode::Clean
+                        || self.session.clean_workbench().phase() != CleanPhase::Landing
+                    {
+                        lines.push((Tone::Warning, copy::stale_scan_roots(locale).to_string()));
+                    }
                 }
                 crate::shell::Review::StaleProtection => {
                     lines.push((Tone::Warning, copy::stale_protection(locale).to_string()));
@@ -1860,7 +1868,7 @@ impl Render for TooltipText {
             .px(ui::SPACE_1)
             .rounded(ui::RADIUS_ITEM)
             // A small overlay: the solid fill and the paper edge.
-            .bg(self.1.sheet_solid.color())
+            .bg(rgb(self.1.sheet_solid.rgb))
             .border_1()
             .border_color(if self.1.high_contrast {
                 rgb(self.1.ink)
@@ -2635,7 +2643,7 @@ fn caption_buttons(
             .flex()
             .items_center()
             .justify_center()
-            .w(px(46.0))
+            .w(ui::CAPTION_WIDTH)
             .h_full()
             .hover(move |s| s.bg(bg))
             .child(
@@ -2653,7 +2661,8 @@ fn caption_buttons(
         .id("caption-buttons")
         .flex()
         .flex_row()
-        .h_full()
+        .flex_shrink_0()
+        .h(rems(3.75))
         .ml(ui::SPACE_2)
         .child(
             button(
@@ -2933,7 +2942,8 @@ mod tests {
         assert!(material.theme(DesktopTheme::Light).sheet.alpha < 1.0);
         material.reduce_transparency = true;
         let solid = material.theme(DesktopTheme::Dark);
-        assert_eq!(solid.sheet, ui::DARK.sheet_solid);
+        assert_eq!(solid.sheet.rgb, ui::DARK.sheet_solid.rgb);
+        assert_eq!(solid.sheet.alpha, 1.0);
         assert_eq!(solid.field_start, ui::DARK.field_start);
         material.high_contrast = true;
         assert_eq!(material.theme(DesktopTheme::Light), ui::HIGH_CONTRAST);

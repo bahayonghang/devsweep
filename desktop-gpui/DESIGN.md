@@ -547,7 +547,7 @@ native caption targets are optical or system geometry, not text spacing.
   keyboard focus is a separate inset ring. Hover and press change the fill,
   not the layout. A disabled control does not advertise activation. Pair each
   action icon with text or a native accessible name.
-- Keep inputs and search on the control fill with a visible edge. Match the
+- Keep inputs and search on paper with a visible control edge. Match the
   text baseline of adjacent controls. Use compact meta labels for tags and
   legend entries; align quantities with tabular figures. Identify categories
   by text, not only by swatches.
@@ -586,9 +586,10 @@ native caption targets are optical or system geometry, not text spacing.
   field under it is smooth, so nothing needs blurring. Paper is not nested.
 - Layer 3, wells (`ui::card`, rows, tiles): a flat fill, no outline.
 - Layer 4, overlays (`ui::overlay`, menus, tooltips, the Clean action bar):
-  `{colors.sheet-solid}`, because the stack has no backdrop blur ("Responsive
-  Behavior", second row). `{colors.overlay}` is kept in `Theme` and not painted.
-- Windows "Transparency effects" off: paper is painted `{colors.sheet-solid}`.
+  the RGB of `{colors.sheet-solid}` at full opacity, because the stack has
+  no backdrop blur. The catalogue alpha of 0.96 would still let underlying
+  content show through. `{colors.overlay}` stays in `Theme` and is not painted.
+- Windows "Transparency effects" off: use the same opaque RGB for paper.
 - Clean lays its papers directly on the field. The other pages still sit in one
   paper that fills the window below the top bar; they have not been reworked.
 - Press feedback is one fill step. GPUI elements do not scale, so the press
