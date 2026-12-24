@@ -647,7 +647,7 @@ fn analyze_slow_check_accepts_input_and_cannot_rearm_after_cancel_or_timeout() {
             session.poll_workers(Instant::now() + WORKER_DEADLINE);
             assert!(session.worker_wait_message().is_some());
         } else {
-            session.analyze_cancel_recycle();
+            session.analyze_cancel_recycle(session.analyze_cancel_generation().unwrap());
             session.drain_mail();
         }
         assert!(session.workers_pending());
@@ -736,6 +736,62 @@ fn analyze_mixed_preview_expires_and_all_refused_never_authorizes_a_move() {
 
 #[cfg(windows)]
 #[test]
+fn analyze_cancel_and_failed_dispatch_are_bound_to_their_own_generation() {
+    let root = std::env::temp_dir().join(format!("devsweep-faults-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("sample.bin"), b"sample").unwrap();
+    let mut session = Session::unbacked();
+    session.show_mode(Mode::Analyze);
+    assert!(session.analyze_open_isolated_root(root.clone()));
+    let id = session.analyze_window().unwrap().first_file_id().unwrap();
+    session.analyze_mark(id, false);
+    let mut previous_dispatch = None;
+    for unknown in [false, true] {
+        assert!(session.analyze_preview_recycle());
+        let preview = session.take_jobs().pop().unwrap().run();
+        assert!(session.apply_job(preview));
+        let ticket = session.confirmation().unwrap();
+        assert!(session.confirm(ticket));
+        session.analyze_cancel_recycle(ticket.generation());
+        assert!(
+            !session.analyze_cancel_requested(),
+            "pending click belongs to the old read"
+        );
+        if let Some(old) = previous_dispatch {
+            assert!(!session.finish_recycle(
+                old,
+                Err(devsweep_core::analysis::AnalyzeSavedError::Canceled)
+            ));
+            assert_eq!(session.request_window_close(false), WindowClose::Wait);
+        }
+        previous_dispatch = session.recycle_generation();
+        if unknown {
+            crash(&mut session);
+        } else {
+            refuse(&mut session);
+        }
+        session.dispatch_queued();
+        flush(&mut session);
+        let line = session.analyze_recycle_status().unwrap();
+        assert!(
+            line.contains(if unknown {
+                "unknown"
+            } else {
+                "No action was dispatched"
+            }),
+            "{line}"
+        );
+        assert_eq!(session.analyze_window().unwrap().stale(), unknown);
+        assert!(!session.confirm(ticket));
+        assert!(!session.analyze_moving());
+    }
+    assert_eq!(session.request_window_close(false), WindowClose::Exit);
+    assert_eq!(std::fs::read(root.join("sample.bin")).unwrap(), b"sample");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
 fn analyze_execution_holds_close_until_the_single_real_terminal_even_after_cancel() {
     let root = std::env::temp_dir().join(format!("devsweep-dispatch-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
@@ -770,21 +826,34 @@ fn analyze_execution_holds_close_until_the_single_real_terminal_even_after_cance
     let preview = session.take_jobs().pop().unwrap().run();
     assert!(session.apply_job(preview));
     let ticket = session.confirmation().unwrap();
+    let submitted = Instant::now();
     assert!(session.confirm(ticket));
     assert!(!session.confirm(ticket));
     assert_eq!(session.request_window_close(true), WindowClose::Wait);
     session.dispatch_queued();
+    let feedback = submitted.elapsed();
     let (targets, cancel) = calls.recv_timeout(Duration::from_secs(45)).unwrap();
     assert_eq!(targets, [id]);
     session.poll_workers(Instant::now() + WORKER_DEADLINE);
     assert!(session.worker_wait_message().is_some());
+    let dispatched = submitted.elapsed();
+    let canceled = Instant::now();
     assert!(!cancel.is_cancel_requested());
-    session.analyze_cancel_recycle();
+    session.analyze_cancel_recycle(session.analyze_cancel_generation().unwrap());
     assert!(cancel.is_cancel_requested());
     session.show_mode(Mode::Clean);
     assert_eq!(session.request_window_close(false), WindowClose::Wait);
+    let input = canceled.elapsed();
     release.send(()).unwrap();
     assert_eq!(flush(&mut session), 1);
+    eprintln!(
+        "paused_move=true feedback_us={} dispatched_us={} navigate_and_close_us={} terminal_us={} cancel_wait_us={}",
+        feedback.as_micros(),
+        dispatched.as_micros(),
+        input.as_micros(),
+        submitted.elapsed().as_micros(),
+        canceled.elapsed().as_micros()
+    );
     assert_eq!(session.shell().mode(), Mode::Clean);
     assert_eq!(session.request_window_close(false), WindowClose::Exit);
     assert!(calls.try_recv().is_err());

@@ -119,7 +119,19 @@ impl Session {
         }
     }
 
-    pub(crate) fn analyze_cancel_recycle(&mut self) {
+    pub(crate) fn analyze_cancel_generation(&self) -> Option<u64> {
+        if self.analyze_cancel_requested() {
+            return None;
+        }
+        self.recycle_generation()
+            .or_else(|| self.analyze_pending_preview())
+            .or_else(|| self.analyze_window.as_ref()?.review_generation())
+    }
+
+    pub(crate) fn analyze_cancel_recycle(&mut self, generation: u64) {
+        if self.analyze_cancel_generation() != Some(generation) {
+            return;
+        }
         if let Some(job) = &self.recycle_dispatch {
             job.cancel.request_cancel();
         } else {

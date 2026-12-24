@@ -143,6 +143,7 @@ impl ShellView {
                         return;
                     }
                     cx.stop_propagation();
+                    host.prevent_default();
                     if this.session.focus_visible_row(&id.to_string()) {
                         this.session.apply_key(crate::shell::NavKey::Enter);
                         cx.notify();
@@ -414,15 +415,6 @@ impl ShellView {
             .flex_col()
             .gap(ui::SPACE_4)
             .children(self.shared_banners(t));
-        if !detail && let Some(line) = self.session.analyze_recycle_status() {
-            page = page.child(
-                ui::notice(t, Tone::Neutral, line.to_owned())
-                    .id("analyze-recycle-status")
-                    .accessibility_id("analyze-recycle-status")
-                    .role(gpui::Role::Status)
-                    .aria_label(SharedString::from(line.to_owned())),
-            );
-        }
         if let Some(notice) = self.session.analyze_notice() {
             page = page.child(ui::banner(
                 t,
@@ -485,7 +477,8 @@ impl ShellView {
             .session
             .analyze_window()
             .is_some_and(|w| w.comparison.is_some());
-        let footer = (detail && !comparing).then(|| self.analyze_footer(t, cx));
+        let footer = ((detail && !comparing) || self.session.analyze_recycle_status().is_some())
+            .then(|| self.analyze_footer(t, cx));
         scrollable_frame(
             bar,
             page.into_any_element(),
@@ -1379,16 +1372,24 @@ impl ShellView {
 
     fn analyze_footer(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let locale = self.session.locale();
-        let window = self.session.analyze_window().expect("detail");
-        let count = window.board().checked_count();
-        let bytes = ui::bytes(window.board().selected_bytes());
-        let label = match locale {
-            copy::Locale::En => format!("{count} selected · {bytes}"),
-            copy::Locale::ZhCn => format!("已选 {count} 项 · {bytes}"),
-        };
-        let checking = window.pending_preview().is_some();
-        let moving = self.session.analyze_moving();
-        let armed = window.recycle_digest().is_some();
+        let window = self
+            .session
+            .analyze_window()
+            .filter(|w| w.comparison.is_none());
+        let label = window.map(|w| {
+            let count = w.board().checked_count();
+            let bytes = ui::bytes(w.board().selected_bytes());
+            match locale {
+                copy::Locale::En => format!("{count} selected · {bytes}"),
+                copy::Locale::ZhCn => format!("已选 {count} 项 · {bytes}"),
+            }
+        });
+        let cancel = self.session.analyze_cancel_generation();
+        let can_preview = cancel.is_none()
+            && !self.session.analyze_moving()
+            && self.session.analyze_scanning().is_none()
+            && window.is_some_and(|w| !w.stale() && w.board().checked_count() > 0);
+        let armed = window.is_some_and(|w| w.recycle_digest().is_some());
         ui::overlay(t)
             .p(ui::SPACE_2)
             .gap(ui::SPACE_1)
@@ -1403,37 +1404,30 @@ impl ShellView {
                         div()
                             .flex_1()
                             .font_features(ui::tabular_numerals())
-                            .child(label),
+                            .children(label),
                     )
-                    .when(
-                        count > 0
-                            && !window.stale()
-                            && !armed
-                            && !checking
-                            && !moving
-                            && self.session.analyze_scanning().is_none(),
-                        |bar| {
-                            bar.child(
-                                ui::button(
-                                    t,
-                                    "analyze-preview-recycle",
-                                    copy::pick(
-                                        locale,
-                                        "Preview Recycle Bin move",
-                                        "预览移到回收站",
-                                    ),
-                                    ButtonKind::Primary,
-                                )
-                                .accessibility_id("analyze-preview-recycle")
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.session.analyze_preview_recycle();
-                                        cx.notify();
-                                    },
-                                )),
+                    .when(can_preview, |bar| {
+                        bar.child(
+                            ui::button(
+                                t,
+                                "analyze-preview-recycle",
+                                copy::pick(locale, "Preview Recycle Bin move", "预览移到回收站"),
+                                ButtonKind::Primary,
                             )
-                        },
-                    )
+                            .accessibility_id("analyze-preview-recycle")
+                            .on_a11y_action(
+                                gpui::AccessibleAction::Click,
+                                on_view_a11y(cx, |this, cx| {
+                                    this.session.analyze_preview_recycle();
+                                    cx.notify();
+                                }),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.session.analyze_preview_recycle();
+                                cx.notify();
+                            })),
+                        )
+                    })
                     .when(armed, |bar| {
                         bar.child(self.confirmation_button(
                             t,
@@ -1443,26 +1437,30 @@ impl ShellView {
                             cx,
                         ))
                     })
-                    .when(
-                        armed || checking || (moving && !self.session.analyze_cancel_requested()),
-                        |bar| {
-                            bar.child(
-                                ui::button(
-                                    t,
-                                    "analyze-cancel-recycle",
-                                    copy::clean_cancel_action(locale),
-                                    ButtonKind::Ghost,
-                                )
-                                .accessibility_id("analyze-cancel-recycle")
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.session.analyze_cancel_recycle();
-                                        cx.notify();
-                                    },
-                                )),
+                    .when_some(cancel, |bar, generation| {
+                        bar.child(
+                            ui::button(
+                                t,
+                                ("analyze-cancel-recycle", generation),
+                                copy::clean_cancel_action(locale),
+                                ButtonKind::Ghost,
                             )
-                        },
-                    ),
+                            .accessibility_id("analyze-cancel-recycle")
+                            .on_a11y_action(
+                                gpui::AccessibleAction::Click,
+                                on_view_a11y(cx, move |this, cx| {
+                                    this.session.analyze_cancel_recycle(generation);
+                                    cx.notify();
+                                }),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.session.analyze_cancel_recycle(generation);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    }),
             )
             .when_some(self.session.analyze_recycle_status(), |bar, line| {
                 let status = SharedString::from(line.to_owned());

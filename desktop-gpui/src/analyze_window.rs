@@ -771,7 +771,7 @@ mod tests {
                 Some(ids[1])
             );
             if cancel {
-                session.analyze_cancel_recycle();
+                session.analyze_cancel_recycle(session.analyze_cancel_generation().unwrap());
             }
             let wait = Instant::now();
             while session.workers_pending() {
@@ -787,7 +787,9 @@ mod tests {
                 wait.elapsed().as_micros(),
             );
             assert_eq!(session.confirmation().is_none(), cancel);
-            session.analyze_cancel_recycle();
+            if let Some(generation) = session.analyze_cancel_generation() {
+                session.analyze_cancel_recycle(generation);
+            }
             session.apply_key(NavKey::RowFirst);
         }
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 256);
