@@ -37,9 +37,9 @@ approved CLI and desktop work for the developer cleanup workflow. Keep the
 five labelled modes, self-painted mint airy glass, and existing host authority.
 Clean setup groups the scope, constraints, paths and one primary next step.
 See [Clean Review](./clean-review.md) for root and consent handling.
-Bulk selection will affect eligible
-matches across pages, preserve hidden selections, and disclose the complete
-selection before confirmation. Keep the AI entry visible but explain and
+Clean bulk selection affects eligible matches across pages and preserves
+hidden selections. Confirmation requires the complete selected list.
+Keep the AI entry visible but explain and
 disable scanning outside the isolated environment.
 
 The linked spec owns the offline report interface, acceptance matrix and

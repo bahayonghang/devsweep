@@ -212,8 +212,12 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `desktop-gpui/src/shell/confirmation.rs`, `desktop-gpui/src/view/confirmation.rs` - current review identity, explicit keyboard, pointer and UIA activation, and blocked-close feedback.
 - `desktop-gpui/src/host_action_tests/native_receipt.rs`, `desktop-gpui/src/view/host_receipt_window.rs` - Windows debug receipts, including the paused `Atlas.Editor` counting executor.
 - `desktop-gpui/src/shell/workers.rs` - owned worker terminals, cancellation and deadline handling for queued jobs and Clean/AI; `shell/workers/tests.rs` drives controlled failures, retries and late delivery.
-- `desktop-gpui/src/clean_workbench.rs` - Clean requested/effective scope, cached
-  grouped recycle-only selection, preview authority and per-target completion.
+- `desktop-gpui/src/clean_workbench.rs` - Clean scope, project/category review,
+  scoped selection, background validation and per-target results. Its
+  `projection.rs` tracks overlapping paths and estimate confidence.
+- `desktop-gpui/src/view/page_clean/review.rs` - focused evidence, cached
+  overview and fixed preview/confirmation controls. `shell/clean_receipt.rs`
+  exercises the native window against isolated projects and a counting executor.
 - `desktop-gpui/src/clean_ai.rs`, `clean_map.rs` - Clean AI subview and
   confidence-qualified disk-map projection; no execution authority.
 - `desktop-gpui/src/software_review.rs`, `optimize_board.rs`, `workbench_review.rs` - Software/Optimize review models; host reads only in `load_host`.

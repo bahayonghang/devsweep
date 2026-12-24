@@ -56,10 +56,17 @@ preview snapshot; view code only projects that state.
   from recommended recycle capacity and every selection path, including row,
   group, recommended selection, saved preview and execution. Preserve their
   actual intent; do not rewrite a command as a trash action.
-- Cache group membership from accepted rows. Keep group subtotals based on the
-  accepted set rather than the search window. Search, bounded paging and stable
-  target IDs must preserve offscreen selection. Tri-state counts use currently
-  eligible rows; protection and ignore rules still apply.
+- Group by full project root or category. Never merge projects by their last
+  directory name. Subtotals cover the accepted set. The map covers the current
+  filter. Checkbox state and bulk changes cover eligible matches across all
+  pages. Keep off-filter checks; the action bar counts them and exposes a
+  reversible all-selected list. Show verified bytes, partial lower bounds and
+  unknown counts separately. Count nested or duplicate paths once per scope.
+- Cache map geometry only for a visible overview. Focus and paging do not
+  rebuild it. Never cache live validation. Prepare the selected plan in one
+  report-order pass off the UI thread. A matching worker generation, accepted
+  plan and unchanged selection are required before exposing a digest. Permit
+  confirmation only in the full selected list. The executor validates again.
 - Every selection edit invalidates the old preview immediately. Execution also
   checks the exact current selection, accepted plan epoch and live `sha256:`
   preview. Neither a group subtotal nor a scan progress snapshot is authority.
@@ -92,6 +99,14 @@ preview snapshot; view code only projects that state.
   plan, never creates a usable digest, and disables scans, execution and navigation
   into host-reading modes, History or AI surfaces. Synthetic results are labeled
   and never persisted as audit. The previewed fixture is not a valid live preview.
+- The separate ignored Windows test `native_project_clean_receipt` accepts
+  `DEVSWEEP_CLEAN_RECEIPT=en:light:100:review:0` (language `en|zh`, theme
+  `light|dark`, scale `100|110|125`, state `overview|review|hold`, expected
+  count `0|1`). Set `DEVSWEEP_CONFIRM_WINDOW=720x560` for the minimum size.
+  It scans two fresh temporary projects and uses the normal live preview.
+  Confirmation records ordered IDs, checks the digest and reports skips only.
+  In `hold`, request cancellation or wait 15 seconds for the synthetic result.
+  Close the window to check the count and remove the temporary projects.
 
 Windows project trash rows require a complete per-artifact occupancy check at
 scan, preview, and immediately before the move. A verified holder produces

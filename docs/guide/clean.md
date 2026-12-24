@@ -84,7 +84,11 @@ includes **Downloads**. AI tools are a separate view, not part of any scope.
 
 Each page shows up to 48 matches. For example, the last page of 100 items shows **97–100 / 100**. Use **Previous** and **Next**, or press `Page Up` and `Page Down`. `Alt+↑` and `Alt+↓` move one row, including across page boundaries. `Alt+Home` and `Alt+End` jump to the first and last match.
 
-Changing pages or sorting the review with `F7` does not change your checks. Search can hide checked items. The range shows how many are outside the filter; clear the search to find them again. Moving focus to an unavailable item does not make it selectable.
+Use **By project** to compare project roots, or **By category** to check a group. Focus a row to read the full path, rule, risk and rebuild cost. You can inspect a blocked target without selecting it. The map covers matches. Project and category totals cover the full report.
+
+Changing pages or sorting with `F7` keeps your checks. **Select matches** and **Clear matches** affect eligible matches on every page, leaving other checks alone. The bottom bar counts all checked targets and shows how many are outside the filter. **All selected** includes those targets. **Back to list** restores the filter.
+
+Preview checks the paths in the background, then shows all selected targets and the live digest. Changing a check, protection or ignore rule invalidates the preview. Only **Confirm move to Recycle Bin** requests a move. Results list each outcome. Moved sizes are estimates, not free space. After cancellation or an audit error, History can show fewer items than the session report.
 
 ## Downloads review (C5)
 
