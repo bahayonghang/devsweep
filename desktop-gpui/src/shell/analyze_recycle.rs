@@ -243,14 +243,17 @@ impl Session {
             .recycle_dispatch
             .take()
             .expect("matching Analyze dispatch");
-        if stale
-            && let Some(window) = self.analyze_window.as_mut()
+        self.shell.push_history(vec![format!(
+            "Analyze {} · {}: {line}",
+            job.operation, job.snapshot.root.normalized
+        )]);
+        if let Some(window) = self.analyze_window.as_mut()
             && std::ptr::eq(window.snapshot(), job.snapshot.as_ref())
         {
-            window.arm_stale();
+            if stale {
+                window.arm_stale();
+            }
+            self.recycle_receipt = Some(line);
         }
-        self.shell
-            .push_history(vec![format!("Analyze {}: {line}", job.operation)]);
-        self.recycle_receipt = Some(line);
     }
 }
