@@ -2202,10 +2202,7 @@ impl Session {
             return;
         }
         if mode == Mode::Optimize {
-            if devsweep_core::optimize::catalogue_entry(&id).is_some_and(|entry| {
-                entry.action_class == devsweep_core::optimize::MaintenanceActionClass::Execute
-            }) {
-                self.toggle_batch_item(&id);
+            if self.activate_maintenance(&id) {
                 return;
             }
             if let Some(group) = crate::optimize_board::group_from_id(&id) {
@@ -2338,6 +2335,10 @@ impl Session {
                 return true;
             }
             return self.software_review.cancel_review(self.locale());
+        }
+        if self.shell.mode() == Mode::Optimize && self.batch().showing_review() {
+            self.dismiss_maintenance(self.batch_generation());
+            return true;
         }
         if self.shell.mode() == Mode::Optimize && self.optimize_board.group().is_some() {
             self.optimize_board.close_group();

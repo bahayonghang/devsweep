@@ -35,7 +35,7 @@ fn desktop_batch_selection_preview_confirmation_and_history_use_the_same_executo
     assert!(session.apply_job(review));
     let previous = session.batch_generation();
     assert_eq!(
-        session.batch().review.as_ref().unwrap().0.operations.len(),
+        session.batch().ordered_preview().unwrap().operations.len(),
         3
     );
     session.open_settings();
@@ -91,7 +91,7 @@ fn desktop_batch_selection_preview_confirmation_and_history_use_the_same_executo
     );
     assert!(history.lines().all(|line| line.contains(&report.batch_id)));
 
-    // A one-item plan uses the same explicit gate and a distinct generation.
+    // A single operation has an independent plan and live digest.
     for id in &ids[..2] {
         session.toggle_batch_item(id);
     }
@@ -99,6 +99,10 @@ fn desktop_batch_selection_preview_confirmation_and_history_use_the_same_executo
     let review = session.take_jobs().pop().unwrap().run();
     assert!(session.apply_job(review));
     let single = session.confirmation().unwrap();
+    assert_eq!(
+        session.batch().single_preview().unwrap().operation_id,
+        "dns.flush"
+    );
     assert!(!session.confirm(ticket));
     session.apply_key(NavKey::Enter);
     assert!(session.take_jobs().is_empty());
@@ -106,13 +110,54 @@ fn desktop_batch_selection_preview_confirmation_and_history_use_the_same_executo
     assert!(!session.confirm(single));
     let job = session.take_jobs().pop().unwrap();
     assert!(session.apply_job(job.run()));
-    let outcomes = &session.batch().report.as_ref().unwrap().outcomes;
-    assert_eq!(outcomes.len(), 1);
-    assert_eq!(outcomes[0].catalogue_id, "dns.flush");
-    assert_eq!(outcomes[0].outcome, BatchOutcome::Succeeded);
+    let item = session.batch().single_result.as_ref().unwrap();
+    assert_eq!(item.catalogue_id, "dns.flush");
+    assert_eq!(
+        item.outcome,
+        devsweep_core::optimize::MaintenanceExecutionOutcome::Succeeded
+    );
     std::fs::remove_file(path).unwrap();
     std::fs::remove_file(dir.join("optimize.lock")).unwrap();
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn single_settings_review_is_not_a_batch_or_a_completed_maintenance_task() {
+    let dir = std::env::temp_dir().join(format!("devsweep-handoff-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("audit.jsonl");
+    let mut session = Session::unbacked();
+    session.optimize_batch.executor =
+        Some(Arc::new(MaintenanceExecutor::isolated_batch_fixture(&path)));
+    session.show_mode(Mode::Optimize);
+    session.toggle_batch_item("dns.flush");
+    session.toggle_batch_guidance();
+    session.activate_mode_row(Mode::Optimize, "guidance.network_reset");
+    assert!(session.take_jobs().is_empty());
+    assert!(session.confirmation().is_none());
+    session.activate_mode_row(Mode::Optimize, "settings.search");
+    let preview = session
+        .take_jobs()
+        .pop()
+        .expect("independent Settings preview");
+    assert!(session.apply_job(preview.run()));
+    assert_eq!(session.batch().selected, ["dns.flush"]);
+    let stale = session.confirmation().unwrap();
+    session.toggle_batch_item("maintenance.clock_probe");
+    assert!(!session.confirm(stale));
+    session.activate_mode_row(Mode::Optimize, "settings.search");
+    let preview = session.take_jobs().pop().unwrap();
+    assert!(session.apply_job(preview.run()));
+    let ticket = session.confirmation().unwrap();
+    assert!(session.confirm(ticket));
+    assert!(!session.confirm(ticket));
+    let job = session.take_jobs().pop().unwrap();
+    assert!(session.apply_job(job.run()));
+    assert!(session.batch().report.is_none());
+    let audit = std::fs::read_to_string(&path).unwrap();
+    assert!(audit.contains("settings.search") && audit.contains("launched"));
+    assert!(!audit.contains("dns.flush"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

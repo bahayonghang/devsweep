@@ -15,6 +15,12 @@ impl LivePreflight for Isolated {
         &self,
         entry: &MaintenanceCatalogueEntryV1,
     ) -> Result<ResolvedMaintenanceAction, OptimizePlanError> {
+        if let Some((uri, observed_build)) = super::catalogue::settings_handoff(entry.id) {
+            return Ok(ResolvedMaintenanceAction::SettingsHandoff {
+                uri,
+                observed_build,
+            });
+        }
         match entry.id {
             "dns.flush" | "maintenance.clock_probe" => {
                 Ok(ResolvedMaintenanceAction::NativeCommand {

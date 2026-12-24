@@ -82,7 +82,11 @@ impl ShellView {
             self.confirmation_button(
                 t,
                 "optimize-batch-confirm",
-                pick("Confirm maintenance", "确认维护"),
+                if batch.settings() {
+                    pick("Open Windows Settings", "打开 Windows 设置")
+                } else {
+                    pick("Confirm maintenance", "确认维护")
+                },
                 ButtonKind::Primary,
                 cx,
             )
@@ -164,7 +168,14 @@ impl ShellView {
         if let Some(error) = batch.error {
             body = body.child(ui::banner(t, Tone::Warning, error.label(locale)));
         }
-        if let Some((_, review)) = &batch.review {
+        if let Some(preview) = batch.single_preview() {
+            body = body.child(
+                ui::card(t)
+                    .child(copy::optimize_task_title(locale, &preview.operation_id))
+                    .child(ui::muted(t, preview.digest.clone())),
+            );
+        }
+        if let Some(review) = batch.ordered_preview() {
             let mut area = ui::card(t)
                 .id("optimize-batch-preview")
                 .role(gpui::Role::Group)
