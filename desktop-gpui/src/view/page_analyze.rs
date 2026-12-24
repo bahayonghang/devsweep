@@ -4,11 +4,10 @@
 //! to the CLI's executor, which moves to the Recycle Bin and never deletes.
 
 use super::*;
-use crate::analyze::NodeFace;
-use devsweep_core::analysis::{AnalyzeEvidence, AnalyzeNodeKind, AnalyzeNodeV1};
-
-const TREEMAP_W: f32 = 600.0;
-const TREEMAP_H: f32 = 300.0;
+use crate::analyze::{
+    MAP_LIMIT, NodeFace, TREEMAP_HEIGHT as TREEMAP_H, TREEMAP_WIDTH as TREEMAP_W,
+};
+use devsweep_core::analysis::{AnalyzeEvidence, AnalyzeNodeKind};
 
 fn observed_size(locale: copy::Locale, bytes: u64, evidence: AnalyzeEvidence) -> String {
     match evidence {
@@ -18,6 +17,30 @@ fn observed_size(locale: copy::Locale, bytes: u64, evidence: AnalyzeEvidence) ->
             copy::Locale::ZhCn => format!("至少 {}", ui::bytes(bytes)),
         },
         AnalyzeEvidence::Unknown => copy::pick(locale, "Size unknown", "容量未知").to_string(),
+    }
+}
+
+fn map_coverage(locale: copy::Locale, view: &crate::analyze::Projection) -> String {
+    let drawn = view.cells.len();
+    let other = view.ids.len() - drawn;
+    let zero = view.zero;
+    let unknown = view.unknown;
+    let total = observed_size(
+        locale,
+        view.drawn_bytes,
+        if view.lower_bound {
+            AnalyzeEvidence::Incomplete
+        } else {
+            AnalyzeEvidence::Complete
+        },
+    );
+    match locale {
+        copy::Locale::En => format!(
+            "Drawn {drawn} (limit {MAP_LIMIT}) · Not drawn {other}, including {zero} zero and {unknown} unknown. Area relative to drawn sizes: {total}."
+        ),
+        copy::Locale::ZhCn => format!(
+            "已画 {drawn} 项（上限 {MAP_LIMIT}）· 未画 {other} 项，含零值 {zero} 项、未知 {unknown} 项。面积按已画容量合计计算：{total}。"
+        ),
     }
 }
 
@@ -867,22 +890,8 @@ impl ShellView {
         let can_go_up = self.session.analyze_can_go_up();
         let largest = window.largest_active();
         let ranked = window.largest();
-        let children: Vec<&AnalyzeNodeV1> =
-            window.child_ids().into_iter().filter_map(node).collect();
+        let projection = window.projection();
         let wide = host.viewport_size().width >= host.rem_size() * 57.;
-        // Treemap of the current folder.
-        let items = children
-            .iter()
-            .take(60)
-            .map(|n| (n.bytes.max(1), n.id.to_string()))
-            .collect::<Vec<_>>();
-        let rects = clean_map::squarify_items(
-            &items,
-            MapBounds {
-                width: TREEMAP_W,
-                height: TREEMAP_H,
-            },
-        );
         let mut canvas = div()
             .id("analyze-treemap")
             .role(gpui::Role::Group)
@@ -896,8 +905,8 @@ impl ShellView {
         // Tile labels are rem sized, so their fit thresholds follow the text
         // scale while the map geometry stays in pixels.
         let text_scale = f32::from(self.session.text_scale()) / 100.0;
-        for rect in rects {
-            let child = children[rect.index];
+        for rect in window.treemap() {
+            let child = node(rect.id).expect("mapped node");
             let id = child.id;
             let is_selected = window.board().is_checked(id);
             let size = observed_size(locale, child.bytes, child.evidence);
@@ -907,28 +916,32 @@ impl ShellView {
             );
             let hue = match child.kind {
                 AnalyzeNodeKind::Directory | AnalyzeNodeKind::File => {
-                    t.category([0, 2, 1, 4, 6, 3][rect.index % 6])
+                    t.category(if child.kind == AnalyzeNodeKind::Directory {
+                        0
+                    } else {
+                        6
+                    })
                 }
                 AnalyzeNodeKind::Reparse => t.category(5),
             };
-            let (w, h) = ((rect.width - 2.0).max(1.0), (rect.height - 2.0).max(1.0));
+            let (w, h) = (rect.width, rect.height);
             let mut tile = div()
                 .id(gpui::ElementId::named_usize("analyze-tile", id as usize))
                 .accessibility_id(SharedString::from(format!("analyze-tile-{id}")))
                 .role(gpui::Role::Button)
                 .aria_label(SharedString::from(format!("{tile_label} {size}")))
                 .absolute()
-                .left(gpui::relative((rect.x + 1.0) / TREEMAP_W))
-                .top(px(rect.y + 1.0))
+                .left(gpui::relative(rect.x / TREEMAP_W))
+                .top(px(rect.y))
                 .w(gpui::relative(w / TREEMAP_W))
                 .h(px(h))
                 .rounded(ui::RADIUS_CHECK)
                 .overflow_hidden()
                 // Horizontal padding only: the smallest spacing step on all
                 // four sides would leave a short tile no line height.
-                .px(ui::SPACE_1)
+                .when(w >= 54.0 * text_scale, |tile| tile.px(ui::SPACE_1))
                 .bg(t.tint(hue, if is_selected { 0x30 } else { 0x18 }))
-                .border_1()
+                .when(w > 4. && h > 2., |tile| tile.border_1())
                 .border_color(if is_selected { rgb(t.ink) } else { rgb(hue) })
                 .cursor_pointer()
                 .hover(|s| s.border_color(rgb(t.ink)))
@@ -957,17 +970,6 @@ impl ShellView {
             }
             canvas = canvas.child(tile);
         }
-        if children.is_empty() {
-            canvas = canvas.child(
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(ui::muted(t, copy::analyze_face_label(locale, "empty"))),
-            );
-        }
-
         // Size-ranked list.
         let mut list = div()
             .id("analyze-list")
@@ -981,7 +983,7 @@ impl ShellView {
         let shell = self.session.shell();
         for index in shell.row_page(Mode::Analyze).range() {
             let key = &shell.filtered_row_ids(Mode::Analyze)[index];
-            let child = children[index];
+            let child = node(key.parse().expect("snapshot node id")).expect("retained node");
             let id = child.id;
             let size = observed_size(locale, child.bytes, child.evidence);
             let unused = match devsweep_core::analysis::unused_days(
@@ -1214,7 +1216,7 @@ impl ShellView {
                     },
                 ))
             })
-            .when(largest && children.is_empty(), |card| {
+            .when(largest && projection.ids.is_empty(), |card| {
                 card.child(ui::muted(
                     t,
                     copy::pick(locale, "No matching files", "没有符合条件的文件"),
@@ -1227,9 +1229,26 @@ impl ShellView {
             .gap(ui::SPACE_2)
             .when(wide, |card| card.flex_1())
             .when(!wide, |card| card.w_full())
-            .child(ui::card_header(t, copy::analyze_treemap_title(locale)))
-            .child(canvas)
-            .child(ui::muted(t, copy::analyze_treemap_description(locale)))
+            .child(ui::card_header(
+                t,
+                if largest {
+                    copy::pick(locale, "Largest files by size", "最大文件占用")
+                } else {
+                    copy::analyze_treemap_title(locale)
+                },
+            ))
+            .child(ui::muted(t, map_coverage(locale, projection)))
+            .when(!projection.cells.is_empty(), |card| card.child(canvas))
+            .when(projection.cells.is_empty(), |card| {
+                card.child(ui::muted(
+                    t,
+                    copy::pick(
+                        locale,
+                        "No positive measured sizes. Use the list to inspect retained items.",
+                        "没有正数容量证据，请在列表中查看保留项。",
+                    ),
+                ))
+            })
             .children(detail);
         let complete = snapshot.completeness
             == devsweep_core::analysis::AnalyzeCompleteness::Complete

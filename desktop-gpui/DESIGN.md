@@ -680,6 +680,20 @@ product keeps one named weight per role.
   moves independently of checkmarks; reveal the focused row inside both the
   list and the page without animation.
 
+### Analyze snapshot navigation
+
+- Show the open folder separately from the focused item's full path. Keep
+  the list and map alongside each other when wide; stack the list, details
+  and map in reading order on narrow windows. Wrap evidence and path text.
+- Map at most 60 positive observations from the current folder or largest-file
+  ranking. Label the drawn byte total, lower bounds, omitted items, zeros
+  and unknowns. When no areas qualify, explain why beside the usable list.
+  Keep the snapshot boundary, ranking threshold and page range distinct.
+- Use the existing category hues with text keys for folders, files, links
+  and Clean-managed items. Match each key and observed size across the map,
+  list and details. Focus moves the detail cursor, not the checkmarks.
+  Directory navigation keeps the selection; Clean starts a separate review.
+
 ## Known Gaps
 
 - The base palette covers light and dark appearances. DevSweep supplies the high-contrast and chart colours described under Product extensions.
