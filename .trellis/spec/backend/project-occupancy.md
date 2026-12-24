@@ -30,8 +30,13 @@ logical byte lower bound, completeness, and `Owned|Shared|Unresolved` attributio
   or unresolved bytes once for each project.
 - Existing action rows and selection are not mutated by projection. Generic
   no-follow traversal and Node marker/generated-content/busy rules stay intact.
-- Scanner dedupe must not discard competing observed owners just because their
-  action method matches. Same-owner normal deduplication keeps its prior rules.
+- During discovery, group by owner and action, including the program, ordered
+  arguments, optional working directory and reversibility of commands. Merge
+  evidence for equal footprints and count a covered subtree only once. Compare
+  whole path components, not string prefixes. If canonicalization fails, compare
+  the original path. Only two pathless rows can match by ID within a group.
+  This comparison never grants cleanup authority or replaces live checks.
+  Keep competing owners visible, even if they use the same action.
 - When Cargo target footprints overlap between distinct **observed** workspace
   owners, downgrade every such Cargo row to catalogue rule `rust.target.shared`.
   These rows have stable owner-qualified IDs, medium risk, reversible inspect-only
@@ -66,6 +71,12 @@ audit is in the 10-14 cleanup-home parent research; successful fixtures do not
 substitute for that missing runtime contract.
 
 ## Verification
+
+For scanner deduplication, count ordering comparisons, candidate checks and
+ancestor probes for fixed-depth sibling caches in one project and one cache
+per project. At 2,000, 4,000 and 8,000 rows, each doubling must cost less than
+three times the previous work. Compare completed reports, not just row counts,
+across root order and interactive versus terminal-only publication.
 
 Cover duplicate/nested paths, conflicting and partial sizes, disjoint child lower
 bounds, shared/global overlap, dependencies, unresolved paths and 10k-row projection.

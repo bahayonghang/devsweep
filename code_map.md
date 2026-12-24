@@ -73,7 +73,8 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-core/src/scan/project/mod.rs` - marker-first traversal, diagnostics, and reviewed
   target rescan.
 - `crates/devsweep-core/src/scan/project/cargo.rs` - scan-lifetime Cargo workspace cache.
-- `crates/devsweep-core/src/scan/project/dedupe.rs` - scan-root and target-footprint deduplication.
+- `crates/devsweep-core/src/scan/project/dedupe.rs` - owner/action grouping,
+  component-ordered footprint reduction and shared Cargo restrictions.
 - `crates/devsweep-core/src/scan/global/mod.rs` - global provider target construction.
 - `crates/devsweep-core/src/scan/global/probe.rs` - bounded read-only provider command probes.
 - `crates/devsweep-core/src/scan/global/mbx.rs` - public mbx version/shared-location coverage without storage traversal or cleanup authority.

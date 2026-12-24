@@ -657,6 +657,63 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_root_aliases_preserve_ranked_report_and_preview_boundaries() {
+        let fixture = crate::test_support::tempdir().unwrap();
+        let app = fixture.path().join("app");
+        let other = fixture.path().join("app-extra");
+        for (root, data) in [(&app, "ab"), (&other, "payload")] {
+            std::fs::create_dir_all(root.join("pkg/__pycache__")).unwrap();
+            std::fs::write(root.join("pyproject.toml"), "[project]").unwrap();
+            std::fs::write(root.join("pkg/__pycache__/entry"), data).unwrap();
+        }
+        let mut options = ScanOptions {
+            roots: vec![
+                app.join("pkg"),
+                app.join("pkg/.."),
+                other.clone(),
+                app.clone(),
+                app.clone(),
+            ],
+            include_projects: true,
+            include_global: false,
+        };
+        let mut snapshots = Vec::new();
+        let report = Sweeper::default()
+            .full_scan_report(&options, &mut |event| {
+                if let Some(plan) = event.partial {
+                    snapshots.push(plan);
+                }
+            })
+            .unwrap();
+        options.roots.reverse();
+        let terminal = Sweeper::default()
+            .with_progress_policy(ScanProgressPolicy::TerminalOnly)
+            .full_scan_report(&options, &mut |_| panic!("unexpected preview"))
+            .unwrap();
+        assert_eq!(terminal, report);
+        assert_eq!(report.health.coverage.len(), 2);
+        assert!(report.health.coverage.iter().all(|c| c.target_count == 1));
+        assert_eq!(report.health.totals.verified_bytes, 9);
+        assert_eq!(report.plan.targets.len(), 2);
+        assert_eq!(snapshots.first().unwrap().targets.len(), 1);
+        let last = snapshots.last().unwrap();
+        assert_eq!(untrusted_plan_from_scan(last).unwrap(), report.plan);
+        for (row, root) in report.plan.targets.iter().zip([other, app]) {
+            let root = root.canonicalize().unwrap();
+            let path = root.join("pkg").join("__pycache__");
+            assert_eq!(
+                row.id.as_str(),
+                format!("{}:{}", row.rule_id, path.display())
+            );
+            assert_eq!(row.path.as_ref(), Some(&path));
+            assert!(row.evidence.contains(&Evidence::MarkerFile {
+                path: root.join("pyproject.toml"),
+            }));
+            assert!(!row.selected_by_default);
+        }
+    }
+
+    #[test]
     fn discovery_publication_does_not_latch_freshness_before_final_ranking() {
         let now = SystemTime::now();
         let mut candidate = target("ages-during-scan", 100, Some(now), true);

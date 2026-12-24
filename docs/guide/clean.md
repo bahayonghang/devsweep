@@ -34,6 +34,12 @@ There is no `--execute` flag.
 
 ## Capacity
 
+Within one project and cleanup action, the scan merges evidence for repeated
+paths and counts a parent folder and its contents only once. Caches with the
+same name in different folders stay separate. If the scan finds multiple
+Cargo workspaces sharing a target directory, each workspace shows it as
+Inspect Only.
+
 Size labels show verified, partial lower-bound, or unknown evidence. Incomplete totals are never shown as exact. A trash success says the target was moved to trash; capacity becomes available after trash is emptied.
 
 ## Protect and rules

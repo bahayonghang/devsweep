@@ -11,7 +11,7 @@ mod cargo;
 pub(super) mod dedupe;
 
 use cargo::CargoWorkspaceCache;
-use dedupe::{dedupe_targets, footprint_depth};
+use dedupe::dedupe_targets;
 
 use crate::cargo_metadata::{
     CargoMetadataFailure, CargoMetadataProbe, CargoMetadataProbeResult, SystemCargoMetadataProbe,
@@ -836,24 +836,12 @@ fn normalize_scan_roots(
             }
         }
     }
-    let mut roots = normalized_roots;
-    roots.sort_by(|left, right| {
-        footprint_depth(left)
-            .cmp(&footprint_depth(right))
-            .then_with(|| left.cmp(right))
-    });
-    roots.dedup();
-
-    let mut covered = Vec::new();
-    for root in roots {
-        if !covered
-            .iter()
-            .any(|parent: &PathBuf| root.starts_with(parent))
-        {
-            covered.push(root);
-        }
-    }
-    Ok(covered)
+    // The validated roots are already canonical. Collapse each parent and
+    // its contiguous subtree before restoring shallowest-first order.
+    normalized_roots.sort_unstable();
+    normalized_roots.dedup_by(|next, kept| next.starts_with(kept));
+    normalized_roots.sort_by_cached_key(|root| root.components().count());
+    Ok(normalized_roots)
 }
 
 fn root_coverage(
