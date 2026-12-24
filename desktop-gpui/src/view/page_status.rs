@@ -779,7 +779,11 @@ impl ShellView {
                 "status-resume",
                 "play",
                 copy::status_action_resume(locale),
-                ButtonKind::Primary,
+                if self.session.confirmation().is_some() {
+                    ButtonKind::Secondary
+                } else {
+                    ButtonKind::Primary
+                },
             )
         };
         let change_sampling = move |this: &mut ShellView, cx: &mut Context<ShellView>| {
@@ -794,7 +798,7 @@ impl ShellView {
             cx.notify();
         };
         actions.push(ui::any(
-            ui::icon_button(t, id, icon, label, kind)
+            ui::icon_button(t, "status-playback", icon, label, kind)
                 .accessibility_id(id)
                 .on_click(cx.listener(move |this, _, _, cx| change_sampling(this, cx)))
                 .on_a11y_action(
@@ -1528,7 +1532,7 @@ impl ShellView {
             "status-process-review",
             copy::pick(locale, "Review ending process", "审阅结束进程"),
             if can_review {
-                ButtonKind::Danger
+                ButtonKind::Secondary
             } else {
                 ButtonKind::Disabled
             },
