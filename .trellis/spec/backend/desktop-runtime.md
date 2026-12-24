@@ -42,6 +42,20 @@ hidden selections. Confirmation requires the complete selected list.
 Keep the AI entry visible but explain and
 disable scanning outside the isolated environment.
 
+Desktop AI requires an explicit `DEVSWEEP_AI_REVIEW_HOME`: an existing absolute
+folder beneath the temporary root with a `devsweep-gpui-c11-` directory component.
+Reject traversal and links. Never discover a provider home when this check fails.
+Only the current category is confirmed; disclose other selections and list every
+planned path. An edited selection, new observation or superseded worker cannot
+reuse confirmation. A recovery listing or restore plan never changes the recorded
+move outcome or asserts a restore.
+
+For the isolated Windows full-window receipt, run the ignored `ai_native_window`
+test alone with `DEVSWEEP_NATIVE_CONFIRM_RECEIPT=ai` (fake tray),
+`DEVSWEEP_AI_SCENE=<en|zh>:<light|dark|system>:<100|110|125>:<unset|refused|ready>`
+and `DEVSWEEP_CONFIRM_WINDOW=720x560`, `720x820`, `1240x560` or `1240x820`.
+The test creates its own home and uses a recording adapter, not the system trash.
+
 The linked spec owns the offline report interface, acceptance matrix and
 performance gates. These are delivery requirements, not measured results.
 
@@ -132,8 +146,10 @@ Status samples while its selected page is visible and unpaused, or while the
 tray panel is open. The shell checks HWND visibility and minimization at render
 and on native visibility changes. Both views observe one Session, use its
 published snapshot and share its poll generation. Closing the last visible
-surface cancels and joins the producer. A paused main page keeps its trend
-buffer frozen while a visible popup receives the latest shared snapshot.
+surface cancels and joins the producer. Pause holds the main readings and
+trends across minimization and restore. Leaving the mode ends that pause.
+A visible popup keeps receiving new observations without repainting the
+hidden or paused page. It can reopen Status or start the keep-awake review.
 Process CPU is measured as a fraction of one logical core. The live producer
 pairs PID and creation FILETIME before ranking and tracks consecutive observed
 samples above the configured threshold. Both views receive the same
@@ -158,17 +174,39 @@ The tray Keep awake action opens the existing Status review and confirmation.
   the process-wide live permit.
 - Each open bumps `status_poll_generation` and leaves one poll request. The
   view takes it and runs one 250 ms poll loop that ends as soon as
-  `status_poll_current(generation)` is false (closed, paused, terminal, or a
+  `status_poll_current(generation)` is false (last reader gone, terminal, or a
   newer subscription). Close joins the producer and drops the receiver, so no
   sample arrives after leaving.
-- A redraw happens only when a sample or terminal was applied while the page
-  is visible. Trends are painted with `canvas` + `PathBuilder` on that render;
-  nothing requests an animation frame.
+- Replaying an identical observation neither advances trends nor notifies
+  windows. Equal values at a later sample time are new observations. Keep
+  the peak over at most 60 points. A group at or beyond `STALE_SAMPLE_AGE_MS`
+  is a gap, not a zero or a current process identity. Use a lower bound for
+  the system count at the enumeration ceiling. Draw trends on demand only.
 - A failed `spawn_live` or a producer terminal sets `StatusLiveFault`; render
   does not retry, and Resume closes the old control before starting again.
 - Network totals and link type use the hardware Ethernet/Wi-Fi interfaces when
   any is listed; Windows repeats each adapter's bytes on its filter-driver
   layers, so summing every interface overcounts.
+
+### Isolated Status receipt
+
+Run the ignored `view::tray_panel::receipt::native_tray_receipt` test with
+`--nocapture` and `DEVSWEEP_NATIVE_TRAY_RECEIPT=en:dark:125:live`. Use
+`en`/`zh`, `dark`/`light`, `100`/`110`/`125`, `live`/`fixed`. The two-field
+form defaults to `100:fixed`. `DEVSWEEP_TRAY_WINDOW` accepts `720x560`,
+`720x820`, `1240x560` or the default `1240x820`. `DEVSWEEP_TRAY_RESIDENT=1`
+saves the close preference in the test directory. Set `DEVSWEEP_TRAY_FAIL_REBUILD`
+to refuse the second icon version registration after `TaskbarCreated`.
+
+Only the test receiver accepts `WM_APP + 54` with `wParam` 1 restore, 2 hide,
+3 minimize, 4 pause, 5 resume, 6 freeze, 7 tick, 8 advance, 9 print counts,
+10 end the producer, 11 exit. Send the normal notification callback to toggle
+the popup. Live input changes once per four polls; frozen input repeats the
+same observation. `tray-stats` reports polls, deliveries, changes, main and
+tray-only notifications, trend length, peak and latest readings. A main
+notification also reaches the open tray. These are not Present events. Use
+per-window presentation traces separately. Process dispatch is disabled;
+power operations use the recording backend.
 
 ## GPUI window material
 
@@ -224,14 +262,44 @@ icon. Verify with one tab selected and another focused in the native window.
 
 ## Optimize batch review
 
-The native batch catalogue initially checks no operation. The collapsed guidance and Settings section has no batch selectors. The review keeps the immutable V2 plan and live digest together in the session. Changing the selection discards the review. Confirmation is a separate control bound to its generation. Running batches process items on the shared desktop worker system, report the current operation and allow cancellation between items. A fixture-enabled build can use a fixed, isolated adapter which never calls the host maintenance implementation.
+The native catalogue starts with no selection. Guidance and read-only entries cannot run. Opening Settings has its own single plan and does not change the selected batch or count as maintenance. Single tasks use V1 except dead-startup removal, which needs V2 to bind the backup contents. Ordered batches use V2. The session binds confirmation to the reviewed plan, live digest and generation. A changed selection invalidates the review. A late preview cannot replace an execution.
+
+Software, Status and Optimize keep actions outside the scrollable evidence reader. Arrow and page keys scroll the evidence without targeting the underlying list. Returning restores list focus. Running batches retain recorded audit IDs and outcomes while the next item runs. Cancellation only stops subsequent items. A dispatched task with no verified terminal is not a success.
+
+Windows test binaries expose two ignored full-window tests. Set `DEVSWEEP_REVIEW_RECEIPT=scene:en:dark:125:expected_dispatches` and `DEVSWEEP_CONFIRM_WINDOW=720x560` (or `720x820`, `1240x560`, `1240x820`). Use `en` or `zh`, `light` or `dark`, and `100`, `110` or `125`. Run one test per process with `--ignored --nocapture --test-threads=1`. Close the window to check the dispatch count.
+
+- `native_maintenance_review_receipt`: `catalogue`, `single`, `refused`, `mixed`, `cancel`, `settings`. Confirming `mixed` dispatches three synthetic operations. In `cancel`, confirm then stop during the first task within 120 seconds. Only the first task dispatches.
+- `native_long_host_review_receipt`: `picker` or `host`. Selecting a directory only prepares a review. A confirmed move dispatches once to the counting adapter.
+
+These sessions use no preference files, tray or startup probes. They keep the native material and use isolated adapters, not host maintenance or software executors.
 
 ## Settings diagnostics
 
 Settings opens Doctor as a background read. CLI human output and desktop clipboard text use the same core report and bilingual catalogue. Missing storage, an ACL denial and unavailable permission evidence have distinct reason codes. A permitted access check does not prove an append. Both frontends inspect local files and version metadata without starting providers, creating audit files or taking settings locks.
+
+## Analyze snapshot navigation
+
+Map, list and details share snapshot-local IDs. The current directory and
+snapshot-wide largest-file ranking have distinct ordered projections. Keep
+the list unbounded within the folder's retained children; page it through
+the shared shell. Only the first 60 positive measurements, including labelled
+lower bounds, supply map area. Report the drawn total and the remaining,
+zero and unknown counts separately from the snapshot and ranking limits.
+Never use the current page, parent size or drive capacity as the denominator.
+
+Only switching folders or snapshots can require rebuilding the folder order.
+Theme, focus and page changes reuse it. Changing views or visiting a directory
+moves the cursor, not the recycle selection. A real check change retires the
+old review; a new snapshot cannot inherit the previous snapshot's numeric IDs.
 
 ## Analyze storage ownership
 
 Analyze opens with the core storage overview. Home excludes the AppData roots. Nested categories report their containing row and additivity, and unknown sizes have no byte value. Opening a Clean-owned row starts a fresh Clean review and carries no selection, plan or digest. Analyze list, tree and explanation show the verified Clean rule. The shared Analyze plan checks the live selected paths and their overlap with Clean footprints again at preview and confirmation, including a selected directory whose descendant acquired a project marker after the scan.
 
 Analyze identifies registered Windows browser and communication cache leaves independently of the owner's activity. A snapshot or saved plan that already identified a cache may still refuse it and its selected ancestors after registration changes. Clean requires its own fresh activity and eligibility checks before moving any selected leaf.
+
+## Analyze Recycle Bin review
+
+The preview button and file-row Enter enqueue the same read. A folder opens on Enter. Focus alone cannot change the checked IDs or consume a confirmation. Bind the read to the retained snapshot, checked IDs and generation. Show accepted IDs, individual refusals and covered descendants separately. All refused means no confirmation. Retire a review on a selection change, navigation away, replacement, cancellation or expiry (30 minutes). A late read cannot restore it.
+
+The explicit confirmation control consumes one review. Run the strict core plan with its live digest on a worker. Never infer move authority from the map or from a previous observation. A dispatched write owns the exit guard across cancellation, deadlines and navigation until its own terminal result. Report unknown outcomes as unknown, not as cancellation or success. Windows test windows use unbacked sessions and a counting executor without a system move path.

@@ -225,6 +225,48 @@ fn process_protection_and_unbacked_sessions_refuse_before_any_worker() {
 }
 
 #[test]
+fn same_named_processes_keep_separate_pids_and_a_stale_sample_revokes_review() {
+    use devsweep_core::status::{AvailabilityV1, STALE_SAMPLE_AGE_MS};
+    let fixture = ProcessFixture::new();
+    let mut session = fixture.session();
+    let mut snapshot = process_snapshot("fixture.exe");
+    let mut other = process_row(&snapshot);
+    other.pid = 77;
+    let AvailabilityV1::Partial { value, .. } = &mut snapshot.processes else {
+        panic!("partial sample")
+    };
+    value.items.insert(0, other.clone());
+    value.returned_count = 2;
+    session.apply_status_snapshot(snapshot.clone());
+    assert!(session.status_preview_process_termination());
+    apply_one(&mut session);
+    assert!(session.host_review_lines().join(" ").contains("42"));
+    session.status_toggle_process(&other);
+    assert!(!session.host_confirm(true));
+    assert!(session.status_preview_process_termination());
+    apply_one(&mut session);
+    // The synthetic live probe returns PID 42 for the same name, not 77.
+    assert!(session.confirmation().is_none());
+    let mut selected = other;
+    selected.pid = 42;
+    session.status_toggle_process(&selected);
+    assert!(session.status_preview_process_termination());
+    apply_one(&mut session);
+    let ticket = session.confirmation().unwrap();
+    let AvailabilityV1::Partial { age_ms, .. } = &mut snapshot.processes else {
+        unreachable!()
+    };
+    *age_ms = STALE_SAMPLE_AGE_MS;
+    session.status_receive_live(snapshot);
+    assert!(!session.confirm(ticket));
+    assert_eq!(
+        session.status_process_action_error(),
+        Some("invalid_identity")
+    );
+    assert_eq!(fixture.0.lock().unwrap().calls, 0);
+}
+
+#[test]
 fn process_identity_drift_failure_and_audit_uncertainty_never_become_success() {
     for case in 0..6 {
         let fixture = ProcessFixture::new();

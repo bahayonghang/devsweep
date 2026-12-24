@@ -2,10 +2,13 @@
 //! selection. Recycle reports that selection only; it does not delete, move,
 //! or preview.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{Arc, OnceLock},
+};
 
 use devsweep_core::analysis::{
-    AnalyzeEvidence, AnalyzeNodeKind, AnalyzeNodeV1, AnalyzeWarningClass,
+    AnalyzeEvidence, AnalyzeNodeKind, AnalyzeNodeV1, AnalyzeSnapshotV1, AnalyzeWarningClass,
 };
 
 /// Face word shown for one snapshot node.
@@ -26,11 +29,19 @@ impl NodeFace {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct CheckedSummary {
+    bytes: u64,
+    by_folder: HashMap<u32, usize>,
+}
+
 /// One Analyze detail board. Nodes are constructed in memory; this type does
 /// not walk a filesystem.
 #[derive(Clone, Debug)]
 pub struct AnalyzeBoard {
-    nodes: Arc<[AnalyzeNodeV1]>,
+    snapshot: Arc<AnalyzeSnapshotV1>,
+    sparse: HashMap<u32, usize>,
+    summary: OnceLock<CheckedSummary>,
     selection: Option<u32>,
     checked: BTreeSet<u32>,
     clean_ancestors: Arc<BTreeSet<u32>>,
@@ -39,9 +50,15 @@ pub struct AnalyzeBoard {
 
 impl AnalyzeBoard {
     #[must_use]
-    pub fn new(nodes: Vec<AnalyzeNodeV1>) -> Self {
+    pub fn new(snapshot: Arc<AnalyzeSnapshotV1>) -> Self {
         let mut clean_ancestors = BTreeSet::new();
-        for node in nodes.iter().rev() {
+        let mut sparse = HashMap::new();
+        for (index, node) in snapshot.nodes.iter().enumerate().rev() {
+            // Dense walker ids need no index. Sparse ids must not trigger
+            // a full snapshot scan for each visible row.
+            if node.id as usize != index {
+                sparse.insert(node.id, index);
+            }
             if (node.clean_rule_id.is_some() || clean_ancestors.contains(&node.id))
                 && let Some(parent) = node.parent_id
             {
@@ -50,22 +67,18 @@ impl AnalyzeBoard {
         }
         Self {
             clean_ancestors: Arc::new(clean_ancestors),
-            nodes: nodes.into(),
+            snapshot,
+            sparse,
+            summary: OnceLock::new(),
             selection: None,
             checked: BTreeSet::new(),
             anchor: None,
         }
     }
 
-    /// Snapshot-local ids in board order. Same sequence as [`Self::treemap_ids`].
+    /// All retained ids, including entries with no drawable area.
     #[must_use]
     pub fn list_ids(&self) -> Vec<u32> {
-        self.node_ids()
-    }
-
-    /// Snapshot-local ids in board order. Same sequence as [`Self::list_ids`].
-    #[must_use]
-    pub fn treemap_ids(&self) -> Vec<u32> {
         self.node_ids()
     }
 
@@ -114,10 +127,11 @@ impl AnalyzeBoard {
     }
 
     pub fn node(&self, id: u32) -> Option<&AnalyzeNodeV1> {
-        self.nodes
+        let nodes = &self.snapshot.nodes;
+        nodes
             .get(id as usize)
             .filter(|node| node.id == id)
-            .or_else(|| self.nodes.iter().find(|node| node.id == id))
+            .or_else(|| self.sparse.get(&id).map(|&index| &nodes[index]))
     }
 
     pub fn eligible(&self, id: u32) -> bool {
@@ -140,6 +154,7 @@ impl AnalyzeBoard {
         if self.node(id).is_some() {
             self.selection = Some(id);
             self.anchor = Some(id);
+            self.summary.take();
             self.checked.clear();
             if self.eligible(id) {
                 self.checked.insert(id);
@@ -151,6 +166,7 @@ impl AnalyzeBoard {
         if self.eligible(id) {
             self.selection = Some(id);
             self.anchor = Some(id);
+            self.summary.take();
             if !self.checked.remove(&id) {
                 self.checked.insert(id);
             }
@@ -158,44 +174,65 @@ impl AnalyzeBoard {
     }
 
     /// The range uses the currently displayed order, including size-ranked files.
-    pub fn range(&mut self, id: u32, order: &[u32]) {
+    pub fn range(&mut self, id: u32, order: &[u32]) -> bool {
         let start = self
             .anchor
             .and_then(|anchor| order.iter().position(|item| *item == anchor));
         let end = order.iter().position(|item| *item == id);
-        if let (Some(start), Some(end)) = (start, end) {
-            self.checked.clear();
-            for &candidate in &order[start.min(end)..=start.max(end)] {
-                if self.eligible(candidate) {
-                    self.checked.insert(candidate);
-                }
-            }
-            self.selection = Some(id);
-        } else {
-            self.select(id);
+        let Some(end) = end else { return false };
+        let start = start.unwrap_or_else(|| {
+            self.anchor = Some(id);
+            end
+        });
+        self.selection = Some(id);
+        let next = order[start.min(end)..=start.max(end)]
+            .iter()
+            .copied()
+            .filter(|candidate| self.eligible(*candidate))
+            .collect::<BTreeSet<_>>();
+        if self.checked == next {
+            return false;
         }
+        self.summary.take();
+        self.checked = next;
+        true
     }
 
     /// Count overlapping directories once when displaying selected logical bytes.
     pub fn selected_bytes(&self) -> u64 {
-        self.checked
-            .iter()
-            .filter_map(|id| self.node(*id))
-            .filter(|node| {
+        self.checked_summary().bytes
+    }
+
+    pub fn checked_in_folder(&self, parent: u32) -> usize {
+        self.checked_summary()
+            .by_folder
+            .get(&parent)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn checked_summary(&self) -> &CheckedSummary {
+        self.summary.get_or_init(|| {
+            let mut summary = CheckedSummary::default();
+            'selection: for node in self.checked.iter().filter_map(|id| self.node(*id)) {
+                if let Some(parent) = node.parent_id {
+                    *summary.by_folder.entry(parent).or_default() += 1;
+                }
                 let mut parent = node.parent_id;
                 while let Some(id) = parent {
                     if self.checked.contains(&id) {
-                        return false;
+                        continue 'selection;
                     }
                     parent = self.node(id).and_then(|ancestor| ancestor.parent_id);
                 }
-                true
-            })
-            .fold(0u64, |sum, node| sum.saturating_add(node.bytes))
+                summary.bytes = summary.bytes.saturating_add(node.bytes);
+            }
+            summary
+        })
     }
 
     fn node_ids(&self) -> Vec<u32> {
-        self.nodes.iter().map(|node| node.id).collect()
+        self.snapshot.nodes.iter().map(|node| node.id).collect()
     }
 }
 
@@ -246,89 +283,85 @@ pub struct TreemapRect {
     pub height: f32,
 }
 
-pub const TREEMAP_WIDTH: f32 = 560.0;
-pub const TREEMAP_HEIGHT: f32 = 220.0;
+pub const TREEMAP_WIDTH: f32 = 600.0;
+pub const TREEMAP_HEIGHT: f32 = 300.0;
+pub const MAP_LIMIT: usize = 60;
 
-/// Lays every snapshot node into a rectangle. List ids and these ids match.
-#[must_use]
-pub fn treemap_rects(nodes: &[AnalyzeNodeV1]) -> Vec<TreemapRect> {
-    let mut rects = Vec::new();
-    if nodes.is_empty() {
-        return rects;
-    }
-    let root = nodes
-        .iter()
-        .find(|node| node.parent_id.is_none())
-        .unwrap_or(&nodes[0]);
-    layout_node(
-        nodes,
-        root.id,
-        0.0,
-        0.0,
-        TREEMAP_WIDTH,
-        TREEMAP_HEIGHT,
-        &mut rects,
-    );
-    for node in nodes {
-        if !rects.iter().any(|rect| rect.id == node.id) {
-            rects.push(TreemapRect {
-                id: node.id,
-                x: 0.0,
-                y: 0.0,
-                width: 1.0,
-                height: 1.0,
-            });
-        }
-    }
-    rects.sort_by_key(|rect| rect.id);
-    rects
+/// One immutable folder or largest-file ranking. Geometry and counts belong
+/// to the full ordered result, not the current page, theme or focus.
+#[derive(Clone, Debug)]
+pub struct Projection {
+    pub ids: Vec<u32>,
+    pub cells: Vec<TreemapRect>,
+    pub unknown: usize,
+    pub zero: usize,
+    pub drawn_bytes: u64,
+    pub lower_bound: bool,
 }
 
-fn layout_node(
-    nodes: &[AnalyzeNodeV1],
-    id: u32,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    rects: &mut Vec<TreemapRect>,
-) {
-    let width = width.max(1.0);
-    let height = height.max(1.0);
-    rects.push(TreemapRect {
-        id,
-        x,
-        y,
-        width,
-        height,
-    });
-    let children = nodes
-        .iter()
-        .filter(|node| node.parent_id == Some(id))
-        .collect::<Vec<_>>();
-    if children.is_empty() {
-        return;
+impl Projection {
+    pub fn folder(board: &AnalyzeBoard, parent: u32) -> Self {
+        let mut children: Vec<_> = board
+            .snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.parent_id == Some(parent))
+            .collect();
+        children.sort_unstable_by(|a, b| {
+            b.bytes
+                .cmp(&a.bytes)
+                .then_with(|| a.name.cmp(&b.name))
+                .then(a.id.cmp(&b.id))
+        });
+        Self::new(children.into_iter())
     }
-    let total = children
-        .iter()
-        .map(|node| node.bytes.max(1))
-        .sum::<u64>()
-        .max(1) as f32;
-    let inset = 4.0_f32.min(width / 8.0).min(height / 8.0);
-    let inner_x = x + inset;
-    let inner_y = y + inset;
-    let inner_w = (width - inset * 2.0).max(1.0);
-    let inner_h = (height - inset * 2.0).max(1.0);
-    let mut cursor = inner_x;
-    for (index, child) in children.iter().enumerate() {
-        let share = child.bytes.max(1) as f32 / total;
-        let child_w = if index + 1 == children.len() {
-            (inner_x + inner_w - cursor).max(1.0)
-        } else {
-            (inner_w * share).max(1.0)
-        };
-        layout_node(nodes, child.id, cursor, inner_y, child_w, inner_h, rects);
-        cursor += child_w;
+
+    pub fn new<'a>(nodes: impl Iterator<Item = &'a AnalyzeNodeV1>) -> Self {
+        use crate::clean_map::{MapBounds, squarify_items};
+        let mut ids = Vec::with_capacity(nodes.size_hint().0);
+        let mut mapped = Vec::new();
+        let mut items = Vec::new();
+        let mut unknown = 0;
+        let mut zero = 0;
+        let mut drawn_bytes = 0u64;
+        let mut lower_bound = false;
+        for node in nodes {
+            ids.push(node.id);
+            if node.evidence == AnalyzeEvidence::Unknown {
+                unknown += 1;
+            } else if node.bytes == 0 {
+                zero += 1;
+            } else if items.len() < MAP_LIMIT {
+                lower_bound |= node.evidence == AnalyzeEvidence::Incomplete;
+                drawn_bytes = drawn_bytes.saturating_add(node.bytes);
+                mapped.push(node.id);
+                items.push((node.bytes, node.id.to_string()));
+            }
+        }
+        let cells = squarify_items(
+            &items,
+            MapBounds {
+                width: TREEMAP_WIDTH,
+                height: TREEMAP_HEIGHT,
+            },
+        )
+        .into_iter()
+        .map(|rect| TreemapRect {
+            id: mapped[rect.index],
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+        })
+        .collect();
+        Self {
+            ids,
+            cells,
+            unknown,
+            zero,
+            drawn_bytes,
+            lower_bound,
+        }
     }
 }
 
@@ -384,50 +417,37 @@ mod tests {
     }
 
     #[test]
-    fn treemap_rects_share_node_ids_and_keep_positive_area() {
-        let mut root = node(
-            0,
-            AnalyzeNodeKind::Directory,
-            100,
-            2,
-            AnalyzeEvidence::Complete,
-            Vec::new(),
-        );
-        root.name = "root".to_string();
-        let mut empty = node(
-            1,
-            AnalyzeNodeKind::Directory,
-            0,
-            0,
-            AnalyzeEvidence::Complete,
-            Vec::new(),
-        );
-        empty.parent_id = Some(0);
-        empty.name = "empty".to_string();
-        let mut present = node(
-            2,
-            AnalyzeNodeKind::File,
-            80,
-            0,
-            AnalyzeEvidence::Complete,
-            Vec::new(),
-        );
-        present.parent_id = Some(0);
-        present.name = "keep.bin".to_string();
-        let nodes = vec![root, empty, present];
-        let rects = treemap_rects(&nodes);
-        assert_eq!(
-            rects.iter().map(|rect| rect.id).collect::<Vec<_>>(),
-            vec![0, 1, 2]
-        );
-        for rect in &rects {
-            assert!(rect.width > 0.0 && rect.height > 0.0, "{rect:?}");
+    fn map_covers_only_the_first_sixty_positive_observations() {
+        let mut entries = (0..205)
+            .map(|id| {
+                node(
+                    id,
+                    AnalyzeNodeKind::File,
+                    10,
+                    0,
+                    AnalyzeEvidence::Complete,
+                    vec![],
+                )
+            })
+            .collect::<Vec<_>>();
+        entries[0].evidence = AnalyzeEvidence::Unknown;
+        entries[1].bytes = 0;
+        entries[2].evidence = AnalyzeEvidence::Incomplete;
+        let view = Projection::new(entries.iter());
+        assert_eq!(view.ids.len(), 205);
+        assert_eq!((view.unknown, view.zero), (1, 1));
+        assert_eq!(view.drawn_bytes, 600);
+        assert!(view.lower_bound);
+        let drawn: BTreeSet<_> = view.cells.iter().map(|cell| cell.id).collect();
+        assert_eq!(drawn, (2..62).collect());
+        for cell in view.cells {
+            assert!(cell.width > 0. && cell.height > 0.);
+            assert!(cell.x + cell.width <= TREEMAP_WIDTH + 0.01);
+            assert!(cell.y + cell.height <= TREEMAP_HEIGHT + 0.01);
         }
-        let child = rects.iter().find(|rect| rect.id == 2).expect("file");
-        let parent = rects.iter().find(|rect| rect.id == 0).expect("root");
-        assert!(child.x >= parent.x);
-        assert!(child.y >= parent.y);
-        assert!(child.x + child.width <= parent.x + parent.width + 1.0);
+        let empty = Projection::new(entries[..2].iter());
+        assert_eq!(empty.ids, [0, 1]);
+        assert!(empty.cells.is_empty());
     }
 
     #[test]
@@ -460,8 +480,18 @@ mod tests {
             Vec::new(),
         );
 
-        let mut board = AnalyzeBoard::new(vec![empty, unreadable, present]);
-        assert_eq!(board.list_ids(), board.treemap_ids());
+        let mut board = AnalyzeBoard::new(Arc::new(AnalyzeSnapshotV1 {
+            version: 1,
+            root: devsweep_core::analysis::AnalyzeRootIdentity {
+                input: "root".into(),
+                normalized: "root".into(),
+                volume: "test".into(),
+            },
+            nodes: vec![empty, unreadable, present],
+            warnings: vec![],
+            completeness: devsweep_core::analysis::AnalyzeCompleteness::Complete,
+            accounted_owned_bytes: 0,
+        }));
         assert_eq!(board.list_ids(), vec![empty_id, unreadable_id, file_id]);
 
         board.select_from_list(empty_id);
@@ -557,7 +587,7 @@ mod tests {
             .expect("complete keep.bin file node");
         let file_id = file_node.id;
 
-        let mut board = AnalyzeBoard::new(snapshot.nodes.clone());
+        let mut board = AnalyzeBoard::new(Arc::new(snapshot));
         board.select_from_list(file_id);
         assert_eq!(board.recycle_ids(), vec![file_id]);
 
@@ -634,7 +664,7 @@ mod tests {
             .expect("complete keep.bin file node");
         let file_id = file_node.id;
 
-        let mut board = AnalyzeBoard::new(snapshot.nodes.clone());
+        let mut board = AnalyzeBoard::new(Arc::new(snapshot));
         board.select_from_list(file_id);
         assert_eq!(board.recycle_ids(), vec![file_id]);
 

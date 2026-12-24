@@ -55,8 +55,12 @@ impl Session {
             Mode::Analyze => self
                 .analyze_window
                 .as_ref()
-                .filter(|window| !window.stale() && window.recycle_digest().is_some())
-                .map(|_| Confirmation::Analyze(self.preview_generation)),
+                .and_then(AnalyzeWindow::review_generation)
+                .filter(|_| {
+                    self.analyze_review_deadline()
+                        .is_some_and(|end| std::time::Instant::now() < end)
+                })
+                .map(Confirmation::Analyze),
             Mode::Software | Mode::Status => {
                 let status = matches!(
                     self.host_review.intents.first()?,
@@ -83,7 +87,7 @@ impl Session {
         match expected {
             Confirmation::Clean(_) => self.clean_confirm_execute(),
             Confirmation::Ai(_) => self.clean_ai_confirm_execute(),
-            Confirmation::Analyze(_) => self.analyze_confirm_recycle().is_ok(),
+            Confirmation::Analyze(id) => self.analyze_confirm_recycle(id),
             Confirmation::Host(_) => self.host_confirm(true),
             Confirmation::Batch(id) => {
                 self.confirm_batch(id);

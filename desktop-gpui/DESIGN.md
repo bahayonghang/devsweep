@@ -629,6 +629,33 @@ native caption targets are optical or system geometry, not text spacing.
   inset `{colors.input}` ring. A 2px `{colors.input}` ring alone cannot be seen
   on the primary button, whose fill is `{colors.input}`.
 
+### AI tools in Clean
+
+- Lead with the isolated folder status and reason, then the provider and one
+  scan control. Keep that control visibly disabled without an eligible folder.
+  Do not print a refused path. Use the same mint paper, wells and focus rings
+  as project review, with no animation while a read is pending.
+- Review one category at a time. Keep the matched range and bulk controls
+  together. A solid action strip distinguishes selected matches, hidden
+  selections and other categories. Preview shows every selected path in the
+  category through the paged list and keeps the digest separate from the
+  named confirmation. No AI size estimate is implied by an item count.
+- Name the actual result beside its status icon. Reserve the completion check
+  for confirmed moves. Show reported moves and new bundles separately from
+  the recovery listing. A restore plan is not a restored file.
+
+### Software lists and evidence
+
+- Keep the three task tabs, search, sorting and current range ahead of the
+  rows. Use one mint paper, a readable text row with a fixed avatar slot and
+  a flat detail well. At wide widths put detail beside the list; stack it
+  below at narrow widths. Wrap long evidence and scroll without covering
+  the review bar. Keep the same layout when an icon arrives or fails.
+- Distinguish the cursor, the inspected identity and checked updates. Switching
+  tasks restores the list, not permission to act. Show source restrictions
+  and missing observations in words. Never treat a failed read as zero apps.
+  Only the shared host review confirms a change.
+
 ### Explicit confirmation and close feedback
 
 - Preview and confirmation are separate tab stops with different identities.
@@ -639,6 +666,31 @@ native caption targets are optical or system geometry, not text spacing.
 - A blocked close keeps the window and task controls available. Show the reason
   as a bilingual status below the title bar on an opaque surface, using the
   existing body text and inset spacing. Do not cover the review or steal focus.
+
+### Analyze Recycle Bin review
+
+- Keep one opaque action bar below the scrollable analysis. Use the existing
+  status text and tabular figures for selection and task state. Separate
+  accepted IDs from refused IDs and reasons, allow long evidence to scroll,
+  and keep Cancel and the single destructive confirmation reachable.
+- Enter on a file requests a read-only review, never a move. Directory Enter
+  navigates. Keep the focus ring independent of checkmarks. While the worker
+  runs, show its phase without animation; after dispatch, distinguish a request
+  to stop from the receipt. A changed selection needs a new preview.
+
+### Host review and Optimize
+
+- Keep the mint paper and one opaque action strip. Read the object, source,
+  risk and effect before the exact path and full live digest. The evidence
+  has its own focus ring and scroll range. Page Up/Down must not change rows
+  while reading it. Keep Back and the one named confirmation outside it.
+- Optimize separates checkable work from Settings handoffs and guidance.
+  Keep no default selection. Show prerequisites before confirmation and
+  per-item receipts in input order. Pair a stop request with its boundary:
+  it cannot undo the active item. Only completed maintenance counts.
+- Use wrapping body text for evidence, including unbroken identifiers, and
+  the original value for accessibility. Keep button captions short, never
+  use paths as button captions. Restore list focus without animation.
 
 ### Type
 
@@ -710,6 +762,20 @@ product keeps one named weight per role.
   Never append a second copy of an off-page row as a focus target. A cursor
   moves independently of checkmarks; reveal the focused row inside both the
   list and the page without animation.
+
+### Analyze snapshot navigation
+
+- Show the open folder separately from the focused item's full path. Keep
+  the list and map alongside each other when wide; stack the list, details
+  and map in reading order on narrow windows. Wrap evidence and path text.
+- Map at most 60 positive observations from the current folder or largest-file
+  ranking. Label the drawn byte total, lower bounds, omitted items, zeros
+  and unknowns. When no areas qualify, explain why beside the usable list.
+  Keep the snapshot boundary, ranking threshold and page range distinct.
+- Use the existing category hues with text keys for folders, files, links
+  and Clean-managed items. Match each key and observed size across the map,
+  list and details. Focus moves the detail cursor, not the checkmarks.
+  Directory navigation keeps the selection; Clean starts a separate review.
 
 ## Known Gaps
 

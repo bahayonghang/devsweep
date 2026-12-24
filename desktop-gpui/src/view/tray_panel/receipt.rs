@@ -17,7 +17,54 @@ pub(super) fn fixture_notification(message: NOTIFY_ICON_MESSAGE, _: &NOTIFYICOND
         _ => "focus",
     };
     println!("tray-shell {name}");
+    static VERSION_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if message == NIM_SETVERSION
+        && VERSION_SET.swap(true, std::sync::atomic::Ordering::Relaxed)
+        && std::env::var_os("DEVSWEEP_TRAY_FAIL_REBUILD").is_some()
+    {
+        println!("tray-shell version refused");
+        return false;
+    }
     true
+}
+
+/// WM_APP + 54 on the test-only tray receiver; no timer or control file.
+pub(super) fn control(command: usize, main: WindowHandle<ShellView>, cx: &mut App) {
+    match command {
+        1 => event_received(Event::Open, cx),
+        9 => {
+            if let Ok(shell) = main.read(cx) {
+                shell.session.status_replay_report();
+            }
+        }
+        11 => event_received(Event::Exit, cx),
+        2..=8 | 10 => {
+            let _ = main.update(cx, |shell, window, cx| {
+                let session = &mut shell.session;
+                match command {
+                    2 => {
+                        assert!(tray::hide(window));
+                        cx.global::<Runtime>().tray.set_tucked(true);
+                        session.status_set_main_visible(false);
+                    }
+                    3 => window.minimize_window(),
+                    4 => session.status_pause(),
+                    5 => session.status_resume(),
+                    6 | 7 => session.status_replay_tick(command == 7),
+                    8 => session.status_replay_step(),
+                    10 => session.status_replay_end(),
+                    _ => unreachable!(),
+                }
+                if matches!(command, 4 | 5) {
+                    if let Some(generation) = session.take_status_poll_request() {
+                        shell.start_status_poll(generation, cx);
+                    }
+                    cx.notify();
+                }
+            });
+        }
+        _ => panic!("unknown tray receipt command"),
+    }
 }
 
 pub(super) fn totals() -> HistoryTotalsV1 {
@@ -44,7 +91,17 @@ fn native_tray_receipt() {
     let Ok(scene) = std::env::var("DEVSWEEP_NATIVE_TRAY_RECEIPT") else {
         return;
     };
-    let (language, theme) = scene.split_once(':').expect("en|zh:dark|light");
+    let mut fields = scene.split(':');
+    let language = fields.next().expect("en|zh");
+    let theme = fields.next().expect("dark|light");
+    let scale = fields.next().unwrap_or("100").parse::<u8>().unwrap();
+    assert!(matches!(scale, 100 | 110 | 125));
+    let ticking = match fields.next().unwrap_or("fixed") {
+        "fixed" => false,
+        "live" => true,
+        _ => panic!("expected fixed or live"),
+    };
+    assert!(fields.next().is_none());
     let locale = match language {
         "en" => copy::Locale::En,
         "zh" => copy::Locale::ZhCn,
@@ -58,6 +115,7 @@ fn native_tray_receipt() {
     let mut session = Session::unbacked();
     session.set_locale(locale);
     session.set_theme(theme);
+    session.set_text_scale(scale);
     session.show_mode(Mode::Status);
     let mut sample: StatusSnapshotV1 = serde_json::from_str(include_str!(
         "../../../../crates/devsweep-cli/tests/fixtures/status/snapshot.json"
@@ -68,7 +126,7 @@ fn native_tray_receipt() {
         value.items = (1..=6)
             .map(|id| {
                 let mut p = seed.clone();
-                p.name = format!("fixture-{id}.exe");
+                p.name = format!("fixture-{}.exe", id.max(2));
                 p.pid = id + 32;
                 p.cpu_basis_points_of_one_logical_core = 3300 - id * 450;
                 if id == 1 && std::env::var_os("DEVSWEEP_TRAY_CPU_FIXTURE").is_some() {
@@ -88,6 +146,7 @@ fn native_tray_receipt() {
         root.join("protection.json"),
     );
     session.install_tray_fixture(sample, files);
+    session.status_replay_tick(ticking);
     if std::env::var("DEVSWEEP_TRAY_RESIDENT").as_deref() == Ok("1") {
         session.set_close_to_tray(true);
         session

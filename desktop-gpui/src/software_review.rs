@@ -5,8 +5,10 @@
 //! use the retained inventory. No host mutation is authorized by display data.
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, mpsc},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -84,7 +86,7 @@ pub enum SoftwareFilter {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SoftwareItem {
-    inventory_index: Option<usize>,
+    inventory_index: Option<(usize, usize)>,
     pub id: String,
     pub name: String,
     pub identity: String,
@@ -169,7 +171,9 @@ enum ReviewSource {
     None,
     Inventory {
         path: Option<PathBuf>,
-        inventory: SoftwareInventoryV1,
+        // Keep the core's original fingerprint for every provider. A display
+        // union must never become a newly sealed snapshot for host actions.
+        snapshots: Vec<Arc<SoftwareInventoryV1>>,
     },
     Updates {
         path: Option<PathBuf>,
@@ -188,6 +192,7 @@ enum ReviewSource {
 #[derive(Clone, Debug)]
 pub enum SoftwareHostLoad {
     Inventory(Result<SoftwareInventoryV1, String>),
+    InventoryFinished,
     Updates(SoftwareUpdatesV1),
     Startup(SoftwareStartupListV1),
 }
@@ -199,15 +204,33 @@ pub enum SoftwareHostLoad {
 pub fn load_host(
     segment: SoftwareSegment,
     cancel: &std::sync::Arc<devsweep_core::process::FlagCancelObserver>,
+    progress: mpsc::Sender<SoftwareHostLoad>,
 ) -> Option<SoftwareHostLoad> {
     match segment {
-        SoftwareSegment::Uninstall => Some(SoftwareHostLoad::Inventory(
-            devsweep_core::software::inventory_software(
-                devsweep_core::software::SoftwareInventorySource::All,
-                Some(cancel),
-            )
-            .map_err(|error| error.to_string()),
-        )),
+        SoftwareSegment::Uninstall => {
+            use devsweep_core::software::SoftwareInventorySource::{Arp, Msi, Msix};
+            // As in core's All probe, run three disjoint identity namespaces
+            // concurrently. Publish each original snapshot before joining.
+            std::thread::scope(|scope| {
+                let read = |source| {
+                    let batch = devsweep_core::software::inventory_software(source, Some(cancel))
+                        .map_err(|error| format!("{source:?}: {error}"));
+                    let _ = progress.send(SoftwareHostLoad::Inventory(batch));
+                };
+                for source in [Arp, Msi] {
+                    if std::thread::Builder::new()
+                        .spawn_scoped(scope, move || read(source))
+                        .is_err()
+                    {
+                        let _ = progress.send(SoftwareHostLoad::Inventory(Err(format!(
+                            "{source:?}: worker_start_failed"
+                        ))));
+                    }
+                }
+                read(Msix);
+            });
+            Some(SoftwareHostLoad::InventoryFinished)
+        }
         SoftwareSegment::Updates => {
             let inventory = devsweep_core::software::inventory_software(
                 devsweep_core::software::SoftwareInventorySource::All,
@@ -231,8 +254,10 @@ pub struct SoftwareReview {
     segment: Option<SoftwareSegment>,
     source: ReviewSource,
     items: Vec<SoftwareItem>,
+    positions: HashMap<String, usize>,
     query: String,
     selected_updates: Vec<String>,
+    refreshing_updates: Vec<SoftwareUpdateRowV1>,
     sort: SoftwareSort,
     filter: SoftwareFilter,
     source_filter: SoftwareSourceFilter,
@@ -241,8 +266,14 @@ pub struct SoftwareReview {
     pending: Option<PendingUninstall>,
     stale: bool,
     loading: bool,
+    failed_sources: Vec<String>,
     now_unix_ms: u64,
     executor_calls: u32,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ITEM_PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl Default for SoftwareReview {
@@ -258,8 +289,10 @@ impl SoftwareReview {
             segment: None,
             source: ReviewSource::None,
             items: Vec::new(),
+            positions: HashMap::new(),
             query: String::new(),
             selected_updates: Vec::new(),
+            refreshing_updates: Vec::new(),
             sort: SoftwareSort::Name,
             filter: SoftwareFilter::All,
             source_filter: SoftwareSourceFilter::All,
@@ -268,6 +301,7 @@ impl SoftwareReview {
             pending: None,
             stale: false,
             loading: false,
+            failed_sources: Vec::new(),
             now_unix_ms: unix_now_ms(),
             executor_calls: 0,
         }
@@ -305,18 +339,27 @@ impl SoftwareReview {
 
     /// Opens `segment` in its loading state before a worker reads the host.
     pub fn begin_host_load(&mut self, segment: SoftwareSegment, locale: Locale) {
+        if let ReviewSource::Updates { rows, .. } = &self.source {
+            self.refreshing_updates = self
+                .selected_updates
+                .iter()
+                .filter_map(|id| rows.get(*self.positions.get(id)?).cloned())
+                .collect();
+        }
         self.segment = Some(segment);
         self.source = ReviewSource::None;
-        self.items.clear();
+        self.clear_items();
         self.pending = None;
         self.related = None;
         self.loading = true;
+        self.failed_sources.clear();
         self.lines = vec![copy::software_loading(locale, segment_key(segment)).to_string()];
     }
 
     /// Keep the current segment and its Refresh action available after failure.
     pub fn host_load_failed(&mut self, message: &str) {
         self.loading = false;
+        self.failed_sources.push(message.into());
         self.lines = vec![message.to_owned()];
     }
 
@@ -324,35 +367,33 @@ impl SoftwareReview {
     /// that is no longer open before they reach this method.
     pub fn apply_host_load(&mut self, load: SoftwareHostLoad, locale: Locale) {
         self.loading = false;
-        self.pending = None;
-        self.related = None;
         match load {
-            SoftwareHostLoad::Inventory(Ok(inventory)) => {
-                self.segment = Some(SoftwareSegment::Uninstall);
-                self.source = ReviewSource::Inventory {
-                    path: None,
-                    inventory,
-                };
-                self.rebuild_items(locale);
+            SoftwareHostLoad::Inventory(result) => {
+                self.append_inventory(result, locale);
             }
-            SoftwareHostLoad::Inventory(Err(error)) => {
-                self.segment = Some(SoftwareSegment::Uninstall);
-                self.source = ReviewSource::None;
-                self.items.clear();
-                self.lines = vec![
-                    copy::software_empty_title(locale).to_string(),
-                    format!("inventory_unavailable: {error}"),
-                ];
+            SoftwareHostLoad::InventoryFinished => {
+                self.lines = self.summary_lines(locale);
             }
             SoftwareHostLoad::Updates(SoftwareUpdatesV1::Available { rows, .. }) => {
                 self.segment = Some(SoftwareSegment::Updates);
                 self.source = ReviewSource::Updates { path: None, rows };
                 self.rebuild_items(locale);
+                for previous in std::mem::take(&mut self.refreshing_updates) {
+                    if self.item(&previous.id).is_some_and(|item| {
+                        item.source == previous.source
+                            && item.version == previous.available_version
+                            && item.installed_version.as_ref() == Some(&previous.installed_version)
+                    }) {
+                        self.selected_updates.push(previous.id);
+                    } else {
+                        self.note_missing_identity(locale);
+                    }
+                }
             }
             SoftwareHostLoad::Updates(SoftwareUpdatesV1::Unavailable { reason_code, .. }) => {
                 self.segment = Some(SoftwareSegment::Updates);
                 self.source = ReviewSource::None;
-                self.items.clear();
+                self.clear_items();
                 self.lines = vec![
                     copy::software_updates_unavailable(locale).to_string(),
                     update_unavailable_line(reason_code, locale),
@@ -363,6 +404,68 @@ impl SoftwareReview {
                 self.source = ReviewSource::Startup { list };
                 self.rebuild_items(locale);
             }
+        }
+    }
+
+    pub(crate) fn append_inventory(
+        &mut self,
+        result: Result<SoftwareInventoryV1, String>,
+        locale: Locale,
+    ) {
+        self.segment = Some(SoftwareSegment::Uninstall);
+        if !matches!(self.source, ReviewSource::Inventory { path: None, .. }) {
+            self.clear_items();
+            self.source = ReviewSource::Inventory {
+                path: None,
+                snapshots: Vec::new(),
+            };
+        }
+        match result {
+            Ok(inventory) => {
+                let ReviewSource::Inventory { snapshots, .. } = &mut self.source else {
+                    unreachable!()
+                };
+                let last = copy::workbench_not_run(locale);
+                let next = inventory_items(&inventory, snapshots.len(), last, locale);
+                self.positions.reserve(next.len());
+                for item in next {
+                    self.positions.insert(item.id.clone(), self.items.len());
+                    self.items.push(item);
+                }
+                snapshots.push(Arc::new(inventory));
+            }
+            Err(reason) => self
+                .failed_sources
+                .push(format!("inventory_unavailable: {reason}")),
+        }
+        self.lines = self.summary_lines(locale);
+    }
+
+    pub(crate) fn incomplete(&self) -> bool {
+        if !self.failed_sources.is_empty() {
+            return true;
+        }
+        match &self.source {
+            ReviewSource::Inventory { snapshots, .. } => snapshots
+                .iter()
+                .flat_map(|s| &s.sources)
+                .any(|source| source.state != SoftwareSourceState::Available),
+            ReviewSource::Startup { list } => list
+                .sources
+                .iter()
+                .any(|source| source.state != SoftwareSourceState::Available),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn note_missing_identity(&mut self, locale: Locale) {
+        let message = copy::pick(
+            locale,
+            "A previous item is no longer in these results or its version changed. Review the current list.",
+            "本次结果中找不到原条目，或版本已变化。请重新核对当前列表。",
+        );
+        if self.lines.last().is_none_or(|line| line != message) {
+            self.lines.push(message.into());
         }
     }
 
@@ -418,13 +521,26 @@ impl SoftwareReview {
 
     pub fn inventory(&self) -> Option<&SoftwareInventoryV1> {
         match &self.source {
-            ReviewSource::Inventory { inventory, .. } => Some(inventory),
+            ReviewSource::Inventory { snapshots, .. } => snapshots.first().map(AsRef::as_ref),
             _ => None,
         }
     }
 
+    pub(crate) fn inventory_for(&self, id: &str) -> Option<&Arc<SoftwareInventoryV1>> {
+        let (source, _) = self.item(id)?.inventory_index?;
+        let ReviewSource::Inventory { snapshots, .. } = &self.source else {
+            return None;
+        };
+        snapshots.get(source)
+    }
+
+    fn entry(&self, id: &str) -> Option<&SoftwareEntryV1> {
+        let (_, index) = self.item(id)?.inventory_index?;
+        self.inventory_for(id)?.entries.get(index)
+    }
+
     pub fn needs_settings_handoff(&self, id: &str) -> bool {
-        matches!(&self.source, ReviewSource::Inventory { path: None, inventory } if inventory.entries.iter().any(|entry| entry.id == id && Self::manual_arp(entry)))
+        self.host_backed() && self.entry(id).is_some_and(Self::manual_arp)
     }
 
     fn manual_arp(entry: &SoftwareEntryV1) -> bool {
@@ -437,11 +553,8 @@ impl SoftwareReview {
     pub fn administrator_cli(&self, id: &str) -> Option<String> {
         let item = self.item(id)?;
         match &self.source {
-            ReviewSource::Inventory {
-                path: None,
-                inventory,
-            } => {
-                let entry = inventory.entries.iter().find(|entry| entry.id == id)?;
+            ReviewSource::Inventory { path: None, .. } => {
+                let entry = self.entry(id)?;
                 if entry.eligibility.reason != SoftwareEligibilityReason::MsiRequiresAdministrator
                     || !matches!(entry.identity, SoftwareIdentity::Msi { .. })
                     || devsweep_core::software::software_entry_id(&entry.identity)
@@ -482,15 +595,8 @@ impl SoftwareReview {
         };
         match &self.source {
             ReviewSource::Inventory { path: Some(_), .. } => Err("fixture_read_only".into()),
-            ReviewSource::Inventory {
-                path: None,
-                inventory,
-            } => {
-                let entry = inventory
-                    .entries
-                    .iter()
-                    .find(|entry| entry.id == id)
-                    .ok_or("stale_confirmation")?;
+            ReviewSource::Inventory { path: None, .. } => {
+                let entry = self.entry(id).ok_or("stale_confirmation")?;
                 if Self::manual_arp(entry) {
                     return Err("arp_settings_only".into());
                 }
@@ -521,9 +627,13 @@ impl SoftwareReview {
                 }))
             }
             ReviewSource::Updates { path: Some(_), .. } => Err("fixture_read_only".to_string()),
-            ReviewSource::Updates { rows, .. } => Ok(rows
-                .iter()
-                .find(|row| row.id == id)
+            ReviewSource::Updates { .. } if item.permission == "ambiguous_package" => {
+                Err("ambiguous_package".into())
+            }
+            ReviewSource::Updates { rows, .. } => Ok(self
+                .positions
+                .get(id)
+                .and_then(|&index| rows.get(index))
                 .cloned()
                 .map(|row| Intent::Update { row })),
             _ => Ok(None),
@@ -531,11 +641,7 @@ impl SoftwareReview {
     }
 
     pub fn apply_host_action(&mut self, result: &crate::host_review::ActionResult, locale: Locale) {
-        if let Some(item) = self
-            .items
-            .iter_mut()
-            .find(|item| item.id == result.intent.id())
-        {
+        if let Some(item) = self.item_mut(result.intent.id()) {
             item.last = if matches!(result.intent, crate::host_review::Intent::Update { .. }) {
                 crate::host_review::update_result_label(locale, &result.code)
             } else {
@@ -562,8 +668,8 @@ impl SoftwareReview {
     }
 
     /// Focus is independent from uninstall eligibility. No plan is built here.
-    pub fn begin_related(&mut self, id: &str, locale: Locale) -> Option<SoftwareInventoryV1> {
-        let inventory = self.inventory()?.clone();
+    pub fn begin_related(&mut self, id: &str, locale: Locale) -> Option<Arc<SoftwareInventoryV1>> {
+        let inventory = self.inventory_for(id)?.clone();
         let item = self.item(id)?;
         self.related = Some(RelatedDirectories {
             id: id.to_string(),
@@ -580,6 +686,18 @@ impl SoftwareReview {
         id: &str,
         result: Result<SoftwareLeftoverPreviewV1, String>,
     ) -> bool {
+        let result = result.and_then(|preview| {
+            if let [app] = preview.apps.as_slice()
+                && app.software_id == id
+                && self
+                    .entry(id)
+                    .is_some_and(|entry| entry.identity == app.identity)
+            {
+                Ok(preview)
+            } else {
+                Err("invalid_identity".into())
+            }
+        });
         let Some(related) = self.related.as_mut().filter(|related| related.id == id) else {
             return false;
         };
@@ -603,7 +721,13 @@ impl SoftwareReview {
     /// One reviewed item by id.
     #[must_use]
     pub fn item(&self, id: &str) -> Option<&SoftwareItem> {
-        self.items.iter().find(|item| item.id == id)
+        #[cfg(test)]
+        ITEM_PROBES.set(ITEM_PROBES.get() + 1);
+        self.items.get(*self.positions.get(id)?)
+    }
+
+    fn item_mut(&mut self, id: &str) -> Option<&mut SoftwareItem> {
+        self.items.get_mut(*self.positions.get(id)?)
     }
 
     #[must_use]
@@ -622,13 +746,6 @@ impl SoftwareReview {
         self.executor_calls
     }
 
-    pub fn close(&mut self) {
-        *self = Self {
-            now_unix_ms: self.now_unix_ms,
-            ..Self::new()
-        };
-    }
-
     pub fn set_now(&mut self, now_unix_ms: u64) {
         self.now_unix_ms = now_unix_ms;
     }
@@ -643,7 +760,7 @@ impl SoftwareReview {
     pub fn open_segment(&mut self, segment: SoftwareSegment, locale: Locale) {
         if segment == SoftwareSegment::Leftovers {
             self.segment = Some(segment);
-            self.items.clear();
+            self.clear_items();
             self.lines = vec![copy::software_leftovers_unavailable(locale).to_string()];
             self.pending = None;
             return;
@@ -664,7 +781,7 @@ impl SoftwareReview {
                 } else {
                     self.segment = Some(segment);
                     self.source = ReviewSource::None;
-                    self.items.clear();
+                    self.clear_items();
                     self.lines = vec![
                         copy::software_updates_title(locale).to_string(),
                         copy::software_updates_not_checked(locale).to_string(),
@@ -688,7 +805,7 @@ impl SoftwareReview {
         self.pending = None;
         self.source = ReviewSource::Inventory {
             path: None,
-            inventory,
+            snapshots: vec![Arc::new(inventory)],
         };
         self.rebuild_items(locale);
     }
@@ -700,13 +817,13 @@ impl SoftwareReview {
             Ok(inventory) => {
                 self.source = ReviewSource::Inventory {
                     path: Some(path.to_path_buf()),
-                    inventory,
+                    snapshots: vec![Arc::new(inventory)],
                 };
                 self.rebuild_items(locale);
             }
             Err(error) => {
                 self.source = ReviewSource::None;
-                self.items.clear();
+                self.clear_items();
                 self.lines = vec![format!("inventory_unreadable: {error}")];
             }
         }
@@ -716,11 +833,16 @@ impl SoftwareReview {
         &self.selected_updates
     }
 
+    pub(crate) fn can_check_update(&self, item: &SoftwareItem) -> bool {
+        matches!(self.source, ReviewSource::Updates { path: None, .. })
+            && item.source == "winget"
+            && item.permission != "ambiguous_package"
+    }
+
     pub fn toggle_update(&mut self, id: &str) -> bool {
-        if self.segment != Some(SoftwareSegment::Updates) {
-            return false;
-        }
-        if !matches!(self.host_intent(id),Ok(Some(crate::host_review::Intent::Update{row})) if row.source=="winget")
+        if !self
+            .item(id)
+            .is_some_and(|item| self.can_check_update(item))
         {
             return false;
         }
@@ -768,7 +890,7 @@ impl SoftwareReview {
                     path: Some(path.to_path_buf()),
                     rows: Vec::new(),
                 };
-                self.items.clear();
+                self.clear_items();
                 self.lines = vec![
                     copy::software_updates_unavailable(locale).to_string(),
                     update_unavailable_line(reason_code, locale),
@@ -776,7 +898,7 @@ impl SoftwareReview {
             }
             Err(error) => {
                 self.source = ReviewSource::None;
-                self.items.clear();
+                self.clear_items();
                 self.lines = vec![format!("updates_unreadable: {error}")];
             }
         }
@@ -802,7 +924,7 @@ impl SoftwareReview {
             SoftwareSort::Version if self.segment == Some(SoftwareSegment::Uninstall) => {
                 SoftwareSort::InstalledOn
             }
-            SoftwareSort::Version => SoftwareSort::Size,
+            SoftwareSort::Version => SoftwareSort::Name,
             SoftwareSort::InstalledOn => SoftwareSort::Size,
             SoftwareSort::Size => SoftwareSort::Name,
         };
@@ -862,12 +984,14 @@ impl SoftwareReview {
             };
             order.then_with(|| left.id.cmp(&right.id))
         });
+        // Identical duplicate provider records are the same observation.
+        items.dedup_by(|a, b| a.id == b.id);
         items.into_iter().map(|item| item.id.clone()).collect()
     }
 
     #[must_use]
     pub fn row_line(&self, id: &str, locale: Locale, focused: bool) -> Option<String> {
-        let item = self.items.iter().find(|item| item.id == id)?;
+        let item = self.item(id)?;
         let mark = if focused { "> " } else { "" };
         let last = if item.last.is_empty() {
             copy::workbench_not_run(locale)
@@ -892,12 +1016,23 @@ impl SoftwareReview {
         let item = self.item(id)?;
         if self.segment == Some(SoftwareSegment::Updates) {
             return Some(format!(
-                "{}, {} → {}, {}, {}",
+                "{} · {}, {} → {}, {}, {}",
                 item.name,
-                item.installed_version.as_deref().unwrap_or("?"),
+                item.identity,
+                item.installed_version
+                    .as_deref()
+                    .unwrap_or(copy::pick(locale, "Unknown", "未知")),
                 item.version,
                 copy::software_source_label(locale, &item.source),
-                copy::pick(locale, "Update available", "有可用更新")
+                if item.permission == "ambiguous_package" {
+                    copy::pick(
+                        locale,
+                        "Ambiguous package, review only",
+                        "软件包有多个匹配项，仅供查看",
+                    )
+                } else {
+                    copy::pick(locale, "Update available", "有可用更新")
+                }
             ));
         }
         if self.segment == Some(SoftwareSegment::Startup) {
@@ -913,7 +1048,7 @@ impl SoftwareReview {
             ));
         }
         Some(format!(
-            "{}, {}, {}, {}, {}, {}: {}",
+            "{}, {}, {}, {}, {}, {}: {}, {}",
             item.name,
             copy::software_version_label(locale, &item.version),
             copy::software_source_label(locale, &item.source),
@@ -932,7 +1067,10 @@ impl SoftwareReview {
             },
             item.installed_on
                 .as_deref()
-                .unwrap_or(copy::pick(locale, "Date unknown", "日期未知"))
+                .unwrap_or(copy::pick(locale, "Date unknown", "日期未知")),
+            item.identity
+                .split_once(':')
+                .map_or(item.identity.as_str(), |(_, name)| name)
         ))
     }
 
@@ -972,13 +1110,12 @@ impl SoftwareReview {
     }
 
     fn preview_uninstall(&mut self, id: &str, locale: Locale) {
-        let ReviewSource::Inventory { inventory, .. } = &self.source else {
+        let Some(inventory) = self.inventory_for(id) else {
             self.lines = vec![copy::software_digest_missing(locale).to_string()];
             self.pending = None;
             return;
         };
-        let inventory = inventory.clone();
-        let plan = match build_selection_plan(&inventory, &[id.to_string()], self.now_unix_ms) {
+        let plan = match build_selection_plan(inventory, &[id.to_string()], self.now_unix_ms) {
             Ok(plan) => plan,
             Err(error) => {
                 self.lines = vec![plan_line(locale, &error)];
@@ -986,7 +1123,7 @@ impl SoftwareReview {
                 return;
             }
         };
-        match preview_selection_plan_live(&plan, &inventory, self.now_unix_ms) {
+        match preview_selection_plan_live(&plan, inventory, self.now_unix_ms) {
             Ok(preview) => {
                 self.lines = vec![copy::software_preview_summary(
                     locale,
@@ -1015,7 +1152,7 @@ impl SoftwareReview {
             self.lines = vec![copy::software_digest_missing(locale).to_string()];
             return;
         };
-        let ReviewSource::Inventory { inventory, .. } = &self.source else {
+        let Some(inventory) = self.inventory_for(&pending.id) else {
             self.lines = vec![copy::software_digest_missing(locale).to_string()];
             return;
         };
@@ -1040,7 +1177,7 @@ impl SoftwareReview {
         match executor(&pending.plan, &live.digest) {
             Ok(outcome) => {
                 self.executor_calls = self.executor_calls.saturating_add(1);
-                if let Some(item) = self.items.iter_mut().find(|item| item.id == pending.id) {
+                if let Some(item) = self.item_mut(&pending.id) {
                     item.last = outcome.clone();
                 }
                 self.lines = vec![format!(
@@ -1101,7 +1238,7 @@ impl SoftwareReview {
                         .ok()
                         .and_then(|value| value.as_str().map(str::to_string))
                         .unwrap_or_else(|| "unknown".to_string());
-                    if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+                    if let Some(item) = self.item_mut(id) {
                         item.last = outcome.clone();
                     }
                     self.lines = vec![format!(
@@ -1193,7 +1330,7 @@ impl SoftwareReview {
 
     fn probe_update_program(&mut self, program: &Path, locale: Locale) {
         self.segment = Some(SoftwareSegment::Updates);
-        self.items.clear();
+        self.clear_items();
         self.pending = None;
         self.source = ReviewSource::None;
         let line = match plan_software_update(
@@ -1214,7 +1351,7 @@ impl SoftwareReview {
 
     fn startup_missing(&mut self, locale: Locale) {
         self.segment = Some(SoftwareSegment::Startup);
-        self.items.clear();
+        self.clear_items();
         self.pending = None;
         self.source = ReviewSource::None;
         let missing = std::env::temp_dir().join("devsweep-gpui-startup-hive-missing.json");
@@ -1228,7 +1365,7 @@ impl SoftwareReview {
     fn mark_empty(&mut self, segment: SoftwareSegment, locale: Locale) {
         self.segment = Some(segment);
         self.source = ReviewSource::None;
-        self.items.clear();
+        self.clear_items();
         self.pending = None;
         self.lines = vec![
             copy::software_empty_title(locale).to_string(),
@@ -1236,43 +1373,47 @@ impl SoftwareReview {
         ];
     }
 
+    fn clear_items(&mut self) {
+        self.items.clear();
+        self.positions.clear();
+        self.selected_updates.clear();
+    }
+
     fn rebuild_items(&mut self, locale: Locale) {
         self.selected_updates.clear();
         self.related = None;
         let last = copy::workbench_not_run(locale).to_string();
         self.items = match &self.source {
-            ReviewSource::Inventory { inventory, .. } => inventory_items(inventory, &last, locale),
+            ReviewSource::Inventory { snapshots, .. } => {
+                inventory_items(&snapshots[0], 0, &last, locale)
+            }
             ReviewSource::Updates { rows, .. } => update_items(rows, &last),
             ReviewSource::Hive { path } => hive_items(path, locale, &last),
             ReviewSource::Startup { list } => startup_items(list, &last),
             ReviewSource::None => Vec::new(),
         };
+        self.positions = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.id.clone(), index))
+            .collect();
         self.lines = self.summary_lines(locale);
     }
 
     fn summary_lines(&self, locale: Locale) -> Vec<String> {
         match &self.source {
-            ReviewSource::Inventory { inventory, .. } => {
-                let selectable = inventory
-                    .entries
-                    .iter()
-                    .filter(|entry| entry.eligibility.is_selectable())
-                    .count();
-                let manual = inventory.entries.len().saturating_sub(selectable);
-                let hidden: u32 = inventory
-                    .sources
-                    .iter()
+            ReviewSource::Inventory { snapshots, .. } => {
+                let selectable = self.items.iter().filter(|item| item.selectable).count();
+                let manual = self.items.len() - selectable;
+                let sources = snapshots.iter().flat_map(|snapshot| &snapshot.sources);
+                let hidden: u32 = sources
+                    .clone()
                     .map(|s| s.sparse_msix_external_content)
                     .sum();
-                let (available, partial, permission, unsupported) =
-                    source_counts(&inventory.sources);
+                let (available, partial, permission, unsupported) = source_counts(sources);
                 let mut lines = vec![
-                    copy::software_inventory_summary(
-                        locale,
-                        inventory.entries.len(),
-                        selectable,
-                        manual,
-                    ),
+                    copy::software_inventory_summary(locale, self.items.len(), selectable, manual),
                     copy::software_sources_summary(
                         locale,
                         available,
@@ -1287,7 +1428,18 @@ impl SoftwareReview {
                         Locale::ZhCn => format!("已隐藏的外部内容软件包：{hidden}"),
                     });
                 }
-                if inventory.entries.is_empty() {
+                if self.incomplete() {
+                    lines.insert(
+                        0,
+                        copy::pick(
+                            locale,
+                            "Some software sources could not be read. Refresh to try again.",
+                            "部分软件来源无法读取，请刷新重试。",
+                        )
+                        .into(),
+                    );
+                    lines.extend(self.failed_sources.iter().cloned());
+                } else if self.items.is_empty() && !self.loading {
                     lines.push(copy::software_empty_title(locale).to_string());
                 }
                 lines
@@ -1307,7 +1459,33 @@ impl SoftwareReview {
             }
             ReviewSource::Hive { .. } | ReviewSource::Startup { .. } => {
                 let mut lines = vec![copy::software_startup_title(locale).to_string()];
-                if self.items.is_empty() {
+                if let ReviewSource::Startup { list } = &self.source {
+                    for source in list
+                        .sources
+                        .iter()
+                        .filter(|s| s.state != SoftwareSourceState::Available)
+                    {
+                        lines.push(format!(
+                            "{}: {} ({})",
+                            copy::startup_location_label(locale, location_token(source.location)),
+                            match source.state {
+                                SoftwareSourceState::Permission => copy::pick(
+                                    locale,
+                                    "Could not read this source without permission",
+                                    "无权限读取此来源"
+                                ),
+                                SoftwareSourceState::Unsupported =>
+                                    copy::pick(locale, "Unsupported source", "不支持此来源"),
+                                _ => copy::pick(locale, "Incomplete source", "来源不完整"),
+                            },
+                            source
+                                .reason_code
+                                .as_deref()
+                                .unwrap_or("startup_source_unavailable")
+                        ));
+                    }
+                }
+                if self.items.is_empty() && !self.incomplete() {
                     lines.push(copy::software_startup_empty(locale).to_string());
                 }
                 if self
@@ -1347,10 +1525,10 @@ impl SoftwareReview {
         if self.query.is_empty() {
             return true;
         }
-        if let (Some(index), ReviewSource::Inventory { inventory, .. }) =
+        if let (Some((source, index)), ReviewSource::Inventory { snapshots, .. }) =
             (item.inventory_index, &self.source)
         {
-            return inventory
+            return snapshots[source]
                 .entries
                 .get(index)
                 .is_some_and(|entry| entry.matches_search(&self.query));
@@ -1362,6 +1540,7 @@ impl SoftwareReview {
                 item.name.as_str(),
                 item.source.as_str(),
                 item.version.as_str(),
+                item.installed_version.as_deref().unwrap_or_default(),
                 item.publisher.as_deref().unwrap_or_default(),
             ],
         )
@@ -1370,6 +1549,7 @@ impl SoftwareReview {
 
 fn inventory_items(
     inventory: &SoftwareInventoryV1,
+    source: usize,
     last: &str,
     locale: Locale,
 ) -> Vec<SoftwareItem> {
@@ -1385,7 +1565,7 @@ fn inventory_items(
                 eligibility_token(entry.eligibility.reason).to_string()
             };
             SoftwareItem {
-                inventory_index: Some(index),
+                inventory_index: Some((source, index)),
                 id: entry.id.clone(),
                 name: entry
                     .display_name
@@ -1421,16 +1601,29 @@ fn inventory_items(
 }
 
 fn update_items(rows: &[SoftwareUpdateRowV1], last: &str) -> Vec<SoftwareItem> {
+    let mut counts = HashMap::with_capacity(rows.len());
+    for row in rows {
+        *counts.entry(&row.id).or_insert(0usize) += 1;
+    }
     rows.iter()
         .map(|row| SoftwareItem {
             inventory_index: None,
-            id: row.id.clone(),
+            id: if counts[&row.id] == 1 {
+                row.id.clone()
+            } else {
+                format!(
+                    "{} | {} | {} → {} | {}",
+                    row.id, row.source, row.installed_version, row.available_version, row.name
+                )
+            },
             name: row.name.clone(),
             identity: row.id.clone(),
             count: row.matched_software_ids.len() as u64,
             source: row.source.clone(),
             version: row.available_version.clone(),
-            permission: if row.name_truncated {
+            permission: if counts[&row.id] > 1 {
+                "ambiguous_package".into()
+            } else if row.name_truncated {
                 "truncated".to_string()
             } else {
                 "review".to_string()
@@ -1590,7 +1783,9 @@ fn source_skip(entry: &SoftwareEntryV1, sources: &[SoftwareSourceEvidence]) -> S
         .unwrap_or_else(|| "none".to_string())
 }
 
-fn source_counts(sources: &[SoftwareSourceEvidence]) -> (usize, usize, usize, usize) {
+fn source_counts<'a>(
+    sources: impl Iterator<Item = &'a SoftwareSourceEvidence>,
+) -> (usize, usize, usize, usize) {
     let mut available = 0;
     let mut partial = 0;
     let mut permission = 0;
@@ -2009,7 +2204,6 @@ mod tests {
         for expected in [
             SoftwareSort::Source,
             SoftwareSort::Version,
-            SoftwareSort::Size,
             SoftwareSort::Name,
         ] {
             review.cycle_sort();
@@ -2100,7 +2294,7 @@ mod tests {
         let supplied = review
             .begin_related(&id, Locale::ZhCn)
             .expect("read-only preview of manual entry");
-        assert_eq!(supplied, expected);
+        assert_eq!(*supplied, expected);
         assert!(review.pending_id().is_none());
         assert_eq!(review.executor_calls(), 0);
         assert!(!review.lines().join(" ").contains("sha256:"));

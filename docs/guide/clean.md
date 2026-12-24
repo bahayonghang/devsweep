@@ -80,6 +80,21 @@ confirm the combined scan. **Global caches** also needs confirmation. Consent
 is for one scan: rescanning **All** returns to projects only. Neither option
 includes **Downloads**. AI tools are a separate view, not part of any scope.
 
+### AI tools on desktop
+
+The desktop app never substitutes a personal profile. To use this view, set
+`DEVSWEEP_AI_REVIEW_HOME` before launch to an existing absolute folder under the
+system temporary directory. One directory name beneath that root must begin with
+`devsweep-gpui-c11-`. Use synthetic data, not links or a copy of your profile.
+If the setting is missing or refused, the page explains why Scan is disabled.
+
+Select a provider and scan. **Select matches** and **Clear matches** affect
+eligible rows across every page of the filtered category. **All selected** also
+shows items hidden by the search or in other categories. **Preview category**
+checks every selected path in the current category, including hidden matches.
+Review the paths and digest before you confirm. Changing the selection requires
+a fresh preview. A recovery plan does not restore files.
+
 ## Browse desktop review and results
 
 Each page shows up to 48 matches. For example, the last page of 100 items shows **97–100 / 100**. Use **Previous** and **Next**, or press `Page Up` and `Page Down`. `Alt+↑` and `Alt+↓` move one row, including across page boundaries. `Alt+Home` and `Alt+End` jump to the first and last match.

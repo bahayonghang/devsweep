@@ -1,0 +1,203 @@
+//! Ignored Windows test only. The driver releases paused workers via files
+//! outside the snapshot. There is no path from this executor to system trash.
+use super::*;
+use std::{
+    env, fs,
+    time::{Duration, Instant},
+};
+
+fn wait_for_driver(control: &Path, stage: &str, cancel: Option<&FlagCancelObserver>) {
+    let start = Instant::now();
+    fs::write(control.join(format!("{stage}.ready")), b"waiting").unwrap();
+    let release = control.join(format!("{stage}.go"));
+    while !release.exists() && !cancel.is_some_and(|flag| flag.is_cancel_requested()) {
+        assert!(
+            start.elapsed() < Duration::from_secs(180),
+            "driver did not release {stage}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    eprintln!("{stage} wait_ms={}", start.elapsed().as_millis());
+}
+
+fn sample(session: &mut Session, root: &Path, scene: &str) -> u32 {
+    fs::create_dir(root).unwrap();
+    fs::write(root.join("sample.bin"), b"confirmed sample").unwrap();
+    fs::write(root.join("other.bin"), b"other").unwrap();
+    fs::create_dir(root.join("folder")).unwrap();
+    fs::write(root.join("folder/inside.bin"), b"inside").unwrap();
+    fs::create_dir(root.join("node_modules")).unwrap();
+    fs::write(root.join("node_modules/module.js"), b"cache").unwrap();
+    session.show_mode(Mode::Analyze);
+    session.offer_analyze_roots(&[root.to_owned()]);
+    assert!(session.analyze_open_listed(0));
+    let window = session.analyze_window().unwrap();
+    let find = |name| {
+        window
+            .snapshot()
+            .nodes
+            .iter()
+            .find(|node| node.name == name)
+            .unwrap()
+            .id
+    };
+    let file = find("sample.bin");
+    let cache = find("node_modules");
+    eprintln!(
+        "sample={file} folder={} other={} cache={cache}",
+        find("folder"),
+        find("other.bin")
+    );
+    // The cache was not Clean-owned at scan time. Make the live check discover it.
+    fs::write(root.join("package.json"), b"{}").unwrap();
+    if matches!(scene, "mixed" | "refused") {
+        session.analyze_mark(cache, false);
+    }
+    if matches!(scene, "mixed" | "single") {
+        session.analyze_mark(file, false);
+    }
+    assert!(session.analyze_window().unwrap().board().checked_count() > 0);
+    file
+}
+
+fn counting_executor(dispatch: impl Fn(&[u32]) + Send + Sync + 'static) -> TestExecutor {
+    Arc::new(move |plan, digest, cancel| {
+        let live = devsweep_core::analysis::preview_analyze_trash_plan(plan)?;
+        if live.digest != digest {
+            return Err(AnalyzeSavedError::StaleConfirmation);
+        }
+        if cancel.is_cancel_requested() {
+            return Err(AnalyzeSavedError::Canceled);
+        }
+        let moved: Vec<_> = live.items.iter().map(|row| row.node_id).collect();
+        dispatch(&moved);
+        Ok(AnalyzeTrashStrictReportV1 {
+            version: 1,
+            operation_id: plan.operation_id.clone(),
+            moved_node_ids: moved,
+            report: None,
+        })
+    })
+}
+
+#[test]
+fn analyze_mixed_dispatch_rechecks_ownership_and_identifies_only_the_accepted_node() {
+    let root = env::temp_dir().join(format!("devsweep-analyze-recheck-{}", std::process::id()));
+    let mut session = Session::unbacked();
+    let file = sample(&mut session, &root, "mixed");
+    let (sender, calls) = std::sync::mpsc::channel();
+    session.recycle_executor = Some(counting_executor(move |ids| {
+        sender.send(ids.to_vec()).unwrap()
+    }));
+    let preview = |session: &mut Session| {
+        assert!(session.analyze_preview_recycle());
+        let job = session.take_jobs().pop().unwrap();
+        assert!(session.apply_job(job.run()));
+        session.confirmation().unwrap()
+    };
+
+    // Two accepted when checked; ownership appears before confirmation.
+    fs::rename(root.join("package.json"), root.join("inactive")).unwrap();
+    let ticket = preview(&mut session);
+    fs::rename(root.join("inactive"), root.join("package.json")).unwrap();
+    assert!(session.confirm(ticket));
+    let job = session.take_jobs().pop().unwrap();
+    assert!(session.apply_job(job.run()));
+    assert!(calls.try_recv().is_err());
+    assert!(!session.confirm(ticket));
+    assert!(
+        session
+            .analyze_recycle_status()
+            .unwrap()
+            .contains("stale_confirmation")
+    );
+
+    let fresh = preview(&mut session);
+    assert!(session.confirm(fresh));
+    let job = session.take_jobs().pop().unwrap();
+    assert!(session.apply_job(job.run()));
+    assert_eq!(calls.try_recv().unwrap(), [file]);
+    let receipt = session.analyze_recycle_status().unwrap();
+    assert!(
+        receipt.contains(&format!("Moved IDs: #{file}")),
+        "{receipt}"
+    );
+    assert_eq!(
+        fs::read(root.join("sample.bin")).unwrap(),
+        b"confirmed sample"
+    );
+    assert!(root.join("node_modules/module.js").is_file());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "isolated full Analyze window with externally gated checks and counting executor"]
+fn native_analyze_recycle_receipt() {
+    let scene = env::var("DEVSWEEP_NATIVE_ANALYZE_RECEIPT").unwrap();
+    let fields: Vec<_> = scene.split(':').collect();
+    let [language, theme, scale, selection, expected] = fields.as_slice() else {
+        panic!("en|zh:light|dark:100|110|125:single|mixed|refused:0|1")
+    };
+    assert!(matches!(*expected, "0" | "1"));
+    assert!(matches!(*scale, "100" | "110" | "125"));
+    let sandbox = PathBuf::from(env::var_os("DEVSWEEP_ANALYZE_SANDBOX").unwrap());
+    assert!(sandbox.is_absolute() && sandbox.ends_with("devsweep-analyze-isolated"));
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+    ] {
+        assert!(
+            PathBuf::from(env::var_os(key).unwrap()).starts_with(&sandbox),
+            "{key}"
+        );
+    }
+    let control = sandbox.join(format!("receipt-{}", std::process::id()));
+    fs::create_dir(&control).unwrap();
+    let root = control.join("scan");
+    let mut session = Session::unbacked();
+    session.set_locale(match *language {
+        "en" => Locale::En,
+        "zh" => Locale::ZhCn,
+        _ => panic!("language"),
+    });
+    session.set_theme(match *theme {
+        "light" => DesktopTheme::Light,
+        "dark" => DesktopTheme::Dark,
+        _ => panic!("theme"),
+    });
+    session.set_text_scale(scale.parse().unwrap());
+    let file = sample(&mut session, &root, selection);
+    let previews = AtomicUsize::new(0);
+    let gates = control.clone();
+    session.recycle_pause = Some(Arc::new(move |cancel| {
+        let n = previews.fetch_add(1, Ordering::SeqCst) + 1;
+        wait_for_driver(&gates, &format!("preview-{n}"), Some(cancel));
+    }));
+    let (dispatch, calls) = std::sync::mpsc::channel();
+    let gates = control.clone();
+    session.recycle_executor = Some(counting_executor(move |ids| {
+        dispatch.send(ids.to_vec()).unwrap();
+        wait_for_driver(&gates, "execute", None);
+    }));
+    assert!(session.host_executor.is_none());
+    crate::view::run(session);
+    let deliveries: Vec<_> = calls.try_iter().collect();
+    eprintln!("calls={} targets={deliveries:?}", deliveries.len());
+    if *expected == "1" {
+        assert_eq!(deliveries, [vec![file]]);
+    } else {
+        assert!(deliveries.is_empty());
+    }
+    assert_eq!(
+        fs::read(root.join("sample.bin")).unwrap(),
+        b"confirmed sample"
+    );
+    assert_eq!(
+        fs::read(root.join("node_modules/module.js")).unwrap(),
+        b"cache"
+    );
+}

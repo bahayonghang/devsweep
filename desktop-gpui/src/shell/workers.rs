@@ -4,7 +4,7 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-const WORKER_DEADLINE: Duration = Duration::from_secs(30 * 60);
+pub(super) const WORKER_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -13,6 +13,7 @@ pub(super) enum Kind {
     CleanValidation,
     CleanExecute,
     AiScan,
+    AiPreview,
     AiExecute,
     AiRecovery,
     AiRestore,
@@ -28,13 +29,19 @@ pub(super) enum Kind {
     Snapshot,
     Overview,
     Analyze,
+    AnalyzePreview,
+    AnalyzeExecute,
 }
 
 impl Kind {
     fn writes(self) -> bool {
         matches!(
             self,
-            Self::CleanExecute | Self::AiExecute | Self::HostExecute | Self::BatchExecute
+            Self::CleanExecute
+                | Self::AiExecute
+                | Self::HostExecute
+                | Self::BatchExecute
+                | Self::AnalyzeExecute
         )
     }
 }
@@ -52,6 +59,7 @@ impl TaskId {
             CleanScan | CleanExecute | AiScan | AiExecute | AiRecovery | AiRestore => {
                 session.shell.operation_id()
             }
+            AiPreview => session.ai_preview_job,
             CleanRoots => session.root_check,
             CleanValidation => session.clean.validating(),
             Doctor => session.diagnostics_job,
@@ -64,6 +72,8 @@ impl TaskId {
             Snapshot => session.status_job,
             Overview => session.overview_job,
             Analyze => session.analyze_job.as_ref().map(|job| job.0),
+            AnalyzePreview => session.analyze_pending_preview(),
+            AnalyzeExecute => session.recycle_generation(),
         };
         slot == Some(self.generation)
     }
@@ -90,6 +100,8 @@ impl BackgroundJob {
             Self::StatusSnapshot { generation } => (Snapshot, generation),
             Self::AnalyzeOverview { generation } => (Overview, generation),
             Self::AnalyzeScan { generation, .. } => (Analyze, generation),
+            Self::AnalyzePreview(request) => (AnalyzePreview, &request.generation),
+            Self::AnalyzeExecute(execute) => (AnalyzeExecute, &execute.generation),
         };
         TaskId {
             kind,
@@ -99,6 +111,7 @@ impl BackgroundJob {
 
     fn cancel_flag(&self) -> Arc<FlagCancelObserver> {
         match self {
+            Self::AnalyzeExecute(execute) => execute.cancel.clone(),
             Self::HostPreview { cancel, .. }
             | Self::HostExecute { cancel, .. }
             | Self::OptimizeBatch(BatchJob::Execute { cancel, .. })
@@ -192,7 +205,22 @@ impl Session {
                 continue;
             }
             let cancel = job.cancel_flag();
-            self.start_worker(task, cancel, move |cancel| job.run_with_cancel(&cancel));
+            #[cfg(test)]
+            if self.software_fixture {
+                self.start_worker(task, cancel, move |_| software_tests::deliver(job));
+                continue;
+            }
+            #[cfg(all(test, windows))]
+            let pause = self.recycle_pause.clone();
+            self.start_worker(task, cancel, move |cancel| {
+                #[cfg(all(test, windows))]
+                if let Some(pause) = pause
+                    && task.kind == Kind::AnalyzePreview
+                {
+                    pause(&cancel);
+                }
+                job.run_with_cancel(&cancel)
+            });
         }
     }
 
@@ -325,6 +353,8 @@ impl Session {
 
     fn poll_workers(&mut self, now: Instant) -> Poll {
         let mut applied = usize::from(self.sync_clean_progress());
+        applied += usize::from(self.sync_software_progress());
+        applied += usize::from(self.expire_analyze_review(now));
         for index in (0..self.workers.running.len()).rev() {
             let worker = &self.workers.running[index];
             if worker.handle.is_finished() {
@@ -442,8 +472,11 @@ impl Session {
                 result: Err(BatchError::Worker(fault)),
             },
             SoftwareHost => {
+                self.sync_software_progress();
+                self.software_progress = None;
                 self.software_job = None;
                 self.software_review.host_load_failed(message);
+                self.finish_software_refresh(false);
                 return;
             }
             Icons(cache) => {
@@ -470,10 +503,37 @@ impl Session {
                 self.overview_failure = Some(fault);
                 return;
             }
+            AnalyzeExecute => {
+                self.recycle_fault(fault);
+                return;
+            }
+            AnalyzePreview => {
+                if let Some(window) = self.analyze_window.as_mut() {
+                    window.preview_failed(message);
+                }
+                return;
+            }
             Analyze => JobResult::AnalyzeScan {
                 generation,
                 result: Err(fault.code().into()),
             },
+            AiPreview => {
+                self.clean_ai.on_preview_result(Err(AiError {
+                    exit: if matches!(fault, Fault::Canceled) {
+                        AiExit::Canceled
+                    } else {
+                        AiExit::Failed
+                    },
+                    code: fault.code(),
+                    message: message.into(),
+                }));
+                if matches!(fault, Fault::NotStarted) {
+                    self.clean_ai
+                        .set_notice(Some(CleanOutcomeNotice::NotStarted));
+                }
+                self.finish_clean(generation);
+                return;
+            }
             CleanScan | CleanExecute | AiScan | AiExecute | AiRecovery | AiRestore => {
                 if task.kind.writes() {
                     let domain = if task.kind == AiExecute {

@@ -53,9 +53,8 @@ pub(super) fn install(main: WindowHandle<ShellView>, cx: &mut App) {
             .is_some_and(|p| p.window_id() == id)
         {
             cx.global_mut::<Runtime>().panel = None;
-            let _ = main.update(cx, |shell, _, cx| {
+            let _ = main.update(cx, |shell, _, _| {
                 shell.session.status_set_tray_visible(false);
-                cx.notify();
             });
         }
     })
@@ -68,11 +67,21 @@ pub(super) fn install(main: WindowHandle<ShellView>, cx: &mut App) {
     .detach();
 }
 
+/// The only live reader may be the popup. Do not invalidate the main
+/// window just to wake an observer in another window.
+pub(super) fn refresh(cx: &mut App) {
+    if let Some(panel) = cx.try_global::<Runtime>().and_then(|runtime| runtime.panel) {
+        let _ = panel.update(cx, |_, _, cx| cx.notify());
+    }
+}
+
 fn event_received(event: Event, cx: &mut App) {
     let runtime = cx.global::<Runtime>();
     let main = runtime.main;
     let panel = runtime.panel;
     match event {
+        #[cfg(test)]
+        Event::Receipt(command) => receipt::control(command, main, cx),
         Event::Toggle(anchor) => {
             if let Some(panel) = panel {
                 let _ = panel.update(cx, |_, window, _| window.remove_window());
@@ -80,13 +89,15 @@ fn event_received(event: Event, cx: &mut App) {
                 open_panel(main, anchor, cx);
             }
         }
-        Event::Open | Event::Awake => {
+        Event::Open | Event::Status | Event::Awake => {
             runtime.tray.set_tucked(false);
             let _ = main.update(cx, |shell, window, cx| {
                 tray::restore(window);
                 window.activate_window();
-                if matches!(event, Event::Awake) {
+                if matches!(event, Event::Status | Event::Awake) {
                     shell.session.show_mode(Mode::Status);
+                }
+                if matches!(event, Event::Awake) {
                     shell.session.keep_awake_preview_toggle();
                 }
                 cx.notify();
@@ -119,13 +130,17 @@ fn event_received(event: Event, cx: &mut App) {
             let _ = main.update(cx, |shell, window, cx| {
                 let selected = shell.session.shell().mode() == Mode::Status
                     && shell.session.shell().surface() == Surface::Mode;
-                shell
-                    .session
-                    .status_set_main_visible(selected && tray::main_visible(window));
+                let visible = selected && tray::main_visible(window);
+                if visible == shell.session.status_main_visible() {
+                    return;
+                }
+                shell.session.status_set_main_visible(visible);
                 if let Some(gen_id) = shell.session.take_status_poll_request() {
                     shell.start_status_poll(gen_id, cx);
                 }
-                cx.notify();
+                if visible {
+                    cx.notify();
+                }
             });
         }
     }
@@ -178,9 +193,9 @@ fn open_panel(main: WindowHandle<ShellView>, anchor: POINT, cx: &mut App) {
         if let Some(gen_id) = shell.session.take_status_poll_request() {
             shell.start_status_poll(gen_id, cx);
         }
-        cx.notify();
     });
     let _ = panel.update(cx, |_, window, cx| {
+        cx.notify();
         tray::place_panel(window, anchor);
         window.activate_window();
         cx.spawn(async move |this, cx| {
@@ -239,7 +254,8 @@ impl Render for Panel {
                 .items_center()
                 .justify_between()
                 .gap(ui::SPACE_1)
-                .child(div().flex_1().min_w_0().truncate().child(label))
+                .flex_shrink_0()
+                .child(div().flex_1().min_w_0().child(label))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -247,45 +263,70 @@ impl Render for Panel {
                         .child(value),
                 )
         };
-        if let Some(snapshot) = shell.session.status_snapshot() {
-            let page_status::TrayReadings {
-                health,
-                machine: identity,
-                metrics,
-            } = page_status::tray_readings(&t, locale, snapshot);
-            let header = div()
-                .flex()
-                .flex_col()
-                .gap(rems(0.2))
-                .child(caption(copy::pick(locale, "Health evidence", "健康证据")))
-                .child(
-                    div()
-                        .text_size(ui::TYPE_TITLE)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(health),
+        let failed = shell.session.status_live_fault().is_some();
+        if failed || !shell.session.status_received() {
+            let label = if failed {
+                copy::pick(
+                    locale,
+                    "Sampling stopped. Open Status to resume.",
+                    "采样已停止。打开状态页可继续采样。",
                 )
-                .child(
+            } else {
+                copy::pick(locale, "Waiting for a new sample…", "正在等待新样本…")
+            };
+            body = body.child(ui::banner(
+                &t,
+                if failed { Tone::Warning } else { Tone::Info },
+                label,
+            ));
+        }
+        if let Some(snapshot) = shell.session.status_snapshot() {
+            let page_status::TrayReadings { time, metrics } =
+                page_status::tray_readings(&t, locale, snapshot);
+            body = body.child(
+                div()
+                    .id("tray-time")
+                    .role(gpui::Role::Status)
+                    .aria_label(SharedString::from(time.clone()))
+                    .accessibility_id("tray-time")
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(time),
+            );
+            let mut grid = div().flex().flex_col().flex_shrink_0().gap(ui::SPACE_1);
+            let mut cells = metrics
+                .into_iter()
+                .enumerate()
+                .map(|(index, (label, value, warn))| {
+                    let id = SharedString::from(format!("tray-metric-{index}"));
                     div()
-                        .text_size(ui::TYPE_META)
-                        .text_color(rgb(t.muted))
-                        .child(identity.join(" · ")),
+                        .id(ElementId::Name(id.clone()))
+                        .accessibility_id(id)
+                        .role(gpui::Role::Group)
+                        .aria_label(SharedString::from(format!("{label} {value}")))
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .rounded(ui::RADIUS_ITEM)
+                        .bg(t.well.color())
+                        .p(ui::SPACE_1)
+                        .when(t.high_contrast, |d| d.border_1().border_color(rgb(t.ink)))
+                        .child(caption(label))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(if warn { t.warning } else { t.ink }))
+                                .child(value),
+                        )
+                });
+            for _ in 0..2 {
+                grid = grid.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(ui::SPACE_1)
+                        .children(cells.by_ref().take(2)),
                 );
-            body = body.child(header);
-            let mut grid = div().flex().flex_col().gap(rems(0.25));
-            for pair in metrics.chunks(2) {
-                grid = grid.child(div().flex().flex_row().gap(rems(0.25)).children(
-                    pair.iter().map(|(label, value)| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .rounded(ui::RADIUS_ITEM)
-                            .bg(t.well.color())
-                            .px(ui::SPACE_1)
-                            .py(rems(0.25))
-                            .child(caption(label))
-                            .child(div().truncate().child(value.clone()))
-                    }),
-                ));
             }
             let processes = crate::status_panel::sorted_processes(
                 snapshot,
@@ -295,51 +336,48 @@ impl Render for Panel {
             let mut list = div()
                 .flex()
                 .flex_col()
-                .gap(rems(0.15))
+                .flex_shrink_0()
+                .gap(ui::SPACE_1)
                 .child(caption(copy::pick(
                     locale,
-                    "Top processes by CPU (% of one core)",
-                    "CPU 占用最高的进程（按单核计）",
+                    "Top CPU samples · % of one core",
+                    "CPU 占用最高的采样进程 · 按单核计",
                 )));
             if processes.is_empty() {
                 list = list.child(ui::muted(
                     &t,
-                    copy::pick(locale, "No process readings", "暂无进程读数"),
+                    copy::pick(locale, "No current process readings", "无当前进程读数"),
                 ));
             }
-            for process in processes.into_iter().take(5) {
+            for process in processes.into_iter().take(3) {
                 list = list.child(row(
-                    match process.sustained_cpu_since_unix_ms {
-                        Some(since) => format!(
-                            "{} · {}",
-                            process.name,
-                            crate::status_panel::sustained_cpu_label(
-                                since,
-                                snapshot.sampled_at_unix_ms,
-                                locale
-                            )
-                        ),
-                        None => process.name.clone(),
-                    },
+                    process.name.clone(),
                     format!(
-                        "{:.1}%",
+                        "PID {} · {:.1}%",
+                        process.pid,
                         process.cpu_basis_points_of_one_logical_core as f32 / 100.
                     ),
                 ));
+                if let Some(since) = process.sustained_cpu_since_unix_ms {
+                    list = list.child(
+                        div()
+                            .text_size(ui::TYPE_META)
+                            .text_color(rgb(t.warning))
+                            .child(crate::status_panel::sustained_cpu_label(
+                                since,
+                                snapshot.sampled_at_unix_ms,
+                                locale,
+                            )),
+                    );
+                }
             }
             body = body.child(grid).child(list);
-        } else {
-            let label = if shell.session.status_live_fault().is_some() {
-                copy::pick(locale, "Live readings unavailable", "实时读数不可用")
-            } else {
-                copy::pick(locale, "Waiting for readings…", "等待读数…")
-            };
-            body = body.child(ui::muted(&t, label));
         }
         let mut history = div()
             .flex()
             .flex_col()
-            .gap(rems(0.15))
+            .flex_shrink_0()
+            .gap(ui::SPACE_1)
             .child(caption(copy::pick(locale, "Activity totals", "操作累计")));
         if let Some(Some(totals)) = self.totals {
             let minimum = |value: String, lower| {
@@ -393,21 +431,53 @@ impl Render for Panel {
                 },
             ));
         }
-        let awake = ui::button(
-            &t,
-            "tray-awake",
-            copy::pick(locale, "Keep awake…", "保持唤醒…"),
-            if shell.session.host_action_busy() {
-                ButtonKind::Disabled
-            } else {
-                ButtonKind::Secondary
-            },
-        )
-        .on_click(|_, _, cx| cx.global::<Runtime>().tray.emit(Event::Awake));
+        let action = |id: &'static str, label: &'static str, event: Event, enabled: bool| {
+            ui::button(
+                &t,
+                id,
+                label,
+                if enabled {
+                    ButtonKind::Secondary
+                } else {
+                    ButtonKind::Disabled
+                },
+            )
+            .accessibility_id(id)
+            .when(enabled, |button| {
+                button
+                    .on_click(move |_, _, cx| cx.global::<Runtime>().tray.emit(event))
+                    .on_a11y_action(gpui::AccessibleAction::Click, move |_, _, cx| {
+                        cx.global::<Runtime>().tray.emit(event)
+                    })
+            })
+        };
+        let actions = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .flex_shrink_0()
+            .gap(ui::SPACE_1)
+            .p(ui::SPACE_2)
+            .child(action(
+                "tray-status",
+                copy::pick(locale, "Open Status", "打开状态"),
+                Event::Status,
+                true,
+            ))
+            .when(shell.session.keep_awake_available(), |d| {
+                d.child(action(
+                    "tray-awake",
+                    copy::pick(locale, "Keep awake…", "保持唤醒…"),
+                    Event::Awake,
+                    !shell.session.host_action_busy(),
+                ))
+            });
         div()
             .id("tray-panel")
             .track_focus(&self.focus)
             .on_action(|_: &Back, window, _| window.remove_window())
+            .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrevControl, window, cx| window.focus_prev(cx))
             .role(gpui::Role::Group)
             .aria_label(copy::pick(locale, "DevSweep status", "DevSweep 状态"))
             .flex()
@@ -416,13 +486,10 @@ impl Render for Panel {
             .bg(t.sheet_solid.color())
             .text_color(rgb(t.ink))
             .text_size(ui::TYPE_BODY)
-            .font_family(ui::FONT_FAMILY)
-            .child(
-                body.child(history)
-                    .when(shell.session.keep_awake_available(), |node| {
-                        node.child(awake)
-                    }),
-            )
+            .font_family(shell.display_family())
+            .font_features(ui::tabular_numerals())
+            .child(body.child(history))
+            .child(actions)
     }
 }
 

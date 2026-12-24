@@ -20,7 +20,7 @@ use devsweep_core::{
         AiRecoveryListV1, AiScanRequest, execute_ai, plan_ai, preview_ai, recovery_list,
         restore_plan, scan_ai,
     },
-    execution::{SystemTrashRunner, TrashRunner, confirmation_digest},
+    execution::{TrashRunner, confirmation_digest},
     model::{ScanCoverageScope, ScanReport, Scope, TargetId, UntrustedPlan},
     plan::{ValidatedPlan, validate_plan},
     process::CancelObserver,
@@ -129,41 +129,6 @@ pub struct AiPreviewDigest {
     pub digest: String,
 }
 
-/// One provider home from the shared core resolver.
-///
-/// This wraps the shared core default-home resolver; it never invents a path
-/// and it never reads the environment itself. `userprofile` stands in for
-/// `USERPROFILE` (or `HOME`) and `appdata` for `APPDATA`, so an isolated test
-/// environment resolves the same way the production environment does.
-pub fn ai_provider_home(
-    provider: AiProvider,
-    userprofile: Option<&Path>,
-    appdata: Option<&Path>,
-    local: Option<&Path>,
-) -> Option<PathBuf> {
-    devsweep_core::ai::default_home_path_with_local(provider, userprofile, appdata, local)
-}
-
-/// Production path the window must not scan.
-///
-/// Reads `USERPROFILE` (falling back to `HOME`) and `APPDATA`, then delegates
-/// to [`ai_provider_home`]. The Clean AI button does not call this. A test may
-/// compare it to prove the window left the real profile unread.
-#[allow(dead_code)]
-pub fn ai_provider_home_from_env(provider: AiProvider) -> Option<PathBuf> {
-    let userprofile = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from);
-    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    ai_provider_home(
-        provider,
-        userprofile.as_deref(),
-        appdata.as_deref(),
-        local.as_deref(),
-    )
-}
-
 /// Why an explicit AI review home was refused. A refusal never falls back to
 /// `USERPROFILE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,12 +152,14 @@ pub enum ExplicitAiHome {
     Refused(ExplicitAiHomeRefusal),
 }
 
+#[cfg(not(test))]
 const AI_REVIEW_HOME_ENV: &str = "DEVSWEEP_AI_REVIEW_HOME";
 const AI_REVIEW_HOME_PREFIX: &str = "devsweep-gpui-c11-";
 
 /// Reads `DEVSWEEP_AI_REVIEW_HOME`. Unset is not a real profile. A set value
 /// is accepted only when it is an absolute directory under the temp root whose
 /// path contains the isolated-fixture prefix.
+#[cfg(not(test))]
 pub fn explicit_ai_review_home() -> ExplicitAiHome {
     classify_explicit_ai_review_home(
         std::env::var_os(AI_REVIEW_HOME_ENV).as_deref(),
@@ -215,10 +182,31 @@ pub fn classify_explicit_ai_review_home(
     if !path.is_absolute() {
         return ExplicitAiHome::Refused(ExplicitAiHomeRefusal::NotAbsolute);
     }
-    if !path.starts_with(temp) {
-        return ExplicitAiHome::Refused(ExplicitAiHomeRefusal::OutsideTemp);
+    use ExplicitAiHomeRefusal as Reason;
+    // Core plans normalize Windows paths to lower case and forward slashes.
+    // Compare components, never string prefixes such as Temp and Temp-other.
+    let mut parts = path.iter();
+    for expected in temp {
+        if !parts.next().is_some_and(|actual| {
+            actual == expected || cfg!(windows) && actual.eq_ignore_ascii_case(expected)
+        }) {
+            return ExplicitAiHome::Refused(Reason::OutsideTemp);
+        }
     }
-    let prefixed = path.components().any(|component| {
+    let relative = parts.as_path();
+    // Check the spelling before probing anything. In particular, never stat
+    // the target of a '..' escape or accept a prefix inherited from TEMP.
+    if relative.components().any(|part| {
+        !matches!(part, std::path::Component::Normal(_))
+            || cfg!(windows)
+                && part
+                    .as_os_str()
+                    .to_str()
+                    .is_none_or(|s| s.ends_with(['.', ' ']) || s.contains(':'))
+    }) {
+        return ExplicitAiHome::Refused(Reason::OutsideTemp);
+    }
+    let prefixed = relative.components().any(|component| {
         component
             .as_os_str()
             .to_str()
@@ -227,10 +215,47 @@ pub fn classify_explicit_ai_review_home(
     if !prefixed {
         return ExplicitAiHome::Refused(ExplicitAiHomeRefusal::MissingPrefix);
     }
-    if !path.is_dir() {
-        return ExplicitAiHome::Refused(ExplicitAiHomeRefusal::NotADirectory);
+    // Stop at the first link, including a Windows directory junction. A
+    // canonicalize of the entire path would already follow it.
+    let mut cursor = temp.to_owned();
+    for part in relative {
+        cursor.push(part);
+        let Ok(meta) = std::fs::symlink_metadata(&cursor) else {
+            return ExplicitAiHome::Refused(Reason::NotADirectory);
+        };
+        if linked(&meta) {
+            return ExplicitAiHome::Refused(Reason::OutsideTemp);
+        }
+        if !meta.is_dir() {
+            return ExplicitAiHome::Refused(Reason::NotADirectory);
+        }
     }
     ExplicitAiHome::Isolated(path)
+}
+
+fn linked(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+    #[cfg(not(windows))]
+    meta.file_type().is_symlink()
+}
+
+/// Check again at each worker boundary, not only when the page opened.
+pub(crate) fn require_isolated_home(home: &Path) -> std::result::Result<(), AiError> {
+    if !matches!(
+        classify_explicit_ai_review_home(Some(home.as_os_str()), &std::env::temp_dir()),
+        ExplicitAiHome::Isolated(_)
+    ) {
+        return Err(AiError {
+            exit: devsweep_core::ai::AiExit::Unavailable,
+            code: "source_unavailable",
+            message: "The isolated AI folder is no longer available.".into(),
+        });
+    }
+    Ok(())
 }
 
 /// Scan one explicit AI provider home. Never falls back to a production
@@ -240,6 +265,7 @@ pub fn ai_scan_home(
     home: &Path,
     cancel: &dyn CancelObserver,
 ) -> std::result::Result<AiObservationV1, AiError> {
+    require_isolated_home(home)?;
     scan_ai(
         &AiScanRequest {
             provider: Some(provider),
@@ -262,6 +288,7 @@ pub fn ai_plan(
 /// The shell does not hash locally. This does not mutate the home and does not
 /// move files to the Recycle Bin.
 pub fn ai_preview_digest(plan: &AiPlanV1) -> Result<AiPreviewDigest> {
+    require_isolated_home(Path::new(&plan.home))?;
     let preview = preview_ai(plan)?;
     if !preview.digest.starts_with("sha256:") {
         bail!("AI preview digest is missing the sha256: prefix");
@@ -273,11 +300,13 @@ pub fn ai_preview_digest(plan: &AiPlanV1) -> Result<AiPreviewDigest> {
 
 /// Recovery bundles under an isolated AI home. Does not restore files.
 pub fn ai_recovery_list(home: impl AsRef<Path>) -> Result<AiRecoveryListV1> {
+    require_isolated_home(home.as_ref())?;
     Ok(recovery_list(home.as_ref())?)
 }
 
 /// Restore plan for one recovery bundle. Does not copy payload bytes.
 pub fn ai_restore_plan(home: impl AsRef<Path>, bundle_id: &str) -> Result<AiPlanV1> {
+    require_isolated_home(home.as_ref())?;
     Ok(restore_plan(home.as_ref(), bundle_id)?)
 }
 
@@ -293,6 +322,7 @@ pub fn ai_execute(
     cancel: &dyn CancelObserver,
     trash: &dyn TrashRunner,
 ) -> Result<AiExecuteReportV1> {
+    require_isolated_home(Path::new(&plan.home))?;
     Ok(execute_ai(plan, preview_digest, confirmed, cancel, trash)?)
 }
 
@@ -301,23 +331,24 @@ pub fn ai_execute(
 /// This is the only entry that owns the real move, and only the shell's
 /// confirmed user action reaches it. A stale digest or a missing confirmation
 /// returns before the runner is touched.
+#[cfg(not(test))]
 pub fn ai_execute_production(
     plan: &AiPlanV1,
     preview_digest: &str,
     confirmed: bool,
     cancel: &dyn CancelObserver,
 ) -> Result<AiExecuteReportV1> {
-    Ok(execute_ai(
+    ai_execute(
         plan,
         preview_digest,
         confirmed,
         cancel,
-        &SystemTrashRunner,
-    )?)
+        &devsweep_core::execution::SystemTrashRunner,
+    )
 }
 
 #[cfg(test)]
-pub(crate) use tests::{IsolatedRenameTrash, cleanup, isolated_pytest_project};
+pub(crate) use tests::{RecordingAiTrash, cleanup, isolated_pytest_project};
 
 #[cfg(test)]
 mod tests {
@@ -344,74 +375,56 @@ mod tests {
     use crate::shell::{CleanOutcomeNotice, Mode, Session};
     use crate::view::panel_lines;
 
-    pub(crate) struct IsolatedRenameTrash {
+    pub(crate) struct RecordingAiTrash {
         home: PathBuf,
-        calls: AtomicU64,
+        paths: std::sync::Mutex<Vec<PathBuf>>,
+        wait: Option<(
+            std::sync::mpsc::Sender<()>,
+            std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        )>,
     }
 
-    impl IsolatedRenameTrash {
-        pub(crate) fn new(home: impl Into<PathBuf>) -> Self {
-            let home = home.into();
-            assert!(
-                home.file_name()
-                    .and_then(|value| value.to_str())
-                    .is_some_and(|value| value.starts_with("devsweep-gpui-c11-")),
-                "refusing a trash runner outside the temp prefix"
-            );
+    impl RecordingAiTrash {
+        pub(crate) fn new(home: PathBuf) -> Self {
+            require_isolated_home(&home).unwrap();
             Self {
-                home,
-                calls: AtomicU64::new(0),
+                home: home.canonicalize().unwrap(),
+                paths: Default::default(),
+                wait: None,
             }
         }
 
-        pub(crate) fn call_count(&self) -> u64 {
-            self.calls.load(Ordering::SeqCst)
+        pub(crate) fn pause(
+            mut self,
+            started: std::sync::mpsc::Sender<()>,
+            release: std::sync::mpsc::Receiver<()>,
+        ) -> Self {
+            self.wait = Some((started, std::sync::Mutex::new(release)));
+            self
+        }
+
+        pub(crate) fn call_count(&self) -> usize {
+            self.paths.lock().unwrap().len()
+        }
+
+        pub(crate) fn paths(&self) -> Vec<PathBuf> {
+            self.paths.lock().unwrap().clone()
         }
     }
 
-    impl TrashRunner for IsolatedRenameTrash {
+    impl TrashRunner for RecordingAiTrash {
         fn move_to_trash(&self, path: &Path) -> anyhow::Result<()> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            if !path_is_inside_temp_home(path, &self.home) {
-                anyhow::bail!("refusing a trash path outside the temp home");
+            let path = path.canonicalize()?;
+            let relative = path.strip_prefix(&self.home)?;
+            self.paths.lock().unwrap().push(relative.to_owned());
+            if let Some((started, release)) = &self.wait {
+                started.send(())?;
+                release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5))?;
             }
-            let name = path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .ok_or_else(|| anyhow::anyhow!("trash path is missing a file name"))?;
-            let dest = path.with_file_name(format!("{name}.trashed-by-test"));
-            if !path_is_inside_temp_home(&dest, &self.home) {
-                anyhow::bail!("refusing a trash destination outside the temp home");
-            }
-            fs::rename(path, dest)?;
             Ok(())
-        }
-    }
-
-    fn path_is_inside_temp_home(path: &Path, home: &Path) -> bool {
-        let isolated = home
-            .file_name()
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| value.starts_with("devsweep-gpui-c11-"));
-        if !isolated {
-            return false;
-        }
-        if path.starts_with(home) {
-            return true;
-        }
-        // The trash destination does not exist yet, so canonicalizing the
-        // whole path fails. Resolve the canonical parent and keep the final
-        // name, which is what `fs::rename` will address.
-        let canonical = |value: &Path| -> Option<PathBuf> {
-            if let Ok(resolved) = fs::canonicalize(value) {
-                return Some(resolved);
-            }
-            let parent = fs::canonicalize(value.parent()?).ok()?;
-            Some(parent.join(value.file_name()?))
-        };
-        match (canonical(path), canonical(home)) {
-            (Some(path), Some(home)) => path.starts_with(home),
-            _ => false,
         }
     }
 
@@ -459,7 +472,7 @@ mod tests {
             classify_explicit_ai_review_home(None, &temp),
             ExplicitAiHome::Unset
         );
-        let real = PathBuf::from(r"C:\Users\lyh\.codex");
+        let real = temp.parent().unwrap().join("synthetic-profile");
         assert_eq!(
             classify_explicit_ai_review_home(Some(real.as_os_str()), &temp),
             ExplicitAiHome::Refused(ExplicitAiHomeRefusal::OutsideTemp)
@@ -472,6 +485,19 @@ mod tests {
         let isolated = temp.join(format!("devsweep-gpui-c11-explicit-{}", std::process::id()));
         let _ = fs::remove_dir_all(&isolated);
         fs::create_dir_all(&isolated).unwrap();
+        for (path, reason) in [
+            (PathBuf::new(), ExplicitAiHomeRefusal::Empty),
+            (
+                PathBuf::from("devsweep-gpui-c11-relative"),
+                ExplicitAiHomeRefusal::NotAbsolute,
+            ),
+            (isolated.join(".."), ExplicitAiHomeRefusal::OutsideTemp),
+        ] {
+            assert_eq!(
+                classify_explicit_ai_review_home(Some(path.as_os_str()), &temp),
+                ExplicitAiHome::Refused(reason)
+            );
+        }
         assert_eq!(
             classify_explicit_ai_review_home(Some(isolated.as_os_str()), &temp),
             ExplicitAiHome::Isolated(isolated.clone())
@@ -864,7 +890,7 @@ mod tests {
         let gpui_preview = ai_preview_digest(&plan).expect("GPUI AI preview");
         assert_eq!(gpui_preview.digest, preview.digest);
 
-        let trash = IsolatedRenameTrash::new(PathBuf::from(&plan.home));
+        let trash = RecordingAiTrash::new(PathBuf::from(&plan.home));
         let wrong_digest = format!("sha256:{}", "0".repeat(64));
         assert_ne!(wrong_digest, preview.digest);
         ai_execute(&plan, &wrong_digest, true, &cancel, &trash)
@@ -887,10 +913,8 @@ mod tests {
             .expect("confirmed matching digest");
         assert_eq!(report.outcome, "succeeded");
         assert_eq!(trash.call_count(), 1);
-        assert!(
-            !regen.exists(),
-            "confirmed execute must move the original regen path"
-        );
+        assert_eq!(trash.paths(), [PathBuf::from("cache/regen-a")]);
+        assert_eq!(fs::read(&regen_file).unwrap(), original);
         assert_eq!(report.bundle_ids.len(), 1);
         let payload = home
             .join(".devsweep-recovery")

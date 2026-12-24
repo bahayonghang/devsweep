@@ -11,6 +11,8 @@ mod analyze_recycle;
 mod clean_receipt;
 mod confirmation;
 mod optimize_batch;
+#[cfg(test)]
+mod status_replay;
 mod workers;
 pub(crate) use confirmation::Confirmation;
 pub(crate) use optimize_batch::{BatchDelivery, BatchError, BatchJob, BatchState};
@@ -28,7 +30,7 @@ use std::{
 
 use crate::{
     analyze::AnalyzeBoard,
-    analyze_window::{AnalyzeRootChoice, AnalyzeWindow},
+    analyze_window::{AnalyzeRootChoice, AnalyzeWindow, recycle},
     clean_ai::{
         AiCategory, AiSubviewPhase, CleanAiExecutePayload, CleanAiRecoveryPayload,
         CleanAiRestorePayload, CleanAiScanPayload, CleanAiView,
@@ -366,6 +368,10 @@ pub enum MailEvent {
         id: u64,
         payload: CleanAiScanPayload,
     },
+    CleanAiPreview {
+        id: u64,
+        payload: Result<Box<crate::clean_ai::AiPreviewState>, AiError>,
+    },
     CleanAiExecute {
         id: u64,
         payload: CleanAiExecutePayload,
@@ -550,6 +556,14 @@ impl ModeMemory {
             self.row_window_start = 0;
         }
     }
+}
+
+/// Only observations and navigation survive a task switch. The host review
+/// and worker slots belong to the active session, never to a stored tab.
+struct SoftwareTab {
+    review: SoftwareReview,
+    memory: ModeMemory,
+    hidden_updates: usize,
 }
 
 struct LiveOperation {
@@ -1138,6 +1152,7 @@ impl ShellState {
             MailEvent::CleanScan { .. }
             | MailEvent::CleanExecute { .. }
             | MailEvent::CleanAiScan { .. }
+            | MailEvent::CleanAiPreview { .. }
             | MailEvent::CleanAiExecute { .. }
             | MailEvent::CleanAiRecovery { .. }
             | MailEvent::CleanAiRestore { .. } => {}
@@ -1208,6 +1223,15 @@ pub const STATUS_LIVE_INTERVAL_MS: u32 = 1_000;
 /// Process rows per Status sample.
 pub const STATUS_PROCESS_LIMIT: u32 = devsweep_core::status::DEFAULT_PROCESS_LIMIT;
 
+/// A main notification also invalidates its observing popup. A tray-only
+/// update must not present a hidden, unrelated or paused main window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatusRefresh {
+    None,
+    Main,
+    Tray,
+}
+
 /// Why live sampling is not running although the panel wants it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusLiveFault {
@@ -1261,12 +1285,24 @@ pub struct Session {
     pub(crate) diagnostics_job: Option<u64>,
     pub(crate) diagnostics_copied: bool,
     notices: Vec<StoreName>,
+    #[cfg(test)]
     analyze_board: Option<AnalyzeBoard>,
     analyze_window: Option<AnalyzeWindow>,
+    #[cfg(test)]
+    pub(crate) analyze_display_only: bool,
+    recycle_dispatch: Option<analyze_recycle::Dispatch>,
+    recycle_receipt: Option<String>,
+    #[cfg(test)]
+    recycle_executor: Option<analyze_recycle::TestExecutor>,
+    #[cfg(all(test, windows))]
+    pub(crate) recycle_pause: Option<analyze_recycle::TestPause>,
     status_panel: Option<StatusPanel>,
     status_lines: Vec<String>,
     workbench_review: WorkbenchReview,
     software_review: SoftwareReview,
+    software_tabs: Vec<SoftwareTab>,
+    #[cfg(test)]
+    pub(crate) software_fixture: bool,
     software_sort_open: bool,
     hidden_updates: usize,
     host_review: HostReview,
@@ -1288,12 +1324,14 @@ pub struct Session {
     analyze_landing_prepared: bool,
     analyze_overview: Option<devsweep_core::analysis::AnalyzeOverviewV1>,
     status_phase: StatusPhase,
-    status_snapshot: Option<StatusSnapshotV1>,
+    status_snapshot: Option<Arc<StatusSnapshotV1>>,
+    status_frozen: Option<Arc<StatusSnapshotV1>>,
+    status_received: bool,
     status_query: String,
     status_sort: ProcessSort,
     status_pick: Option<crate::status_panel::ProcessPick>,
     #[cfg(test)]
-    status_fixture: Option<StatusSnapshotV1>,
+    status_fixture: Option<status_replay::Replay>,
     status_live: Option<LiveControl>,
     status_receiver: Option<devsweep_core::status::StatusEventReceiver>,
     status_subscription_starts: u32,
@@ -1307,6 +1345,11 @@ pub struct Session {
     status_live_fault: Option<StatusLiveFault>,
     clean: CleanWorkbench,
     clean_ai: CleanAiView,
+    ai_preview_job: Option<u64>,
+    #[cfg(test)]
+    ai_trash: Option<Arc<dyn devsweep_core::execution::TrashRunner + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) ai_window: bool,
     clean_cancel: Option<Arc<FlagCancelObserver>>,
     /// Out-of-band scan progress. Progress never occupies the mailbox, so the
     /// only event a woken drain can observe is a terminal payload.
@@ -1320,6 +1363,7 @@ pub struct Session {
     jobs: Vec<BackgroundJob>,
     job_generation: u64,
     software_job: Option<u64>,
+    software_progress: Option<std::sync::mpsc::Receiver<crate::software_review::SoftwareHostLoad>>,
     software_icons: SoftwareIcons,
     software_icon_job: Option<u64>,
     software_related_job: Option<(u64, Arc<FlagCancelObserver>)>,
@@ -1329,6 +1373,9 @@ pub struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.status_close_subscription();
+        #[cfg(test)]
+        self.status_replay_report();
         self.finish_workers();
         // A pending status-query worker may still hold an executor Arc. Clear
         // and join explicitly instead of relying on the last Arc being dropped
@@ -1377,17 +1424,20 @@ pub enum BackgroundJob {
     },
     SoftwareRelated {
         generation: u64,
-        inventory: Box<devsweep_core::software::SoftwareInventoryV1>,
+        inventory: Arc<devsweep_core::software::SoftwareInventoryV1>,
         id: String,
         cancel: Arc<FlagCancelObserver>,
     },
     SoftwareHost {
         generation: u64,
         segment: crate::workbench::SoftwareSegment,
+        progress: std::sync::mpsc::Sender<crate::software_review::SoftwareHostLoad>,
     },
     StatusSnapshot {
         generation: u64,
     },
+    AnalyzePreview(recycle::PreviewRequest),
+    AnalyzeExecute(analyze_recycle::Execute),
     AnalyzeOverview {
         generation: u64,
     },
@@ -1448,6 +1498,14 @@ pub enum JobResult {
         generation: u64,
         /// Boxed: a snapshot is far larger than the other results.
         result: Result<Box<StatusSnapshotV1>, String>,
+    },
+    AnalyzePreview(recycle::PreviewDelivery),
+    AnalyzeExecute {
+        generation: u64,
+        result: Result<
+            Box<devsweep_core::analysis::AnalyzeTrashStrictReportV1>,
+            devsweep_core::analysis::AnalyzeSavedError,
+        >,
     },
     AnalyzeOverview {
         generation: u64,
@@ -1552,9 +1610,10 @@ impl BackgroundJob {
             Self::SoftwareHost {
                 generation,
                 segment,
+                progress,
             } => JobResult::SoftwareHost {
                 generation,
-                load: crate::software_review::load_host(segment, flag),
+                load: crate::software_review::load_host(segment, flag, progress),
             },
             Self::StatusSnapshot { generation } => JobResult::StatusSnapshot {
                 generation,
@@ -1565,6 +1624,8 @@ impl BackgroundJob {
                 .map(Box::new)
                 .map_err(|error| error.to_string()),
             },
+            Self::AnalyzePreview(request) => JobResult::AnalyzePreview(request.run(flag)),
+            Self::AnalyzeExecute(execute) => execute.run(),
             Self::AnalyzeOverview { generation } => JobResult::AnalyzeOverview {
                 generation,
                 report: devsweep_core::analysis::analyze_overview(),
@@ -1666,12 +1727,24 @@ impl Session {
             root_notice: None,
             protection_blocked: loaded.protection_blocked,
             notices,
+            #[cfg(test)]
             analyze_board: None,
             analyze_window: None,
+            #[cfg(test)]
+            analyze_display_only: false,
+            recycle_dispatch: None,
+            recycle_receipt: None,
+            #[cfg(test)]
+            recycle_executor: None,
+            #[cfg(all(test, windows))]
+            recycle_pause: None,
             status_panel: None,
             status_lines: Vec::new(),
             workbench_review: WorkbenchReview::new(),
             software_review: SoftwareReview::new(),
+            software_tabs: Vec::new(),
+            #[cfg(test)]
+            software_fixture: false,
             software_sort_open: false,
             hidden_updates: 0,
             host_review: HostReview::default(),
@@ -1694,6 +1767,8 @@ impl Session {
             analyze_overview: None,
             status_phase: StatusPhase::Landing,
             status_snapshot: None,
+            status_frozen: None,
+            status_received: false,
             status_query: String::new(),
             status_sort: ProcessSort::Name,
             status_pick: None,
@@ -1709,6 +1784,11 @@ impl Session {
             status_live_fault: None,
             clean,
             clean_ai: CleanAiView::new(),
+            ai_preview_job: None,
+            #[cfg(test)]
+            ai_trash: None,
+            #[cfg(test)]
+            ai_window: false,
             clean_cancel: None,
             clean_progress: None,
             clean_progress_seen: 0,
@@ -1720,6 +1800,7 @@ impl Session {
             jobs: Vec::new(),
             job_generation: 0,
             software_job: None,
+            software_progress: None,
             software_icons: SoftwareIcons::default(),
             software_icon_job: None,
             software_related_job: None,
@@ -1781,6 +1862,8 @@ impl Session {
             || self.software_job.is_some()
             || self.status_job.is_some()
             || self.analyze_job.is_some()
+            || self.analyze_pending_preview().is_some()
+            || self.analyze_moving()
     }
 
     /// True while a Status snapshot is being sampled off the UI thread.
@@ -1946,11 +2029,17 @@ impl Session {
                 if self.software_job != Some(generation) {
                     return false;
                 }
+                self.sync_software_progress();
+                self.software_progress = None;
                 self.software_job = None;
                 if let Some(load) = load {
                     let locale = self.locale();
+                    let streamed = matches!(
+                        load,
+                        crate::software_review::SoftwareHostLoad::InventoryFinished
+                    );
                     self.software_review.apply_host_load(load, locale);
-                    self.sync_software_rows();
+                    self.finish_software_refresh(!streamed);
                 } else {
                     self.software_review.host_load_failed(crate::copy::pick(
                         self.locale(),
@@ -1968,6 +2057,13 @@ impl Session {
                 self.apply_status_capture(result.map(|snapshot| *snapshot));
                 true
             }
+            JobResult::AnalyzeExecute { generation, result } => {
+                self.finish_recycle(generation, result)
+            }
+            JobResult::AnalyzePreview(delivery) => self
+                .analyze_window
+                .as_mut()
+                .is_some_and(|window| window.finish_preview(delivery)),
             JobResult::AnalyzeOverview { generation, report } => {
                 if self.overview_job != Some(generation) {
                     return false;
@@ -2052,17 +2148,21 @@ impl Session {
         self.clean.set_notice(notice);
     }
 
+    #[cfg(test)]
     pub fn set_analyze_board(&mut self, board: Option<AnalyzeBoard>) {
         self.analyze_board = board;
     }
 
     pub fn analyze_board(&self) -> Option<&AnalyzeBoard> {
-        self.analyze_board.as_ref()
+        #[cfg(test)]
+        if self.analyze_window.is_none() {
+            return self.analyze_board.as_ref();
+        }
+        self.analyze_window.as_ref().map(AnalyzeWindow::board)
     }
 
     pub fn analyze_face_line(&self) -> Option<String> {
-        self.analyze_board
-            .as_ref()
+        self.analyze_board()
             .and_then(AnalyzeBoard::selected_face_line)
     }
 
@@ -2159,12 +2259,28 @@ impl Session {
         let before = self.shell.surface();
         let mode_before = self.shell.mode();
         if !self.shell.menu_open() && self.shell.surface() == Surface::Mode {
+            if mode_before == Mode::Optimize
+                && self.batch().showing_review()
+                && matches!(
+                    key,
+                    NavKey::Enter
+                        | NavKey::RowDown
+                        | NavKey::RowUp
+                        | NavKey::RowFirst
+                        | NavKey::RowLast
+                )
+            {
+                // The catalogue is not mounted while the evidence reader is open.
+                return;
+            }
             if key == NavKey::Enter {
                 // A focused control handles its own click. Once Confirm disappears,
                 // a second Enter must not select a row and cancel the running review.
                 let software_running =
                     mode_before == Mode::Software && self.host_review.phase == HostPhase::Running;
-                if software_running || self.confirmation().is_some() {
+                if software_running
+                    || (mode_before != Mode::Analyze && self.confirmation().is_some())
+                {
                     return;
                 }
                 if self.activate_mode_enter() {
@@ -2184,25 +2300,20 @@ impl Session {
                     self.software_close_related();
                     self.software_review.cancel_review(self.locale());
                 }
-                if mode_before == Mode::Analyze
-                    && let Some(id) = self
-                        .shell
-                        .focused_row(mode_before)
-                        .and_then(|id| id.parse().ok())
-                {
-                    // A navigation key moves the list/treemap highlight, not the
-                    // checked set used to build a recycle preview.
-                    if let Some(window) = self.analyze_window.as_mut() {
-                        window.focus_node(id);
-                    }
-                    if let Some(board) = self.analyze_board.as_mut() {
-                        board.focus_node(id);
-                    }
+                if mode_before == Mode::Analyze {
+                    self.sync_analyze_focus();
                 }
                 return;
             }
         }
         self.shell.apply_key(key);
+        if self.shell.mode() != mode_before || self.shell.surface() != before {
+            match mode_before {
+                Mode::Analyze => self.retire_analyze_review(),
+                Mode::Clean => self.retire_ai_preview(),
+                _ => {}
+            }
+        }
         if mode_before == Mode::Optimize
             && (self.shell.mode() != mode_before
                 || self.shell.surface() != before
@@ -2266,10 +2377,7 @@ impl Session {
             return;
         }
         if mode == Mode::Optimize {
-            if devsweep_core::optimize::catalogue_entry(&id).is_some_and(|entry| {
-                entry.action_class == devsweep_core::optimize::MaintenanceActionClass::Execute
-            }) {
-                self.toggle_batch_item(&id);
+            if self.activate_maintenance(&id) {
                 return;
             }
             if let Some(group) = crate::optimize_board::group_from_id(&id) {
@@ -2377,14 +2485,21 @@ impl Session {
 
     fn queue_software_load(&mut self, segment: crate::workbench::SoftwareSegment, locale: Locale) {
         self.software_close_related();
-        self.software_icons.invalidate();
+        if segment == crate::workbench::SoftwareSegment::Uninstall {
+            self.software_icons.invalidate();
+        }
         self.software_review.begin_host_load(segment, locale);
         self.sync_software_rows();
         let generation = self.next_generation();
         self.software_job = Some(generation);
+        // Replacing the receiver retires every prior source delivery,
+        // including an already-queued batch from a previous visit.
+        let (progress, updates) = std::sync::mpsc::channel();
+        self.software_progress = Some(updates);
         self.jobs.push(BackgroundJob::SoftwareHost {
             generation,
             segment,
+            progress,
         });
     }
 
@@ -2403,6 +2518,10 @@ impl Session {
             }
             return self.software_review.cancel_review(self.locale());
         }
+        if self.shell.mode() == Mode::Optimize && self.batch().showing_review() {
+            self.dismiss_maintenance(self.batch_generation());
+            return true;
+        }
         if self.shell.mode() == Mode::Optimize && self.optimize_board.group().is_some() {
             self.optimize_board.close_group();
             self.sync_optimize_rows();
@@ -2410,12 +2529,66 @@ impl Session {
         }
         if self.shell.mode() == Mode::Analyze && self.analyze_window.is_some() {
             self.analyze_window = None;
-            self.analyze_board = None;
+            self.shell.clear_row_selection(Mode::Analyze);
             self.shell
                 .set_row_ids(Mode::Analyze, self.analyze_root_ids());
             return true;
         }
         false
+    }
+
+    fn sync_software_progress(&mut self) -> bool {
+        let Some(updates) = &self.software_progress else {
+            return false;
+        };
+        let locale = self.locale();
+        let mut changed = false;
+        let previous = self.software_review.item_count();
+        while let Ok(crate::software_review::SoftwareHostLoad::Inventory(result)) =
+            updates.try_recv()
+        {
+            self.software_review.append_inventory(result, locale);
+            changed = true;
+        }
+        if previous != self.software_review.item_count() {
+            let memory = &mut self.shell.memories[Mode::Software.index()];
+            // A refresh can have its anchor in a later source. Never choose
+            // a similarly positioned row from the first provider instead.
+            let waiting = memory.suspended_cursor.take_if(|(id, _)| {
+                memory.cursor.is_none() && self.software_review.item(id).is_none()
+            });
+            self.sync_software_rows();
+            if let Some(anchor) = waiting {
+                let memory = &mut self.shell.memories[Mode::Software.index()];
+                memory.cursor = None;
+                memory.row_window_start = 0;
+                memory.suspended_cursor = Some(anchor);
+            }
+        }
+        changed
+    }
+
+    fn finish_software_refresh(&mut self, install: bool) {
+        let memory = &mut self.shell.memories[Mode::Software.index()];
+        let missing = |id: &str| self.software_review.item(id).is_none();
+        let lost_selection = memory.selection.as_deref().is_some_and(missing);
+        let lost_cursor = memory
+            .cursor_id()
+            .or_else(|| memory.suspended_cursor.as_ref().map(|(id, _)| id.as_str()))
+            .is_some_and(missing);
+        if lost_selection {
+            memory.selection = None;
+        }
+        if lost_cursor {
+            memory.cursor = None;
+            memory.suspended_cursor = None;
+        }
+        if lost_selection || lost_cursor {
+            self.software_review.note_missing_identity(self.locale());
+        }
+        if install {
+            self.sync_software_rows();
+        }
     }
 
     fn sync_software_rows(&mut self) {
@@ -2471,44 +2644,51 @@ impl Session {
             let _ = self.open_selected_analyze_root();
             return;
         }
-        let locale = self.locale();
         let selected = self
             .shell
-            .selection(Mode::Analyze)
+            .focused_row(Mode::Analyze)
+            .or_else(|| {
+                self.shell
+                    .visible_row_ids(Mode::Analyze)
+                    .first()
+                    .map(String::as_str)
+            })
             .and_then(|id| id.parse::<u32>().ok());
+        if let Some(id) = selected
+            && self.analyze_drill(id)
+        {
+            return;
+        }
         let Some(window) = self.analyze_window.as_mut() else {
             return;
         };
-        if window.board().checked_count() <= 1
-            && let Some(id) = selected.or_else(|| window.child_ids().first().copied())
+        if window.comparison.is_some() {
+            return;
+        }
+        if window.board().checked_count() == 0
+            && let Some(id) = selected
         {
-            if window.board().node(id).is_some_and(|node| {
-                node.kind == devsweep_core::analysis::AnalyzeNodeKind::Directory
-            }) {
-                window.drill(id);
-                let ids = window.child_ids().iter().map(u32::to_string).collect();
-                self.shell.set_row_ids(Mode::Analyze, ids);
-                self.analyze_board = Some(window.board().clone());
-                return;
-            }
-            if window.board().list_selection() != Some(id) {
-                window.select(id);
-            }
+            window.select(id);
         }
-        if window.recycle_digest().is_none() && window.preview_selected(locale).is_ok() {
-            self.preview_generation = self.preview_generation.wrapping_add(1);
+        if self.confirmation().is_none() {
+            self.analyze_preview_recycle();
         }
-        let board = window.board().clone();
-        let chosen = window.board().list_selection();
-        if selected.is_none()
-            && let Some(id) = chosen
-        {
-            self.shell.select(Mode::Analyze, id.to_string());
-        }
-        self.analyze_board = Some(board);
     }
 
     fn status_enter(&mut self) {
+        // Enter cannot launch a competing one-shot probe while either
+        // surface already owns live sampling.
+        if self.status_subscribed {
+            if self.status_paused() {
+                self.status_frozen = self.status_snapshot.clone();
+            }
+            return;
+        }
+        #[cfg(test)]
+        if let Some(replay) = &self.status_fixture {
+            self.apply_status_capture(Ok(replay.sample.clone()));
+            return;
+        }
         if self.background_jobs {
             if self.status_job.is_none() {
                 let generation = self.next_generation();
@@ -2535,7 +2715,6 @@ impl Session {
         match result {
             Ok(snapshot) => {
                 self.status_lines = crate::status_panel::snapshot_lines(&snapshot);
-                self.apply_status_snapshot(snapshot.clone());
                 if self
                     .status_lines
                     .iter()
@@ -2551,6 +2730,10 @@ impl Session {
                         .request_kill_displayed_pid()
                         .expect_err("displayed pid is not a kill");
                     self.status_lines.push(error.to_string());
+                }
+                self.apply_status_snapshot(snapshot);
+                if panel.paused() {
+                    self.status_frozen = self.status_snapshot.clone();
                 }
             }
             Err(error) => {
@@ -2575,9 +2758,8 @@ impl Session {
         }
     }
 
-    /// Click path for one Software, Optimize, or Analyze row: select it and run
-    /// the same Enter activation the keyboard uses. Activation plans and
-    /// previews; repeated activations are still only review requests.
+    /// Analyze clicks navigate or select by ID, never request a live review.
+    /// Software and Optimize keep the existing Enter activation.
     pub fn activate_mode_row(&mut self, mode: Mode, id: impl Into<String>) {
         if self.isolated_clean_scene() && mode != Mode::Clean {
             return;
@@ -2585,10 +2767,19 @@ impl Session {
         if self.shell.mode() != mode || self.shell.surface() != Surface::Mode {
             return;
         }
-        self.select_mode_row(mode, id);
-        if mode == Mode::Analyze {
-            self.sync_analyze_board_selection();
+        let id = id.into();
+        if mode == Mode::Software && !self.shell.focus_visible_row(mode, &id) {
+            return;
         }
+        if mode == Mode::Analyze
+            && let Ok(node) = id.parse()
+        {
+            if !self.analyze_drill(node) {
+                self.analyze_select(node);
+            }
+            return;
+        }
+        self.select_mode_row(mode, id);
         self.activate_mode_enter();
     }
 
@@ -2618,12 +2809,38 @@ impl Session {
         }
         self.software_sort_open = false;
         self.host_cancel();
-        self.software_close_related();
+        if self.software_related_job.is_some() {
+            self.software_close_related();
+        }
         self.software_job = None;
+        self.software_progress = None;
         self.jobs
             .retain(|job| !matches!(job, BackgroundJob::SoftwareHost { .. }));
-        self.software_review.close();
         self.workbench_review = WorkbenchReview::new();
+        let locale = self.locale();
+        self.software_review.cancel_review(locale);
+        let memory = &mut self.shell.memories[Mode::Software.index()];
+        if self.software_review.is_open() {
+            self.software_tabs.push(SoftwareTab {
+                review: std::mem::take(&mut self.software_review),
+                memory: std::mem::take(memory),
+                hidden_updates: std::mem::take(&mut self.hidden_updates),
+            });
+        }
+        if let Some(index) = self
+            .software_tabs
+            .iter()
+            .position(|tab| tab.review.segment() == Some(segment))
+        {
+            let tab = self.software_tabs.swap_remove(index);
+            self.software_review = tab.review;
+            *memory = tab.memory;
+            self.hidden_updates = tab.hidden_updates;
+            if self.software_review.loading() {
+                self.queue_software_load(segment, locale);
+            }
+            return;
+        }
         let id = match segment {
             crate::workbench::SoftwareSegment::Uninstall => "uninstall",
             crate::workbench::SoftwareSegment::Updates => "updates",
@@ -2631,7 +2848,6 @@ impl Session {
             crate::workbench::SoftwareSegment::Leftovers => "leftovers",
         };
         self.shell.clear_row_selection(Mode::Software);
-        let locale = self.locale();
         self.software_enter(id, locale);
     }
 
@@ -2647,6 +2863,9 @@ impl Session {
             self.software_close_related();
             self.software_review.cancel_review(self.locale());
         }
+        if mode == Mode::Software {
+            self.shell.focus_visible_row(mode, &id);
+        }
         self.shell.select(mode, id);
     }
 
@@ -2656,7 +2875,23 @@ impl Session {
     }
 
     pub fn focus_visible_row(&mut self, id: &str) -> bool {
-        self.shell.focus_visible_row(self.shell.mode(), id)
+        let mode = self.shell.mode();
+        let changed = self.shell.focus_visible_row(mode, id);
+        if changed && mode == Mode::Analyze {
+            self.sync_analyze_focus();
+        }
+        changed
+    }
+
+    fn sync_analyze_focus(&mut self) {
+        if let Some(id) = self
+            .shell
+            .focused_row(Mode::Analyze)
+            .and_then(|id| id.parse().ok())
+            && let Some(window) = self.analyze_window.as_mut()
+        {
+            window.focus_node(id);
+        }
     }
 
     pub fn workbench_review_lines(&self) -> &[String] {
@@ -2783,8 +3018,10 @@ impl Session {
 
     /// Selects one snapshot node in both the list and the treemap.
     pub fn analyze_select(&mut self, id: u32) {
-        self.shell.select(Mode::Analyze, id.to_string());
-        self.sync_analyze_board_selection();
+        if let Some(window) = self.analyze_window.as_mut() {
+            self.shell.select(Mode::Analyze, id.to_string());
+            window.select(id);
+        }
     }
 
     pub fn analyze_mark(&mut self, id: u32, extend: bool) {
@@ -2797,14 +3034,12 @@ impl Session {
             window.toggle(id);
         }
         self.shell.select(Mode::Analyze, id.to_string());
-        self.analyze_board = Some(window.board().clone());
     }
 
     pub fn analyze_context_focus(&mut self, id: u32) {
         if let Some(window) = self.analyze_window.as_mut() {
             window.focus_node(id);
             self.shell.select(Mode::Analyze, id.to_string());
-            self.analyze_board = Some(window.board().clone());
         }
     }
 
@@ -2815,13 +3050,43 @@ impl Session {
     }
 
     pub fn analyze_show_largest(&mut self, active: bool) {
-        if let Some(window) = self.analyze_window.as_mut() {
+        if let Some(window) = self.analyze_window.as_mut()
+            && window.largest_active() != active
+        {
+            let focus = window.board().list_selection();
             window.show_largest(active);
-            self.shell.set_row_ids(
-                Mode::Analyze,
-                window.child_ids().iter().map(u32::to_string).collect(),
-            );
+            self.install_analyze_rows(focus);
         }
+    }
+
+    fn install_analyze_rows(&mut self, focus: Option<u32>) {
+        let Some(window) = self.analyze_window.as_mut() else {
+            return;
+        };
+        let ids = window.child_ids();
+        let focus = focus
+            .filter(|id| ids.contains(id))
+            .or_else(|| ids.first().copied());
+        self.shell.clear_row_selection(Mode::Analyze);
+        self.shell
+            .set_row_ids(Mode::Analyze, ids.iter().map(u32::to_string).collect());
+        if let Some(id) = focus {
+            self.shell.select(Mode::Analyze, id.to_string());
+            window.focus_node(id);
+        } else {
+            window.focus_node(window.parent_id());
+        }
+    }
+
+    fn analyze_drill(&mut self, id: u32) -> bool {
+        let Some(window) = self.analyze_window.as_mut() else {
+            return false;
+        };
+        if window.largest_active() || !window.drill(id) {
+            return false;
+        }
+        self.install_analyze_rows(None);
+        true
     }
 
     pub fn analyze_notice(&self) -> Option<&str> {
@@ -2831,12 +3096,11 @@ impl Session {
     /// True when the list shows a folder below the scan root.
     pub fn analyze_can_go_up(&self) -> bool {
         self.analyze_window.as_ref().is_some_and(|window| {
-            window
-                .snapshot()
-                .nodes
-                .iter()
-                .find(|node| node.id == window.parent_id())
-                .is_some_and(|node| node.parent_id.is_some())
+            !window.largest_active()
+                && window
+                    .board()
+                    .node(window.parent_id())
+                    .is_some_and(|node| node.parent_id.is_some())
         })
     }
 
@@ -2846,53 +3110,53 @@ impl Session {
             return false;
         };
         let current = window.parent_id();
-        let Some(up) = window
-            .snapshot()
-            .nodes
-            .iter()
-            .find(|node| node.id == current)
-            .and_then(|node| node.parent_id)
-        else {
+        let Some(up) = window.board().node(current).and_then(|node| node.parent_id) else {
             return false;
         };
-        window.drill(up);
-        let ids = window.child_ids().iter().map(|id| id.to_string()).collect();
-        self.analyze_board = Some(window.board().clone());
-        self.shell.set_row_ids(Mode::Analyze, ids);
-        self.shell.select(Mode::Analyze, current.to_string());
-        self.sync_analyze_board_selection();
+        if window.largest_active() || !window.drill(up) {
+            return false;
+        }
+        self.install_analyze_rows(Some(current));
         true
     }
 
-    /// Builds the Recycle Bin plan for the selected node and paints its live
-    /// `sha256:` digest. Nothing moves.
-    pub fn analyze_preview_recycle(&mut self) -> bool {
-        let locale = self.locale();
-        let Some(window) = self.analyze_window.as_mut() else {
-            return false;
-        };
-        let ok = window.preview_selected(locale).is_ok();
-        self.preview_generation = self.preview_generation.wrapping_add(1);
-        self.analyze_board = Some(window.board().clone());
-        ok
+    pub(crate) fn analyze_pending_preview(&self) -> Option<u64> {
+        self.analyze_window.as_ref()?.pending_preview()
     }
 
-    /// Drops the preview. Nothing moves.
-    pub fn analyze_cancel_recycle(&mut self) {
+    /// Button and file-row Enter enqueue the same read. No file access here.
+    pub fn analyze_preview_recycle(&mut self) -> bool {
+        #[cfg(test)]
+        if self.analyze_display_only {
+            return false;
+        }
+        if self.shell.mode() != Mode::Analyze
+            || self.shell.surface() != Surface::Mode
+            || self.clean.native_fixture().is_some()
+            || self.analyze_job.is_some()
+            || self.analyze_pending_preview().is_some()
+            || self.analyze_moving()
+        {
+            return false;
+        }
+        let generation = self.next_generation();
+        let locale = self.locale();
+        let Some(request) = self
+            .analyze_window
+            .as_mut()
+            .and_then(|window| window.begin_preview(generation, locale))
+        else {
+            return false;
+        };
+        self.recycle_receipt = None;
+        self.jobs.push(BackgroundJob::AnalyzePreview(request));
+        true
+    }
+
+    fn retire_analyze_review(&mut self) {
         if let Some(window) = self.analyze_window.as_mut() {
             window.cancel_recycle();
         }
-    }
-
-    /// Explicit confirm from the reviewed preview. The digest the user saw
-    /// goes to the same core executor the CLI's `--confirm` path calls; a
-    /// stale snapshot or a changed file refuses before any move.
-    pub fn analyze_confirm_recycle(&mut self) -> Result<String, String> {
-        let locale = self.locale();
-        let Some(window) = self.analyze_window.as_mut() else {
-            return Err("analyze snapshot is not open".to_string());
-        };
-        window.execute_confirmed(locale)
     }
 
     /// Shows the selected node in Explorer. Program and argv stay separate;
@@ -2930,11 +3194,8 @@ impl Session {
     }
 
     fn install_analyze_scan(&mut self, path: &Path) -> bool {
+        self.retire_analyze_review();
         if self.background_jobs {
-            if !path.exists() {
-                self.analyze_notice = Some("analyze root is missing".to_string());
-                return false;
-            }
             if let Some((_, _, cancel)) = self.analyze_job.take() {
                 cancel.request_cancel();
             }
@@ -2955,12 +3216,8 @@ impl Session {
     fn install_analyze_result(&mut self, result: Result<AnalyzeWindow, String>) -> bool {
         match result {
             Ok(window) => {
-                let ids = window
-                    .child_ids()
-                    .into_iter()
-                    .map(|id| id.to_string())
-                    .collect();
-                self.analyze_board = Some(window.board().clone());
+                self.shell.clear_row_selection(Mode::Analyze);
+                let ids = window.child_ids().iter().map(u32::to_string).collect();
                 self.analyze_window = Some(window);
                 self.analyze_notice = None;
                 self.shell.set_row_ids(Mode::Analyze, ids);
@@ -2970,26 +3227,6 @@ impl Session {
                 self.analyze_notice = Some(error);
                 false
             }
-        }
-    }
-
-    fn sync_analyze_board_selection(&mut self) {
-        let Some(selected) = self
-            .shell
-            .selection(Mode::Analyze)
-            .and_then(|id| id.parse::<u32>().ok())
-        else {
-            return;
-        };
-        if let Some(window) = self.analyze_window.as_mut() {
-            if window.board().list_selection() == Some(selected)
-                && window.board().checked_count() == usize::from(window.board().eligible(selected))
-                && window.board().eligible(selected) == window.board().is_checked(selected)
-            {
-                return;
-            }
-            window.select(selected);
-            self.analyze_board = Some(window.board().clone());
         }
     }
 
@@ -3021,9 +3258,11 @@ impl Session {
     // A cancellation can dismiss the UI review before the worker finishes.
     // Follow the actual dispatch slot, not the visible page or review phase.
     fn mutation_running(&self) -> bool {
-        self.host_job
-            .as_ref()
-            .is_some_and(|(id, _)| Some(*id) == self.host_execute_generation)
+        self.analyze_moving()
+            || self
+                .host_job
+                .as_ref()
+                .is_some_and(|(id, _)| Some(*id) == self.host_execute_generation)
             || self.optimize_batch.running()
             || self
                 .shell
@@ -3321,6 +3560,9 @@ impl Session {
         true
     }
     pub fn preview_selected_updates(&mut self) -> bool {
+        if self.shell.mode() != Mode::Software || self.shell.surface() != Surface::Mode {
+            return false;
+        }
         self.software_review
             .batch_intent()
             .is_some_and(|intent| self.host_preview(vec![intent]))
@@ -3358,15 +3600,10 @@ impl Session {
         if generation != self.host_review.generation || !self.can_review_leftovers() {
             return false;
         }
-        let Some(inventory) = self.software_review.inventory() else {
-            return false;
-        };
-        let Some(context) = self
-            .host_review
-            .results
-            .iter()
-            .find_map(|result| host_review::Leftovers::after(result, inventory))
-        else {
+        let Some(context) = self.host_review.results.iter().find_map(|result| {
+            let inventory = self.software_review.inventory_for(result.intent.id())?;
+            host_review::Leftovers::after(result, inventory)
+        }) else {
             return false;
         };
         self.host_preview(vec![HostIntent::Leftovers(context)])
@@ -3411,10 +3648,11 @@ impl Session {
 
     pub fn software_set_query(&mut self, query: impl Into<String>) {
         let query = query.into();
-        if self.software_review.query() != query {
-            self.host_cancel();
-            self.software_review.cancel_review(self.locale());
+        if self.software_review.query() == query {
+            return;
         }
+        self.host_cancel();
+        self.software_review.cancel_review(self.locale());
         self.software_review.set_query(query);
         self.sync_software_rows();
     }
@@ -3441,28 +3679,33 @@ impl Session {
 
     pub fn software_set_sort(&mut self, sort: crate::software_review::SoftwareSort) {
         self.software_sort_open = false;
+        if self.software_review.sort() == sort {
+            return;
+        }
         self.software_review.set_sort(sort);
         self.sync_software_rows();
     }
 
     pub fn software_cycle_source_filter(&mut self) {
         self.host_cancel();
+        self.software_review.cancel_review(self.locale());
         self.software_review.cycle_source_filter();
         self.sync_software_rows();
     }
 
     pub(crate) fn software_icons_unavailable(&self) -> bool {
-        self.failed_icons == Some(self.software_icons.generation())
+        self.software_review.inventory().is_some()
+            && self.failed_icons == Some(self.software_icons.generation())
     }
 
     /// Small batches are queued after text is installed. There is at most one
     /// icon worker, even when refresh supersedes the cache generation.
     pub fn software_prepare_icons(&mut self) {
-        self.software_icons.synchronize(
-            self.software_review
-                .inventory()
-                .map(|inventory| inventory.fingerprint.as_str()),
-        );
+        let Some(inventory) = self.software_review.inventory() else {
+            return;
+        };
+        self.software_icons
+            .synchronize(Some(&inventory.fingerprint));
         if !self.background_jobs
             || self.software_icon_job.is_some()
             || self.software_icons_unavailable()
@@ -3504,6 +3747,10 @@ impl Session {
     /// Explicit, read-only discovery for the focused row. Eligibility to
     /// uninstall is deliberately irrelevant and no selection plan is created.
     pub fn software_preview_related(&mut self, id: &str) {
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
         if self.shell.selection(Mode::Software) != Some(id)
             || self.software_review.segment() != Some(crate::workbench::SoftwareSegment::Uninstall)
         {
@@ -3518,7 +3765,7 @@ impl Session {
         self.software_related_job = Some((generation, cancel.clone()));
         self.jobs.push(BackgroundJob::SoftwareRelated {
             generation,
-            inventory: Box::new(inventory),
+            inventory,
             id: id.to_string(),
             cancel,
         });
@@ -3534,19 +3781,26 @@ impl Session {
     }
 
     pub fn software_cycle_filter(&mut self) {
+        if self.software_review.segment() != Some(crate::workbench::SoftwareSegment::Uninstall) {
+            return;
+        }
         self.host_cancel();
+        self.software_review.cancel_review(self.locale());
         self.software_review.cycle_filter();
         self.sync_software_rows();
     }
 
     pub fn software_refresh(&mut self) {
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
         self.host_cancel();
         let locale = self.locale();
         if self.software_review.loading() {
             return;
         }
         self.software_close_related();
-        self.software_icons.invalidate();
         if self.background_jobs
             && let Some(segment) = self.software_review.segment()
             && !SoftwareReview::has_fixture(segment)
@@ -3554,8 +3808,11 @@ impl Session {
             self.queue_software_load(segment, locale);
             return;
         }
+        if self.software_review.inventory().is_some() {
+            self.software_icons.invalidate();
+        }
         self.software_review.refresh(locale);
-        self.sync_software_rows();
+        self.finish_software_refresh(true);
     }
 
     pub fn optimize_board(&self) -> &OptimizeBoard {
@@ -3572,7 +3829,25 @@ impl Session {
     }
 
     pub fn status_snapshot(&self) -> Option<&StatusSnapshotV1> {
-        self.status_snapshot.as_ref()
+        self.status_snapshot.as_deref()
+    }
+
+    pub fn status_main_snapshot(&self) -> Option<&StatusSnapshotV1> {
+        if self.status_paused() {
+            self.status_frozen.as_deref()
+        } else {
+            self.status_snapshot()
+        }
+    }
+
+    pub fn status_main_visible(&self) -> bool {
+        self.status_panel
+            .as_ref()
+            .is_some_and(StatusPanel::main_visible)
+    }
+
+    pub fn status_received(&self) -> bool {
+        self.status_received
     }
 
     pub fn status_set_query(&mut self, query: impl Into<String>) {
@@ -3673,6 +3948,10 @@ impl Session {
         if self.isolated_clean_scene() {
             return Some("fixture_read_only");
         }
+        #[cfg(test)]
+        if self.status_fixture.is_some() {
+            return Some("fixture_read_only");
+        }
         if self.host_executor.is_none() {
             return Some("unbacked_session");
         }
@@ -3719,19 +3998,36 @@ impl Session {
         {
             self.invalidate_process_review();
         }
-        self.status_snapshot = Some(snapshot);
+        self.status_snapshot = Some(Arc::new(snapshot));
     }
 
     /// One live sample: it becomes the shown snapshot and, unless the main
     /// panel is paused, one more point on every trend.
-    pub fn status_receive_live(&mut self, snapshot: StatusSnapshotV1) {
-        // A one-shot request made before this live sample cannot replace it.
-        self.status_job = None;
+    pub fn status_receive_live(&mut self, snapshot: StatusSnapshotV1) -> bool {
+        // Delivery may repeat the last observation. Equal values at a new
+        // sample time still belong in the trend.
+        let changed = self.status_job.take().is_some()
+            || !self.status_lines.is_empty()
+            || !self.status_received;
+        self.status_received = true;
         self.status_lines.clear();
+        if let Some(last) = self.status_snapshot.as_mut()
+            && crate::status_panel::same_observation(last, &snapshot)
+        {
+            if last.snapshot_id != snapshot.snapshot_id {
+                if let Some(unique) = Arc::get_mut(last) {
+                    unique.snapshot_id = snapshot.snapshot_id;
+                } else {
+                    *last = Arc::new(snapshot);
+                }
+            }
+            return changed;
+        }
         self.status_panel
             .get_or_insert_with(StatusPanel::new)
             .record_live_sample(&snapshot);
         self.apply_status_snapshot(snapshot);
+        true
     }
 
     /// Live trends, once a panel exists.
@@ -3753,6 +4049,10 @@ impl Session {
         let panel = self.status_panel.get_or_insert_with(StatusPanel::new);
         if let Some(visible) = main {
             panel.set_main_visible(visible);
+            if !visible && self.shell.mode() != Mode::Status {
+                panel.set_paused(false);
+                self.status_frozen = None;
+            }
         }
         if let Some(visible) = tray {
             panel.set_tray_visible(visible);
@@ -3805,6 +4105,7 @@ impl Session {
             self.status_poll_request = Some(self.status_poll_generation);
         }
         self.status_live_fault = None;
+        self.status_received = false;
         self.status_subscribed = true;
         self.status_subscription_starts = self.status_subscription_starts.saturating_add(1);
         #[cfg(test)]
@@ -3822,10 +4123,17 @@ impl Session {
         }
         self.status_receiver = None;
         self.status_poll_request = None;
-        if let Some(snapshot) = self.status_snapshot.as_mut() {
+        self.status_received = false;
+        if let Some(snapshot) = self.status_snapshot.as_mut()
+            && crate::status_panel::value_of(&snapshot.processes).is_some_and(|rows| {
+                rows.items
+                    .iter()
+                    .any(|row| row.sustained_cpu_since_unix_ms.is_some())
+            })
+        {
             use devsweep_core::status::AvailabilityV1;
             if let AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. } =
-                &mut snapshot.processes
+                &mut Arc::make_mut(snapshot).processes
             {
                 for row in &mut value.items {
                     row.sustained_cpu_since_unix_ms = None;
@@ -3857,7 +4165,7 @@ impl Session {
                 true,
             ),
         )));
-        self.status_fixture = Some(sample);
+        self.install_status_replay(sample, false);
         self.files = Some(files);
     }
 
@@ -3877,16 +4185,20 @@ impl Session {
         self.status_subscription_stops
     }
 
-    /// Pause the main panel: the sampler stops and the trends stop growing.
+    /// Keep the main page on one observation even if the tray keeps sampling.
     pub fn status_pause(&mut self) {
-        self.status_panel
-            .get_or_insert_with(StatusPanel::new)
-            .set_paused(true);
-        self.status_reconcile();
+        if !self.status_paused() {
+            self.status_panel
+                .get_or_insert_with(StatusPanel::new)
+                .set_paused(true);
+            self.status_reconcile();
+            self.status_frozen = self.status_snapshot.clone();
+        }
     }
 
     /// Resume after a pause, a failed start or a producer that ended.
     pub fn status_resume(&mut self) {
+        self.status_frozen = None;
         let ended = self.status_live_fault.is_some();
         if ended {
             self.status_close_subscription();
@@ -3920,39 +4232,52 @@ impl Session {
             && self.has_status_stream()
     }
 
+    pub(crate) fn status_update(&mut self) -> StatusRefresh {
+        let paused_pick =
+            self.status_main_visible() && self.status_paused() && self.status_pick.is_some();
+        let previous = paused_pick.then(|| self.status_process_action_error());
+        let refresh = if !self.poll_status_live() {
+            StatusRefresh::None
+        } else if self.status_main_visible()
+            && (!self.status_paused()
+                || self.status_live_fault().is_some()
+                || previous.is_some_and(|error| error != self.status_process_action_error()))
+        {
+            StatusRefresh::Main
+        } else {
+            StatusRefresh::Tray
+        };
+        #[cfg(test)]
+        if let Some(replay) = self.status_fixture.as_mut() {
+            replay.record(refresh);
+        }
+        refresh
+    }
+
+    fn status_ended(&mut self) {
+        self.status_close_subscription();
+        self.status_live_fault = Some(StatusLiveFault::Ended);
+    }
+
     /// Drain the live receiver. True when a snapshot or terminal was applied.
     pub fn poll_status_live(&mut self) -> bool {
         #[cfg(test)]
-        if self.status_subscribed
-            && let Some(snapshot) = self.status_fixture.clone()
-        {
-            println!(
-                "tray-sampler sample {} {}",
-                self.status_subscription_starts, snapshot.snapshot_id
-            );
-            self.status_receive_live(snapshot);
-            return true;
-        }
-        let Some(receiver) = self.status_receiver.as_ref() else {
-            return false;
-        };
-        let mut events = Vec::new();
-        while let Ok(event) = receiver.recv_timeout(std::time::Duration::ZERO) {
-            events.push(event);
+        if self.status_subscribed && self.status_fixture.is_some() {
+            return self.poll_replay();
         }
         let mut applied = false;
-        for event in events {
-            match event {
-                StatusEventV1::Snapshot { data, .. } => {
-                    self.status_receive_live(*data);
-                    applied = true;
+        while let Some(receiver) = self.status_receiver.as_ref() {
+            use std::sync::mpsc::RecvTimeoutError;
+            match receiver.recv_timeout(std::time::Duration::ZERO) {
+                Ok(StatusEventV1::Snapshot { data, .. }) => {
+                    applied |= self.status_receive_live(*data);
                 }
-                StatusEventV1::Terminal { .. } => {
-                    self.status_phase = StatusPhase::Landing;
-                    self.status_live_fault = Some(StatusLiveFault::Ended);
-                    applied = true;
+                Ok(StatusEventV1::Terminal { .. }) | Err(RecvTimeoutError::Disconnected) => {
+                    self.status_ended();
+                    return true;
                 }
-                _ => {}
+                Err(RecvTimeoutError::Timeout) => break,
+                Ok(_) => {}
             }
         }
         applied
@@ -4042,6 +4367,7 @@ impl Session {
     pub fn begin_clean_screen(&mut self) {
         self.cancel_uninstall_review();
         self.leave_batch();
+        self.retire_ai_preview();
         self.shell.begin_clean_screen();
     }
 
@@ -4074,6 +4400,8 @@ impl Session {
             return;
         }
         if mode != self.shell.mode() {
+            self.retire_analyze_review();
+            self.retire_ai_preview();
             self.leave_batch();
             self.host_cancel();
         }
@@ -4108,6 +4436,8 @@ impl Session {
         let before = self.shell.surface();
         self.cancel_uninstall_review();
         self.leave_batch();
+        self.retire_analyze_review();
+        self.retire_ai_preview();
         self.shell.open_menu_item(index);
         self.note_history_opened(before);
     }
@@ -4162,6 +4492,8 @@ impl Session {
         }
         self.cancel_uninstall_review();
         self.leave_batch();
+        self.retire_analyze_review();
+        self.retire_ai_preview();
         self.shell.open_surface(Surface::Settings);
     }
 
@@ -4469,14 +4801,16 @@ impl Session {
 
     /// True only when a scan or an execution accepted cooperative cancellation.
     pub fn clean_request_cancel(&mut self) -> bool {
-        let active = matches!(
-            self.clean.phase(),
-            CleanPhase::Scanning | CleanPhase::Cleaning
-        ) || (self.clean_ai.open()
-            && matches!(
-                self.clean_ai.phase(),
-                AiSubviewPhase::Scanning | AiSubviewPhase::Cleaning
-            ));
+        let active = self.ai_preview_job.is_some()
+            || matches!(
+                self.clean.phase(),
+                CleanPhase::Scanning | CleanPhase::Cleaning
+            )
+            || (self.clean_ai.open()
+                && matches!(
+                    self.clean_ai.phase(),
+                    AiSubviewPhase::Scanning | AiSubviewPhase::Cleaning
+                ));
         if !active {
             return false;
         }
@@ -4513,12 +4847,16 @@ impl Session {
             return false;
         }
         if self.clean_ai.open() {
-            if self.clean_ai.phase() != AiSubviewPhase::Review {
+            if self.clean_ai.phase() != AiSubviewPhase::Review
+                || self.clean_ai.showing_selected()
+                || self.clean_ai.preview().is_some()
+            {
                 return false;
             }
-            if self.clean_ai.row(id).is_none() {
+            if !self.clean_ai.row(id).is_some_and(|row| row.selectable()) {
                 return false;
             }
+            self.retire_ai_preview();
             self.shell.select(Mode::Clean, id.to_string());
             return self.clean_ai.toggle_selected(id);
         }
@@ -4590,6 +4928,7 @@ impl Session {
         if !self.clean_ai.open_subview() {
             return false;
         }
+        self.clean_ai.set_gate(gate);
         self.shell.clear_row_selection(Mode::Clean);
         self.shell.set_row_query(Mode::Clean, "");
         self.reload_clean_ai_rows();
@@ -4598,11 +4937,24 @@ impl Session {
 
     /// Closes the AI review subview and restores the Clean row projection.
     pub fn clean_ai_close(&mut self) -> bool {
+        self.retire_ai_preview();
         if self.shell.operation_id().is_some() {
             return false;
         }
         if !self.clean_ai.close_subview() {
             return false;
+        }
+        #[cfg(test)]
+        if self.ai_window {
+            // Leaving the receipt returns to the existing non-dispatching
+            // display fixture, never to a host-backed landing page.
+            let locale = match self.locale() {
+                Locale::En => "en",
+                Locale::ZhCn => "zh",
+            };
+            assert!(
+                self.install_clean_review_fixture(&format!("{locale}:empty:{}", self.text_scale()))
+            );
         }
         self.reset_clean_row_view();
         true
@@ -4622,6 +4974,7 @@ impl Session {
 
     /// Cycles the closed provider set the next explicit scan will use.
     pub fn clean_ai_cycle_provider(&mut self) -> bool {
+        self.retire_ai_preview();
         if !self.clean_ai.open() || self.shell.operation_id().is_some() {
             return false;
         }
@@ -4638,6 +4991,7 @@ impl Session {
         if !self.clean_ai.set_category(category) {
             return false;
         }
+        self.retire_ai_preview();
         self.reload_clean_ai_rows();
         true
     }
@@ -4645,39 +4999,26 @@ impl Session {
     /// Scans only an explicit temporary home. Unset and refused overrides do
     /// not fall back to `USERPROFILE`, `.codex`, `.claude`, or Cursor.
     pub fn clean_ai_scan(&mut self) -> bool {
-        let home = match crate::clean::explicit_ai_review_home() {
-            crate::clean::ExplicitAiHome::Isolated(home) => home,
-            crate::clean::ExplicitAiHome::Refused(reason) => {
-                self.clean_ai
-                    .on_scan_unavailable(&format!("explicit AI review home refused: {reason:?}"));
-                return false;
-            }
-            crate::clean::ExplicitAiHome::Unset => {
-                self.clean_ai
-                    .on_scan_unavailable(crate::copy::clean_ai_isolated_home_required(
-                        self.locale(),
-                    ));
-                return false;
-            }
+        let Some(home) = self.clean_ai.home() else {
+            return false;
         };
-        self.clean_ai_scan_home(home)
+        self.clean_ai_scan_home(home.to_owned())
     }
 
     /// Scans one explicit temporary AI home on a worker. A real profile is
     /// refused before any provider directory is opened.
     pub fn clean_ai_scan_home(&mut self, home: PathBuf) -> bool {
-        if !matches!(
-            crate::clean::classify_explicit_ai_review_home(
-                Some(home.as_os_str()),
-                &std::env::temp_dir(),
-            ),
-            crate::clean::ExplicitAiHome::Isolated(_)
-        ) {
-            self.clean_ai
-                .on_scan_unavailable(crate::copy::clean_ai_isolated_home_required(self.locale()));
+        self.retire_ai_preview();
+        if self.shell.operation_id().is_some() || !self.clean_ai.open() {
             return false;
         }
-        if self.shell.operation_id().is_some() || !self.clean_ai.open() {
+        let gate = crate::clean::classify_explicit_ai_review_home(
+            Some(home.as_os_str()),
+            &std::env::temp_dir(),
+        );
+        if !matches!(gate, crate::clean::ExplicitAiHome::Isolated(_)) {
+            self.clean_ai.set_gate(gate);
+            self.reload_clean_ai_rows();
             return false;
         }
         let provider = self.clean_ai.provider();
@@ -4699,41 +5040,118 @@ impl Session {
         })
     }
 
-    /// Computes the live AI preview digest over the active selection.
-    pub fn clean_ai_preview(&mut self) -> bool {
-        if !self.clean_ai.open() {
-            return false;
-        }
-        self.preview_generation = self.preview_generation.wrapping_add(1);
-        self.clean_ai.preview_selection()
+    pub fn ai_preview_pending(&self) -> bool {
+        self.ai_preview_job.is_some()
     }
 
-    /// Clears the active AI category's selection. Other categories keep theirs.
-    pub fn clean_ai_clear_selected(&mut self) -> bool {
-        if !self.clean_ai.open() {
+    /// Retire only a read. The worker remains owned until joined, but its
+    /// generation can no longer install authority or release a newer task.
+    fn retire_ai_preview(&mut self) {
+        if self.clean_ai.preview().is_some() {
+            self.clean_ai.invalidate_preview();
+            self.reload_clean_ai_rows();
+        }
+        if let Some(id) = self.ai_preview_job.take()
+            && self.shell.operation_id() == Some(id)
+        {
+            if let Some(cancel) = &self.clean_cancel {
+                cancel.request_cancel();
+            }
+            self.finish_clean(id);
+        }
+    }
+
+    pub fn clean_ai_preview(&mut self) -> bool {
+        if !self.clean_ai.open() || self.shell.operation_id().is_some() {
             return false;
         }
-        self.clean_ai.clear_selected();
+        if self.clean_ai.showing_selected() {
+            return false;
+        }
+        let Some(read) = self.clean_ai.prepare_preview() else {
+            return false;
+        };
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        let id = self.shell.begin_operation(OperationClass::ReadOnly);
+        self.ai_preview_job = Some(id);
+        self.start_mail(Kind::AiPreview, id, move |_| MailEvent::CleanAiPreview {
+            id,
+            payload: read().map(Box::new).map_err(ai_failure),
+        })
+    }
+
+    pub fn clean_ai_select_matches(&mut self, checked: bool) -> bool {
+        if !self.clean_ai.open()
+            || self.clean_ai.phase() != AiSubviewPhase::Review
+            || self.clean_ai.showing_selected()
+            || self.clean_ai.preview().is_some()
+        {
+            return false;
+        }
+        let changed = self
+            .clean_ai
+            .select_matches(self.shell.filtered_row_ids(Mode::Clean), checked);
+        if changed {
+            self.retire_ai_preview();
+        }
+        changed
+    }
+
+    pub fn clean_ai_show_selected(&mut self) -> bool {
+        if !self.clean_ai.open()
+            || self.clean_ai.phase() != AiSubviewPhase::Review
+            || self.clean_ai.total_selected_count() == 0
+        {
+            return false;
+        }
+        self.retire_ai_preview();
+        self.clean_ai.show_selected();
+        self.shell.memories[Mode::Clean.index()].row_query.clear();
+        self.reload_clean_ai_rows();
         true
+    }
+
+    pub fn clean_ai_edit_preview(&mut self) -> bool {
+        self.clean_ai_set_category(self.clean_ai.category())
     }
 
     /// Executes the confirmed AI plan. The gate refuses a missing or stale
     /// digest before any worker starts.
     pub fn clean_ai_confirm_execute(&mut self) -> bool {
-        if self.shell.operation_id().is_some() {
+        if self.shell.operation_id().is_some()
+            || !self.clean_ai.open()
+            || self.shell.mode() != Mode::Clean
+            || self.shell.surface() != Surface::Mode
+            || self.shell.menu_open()
+            || self.shell.screen_covered()
+        {
             return false;
         }
         let Some(start) = self.clean_ai.begin_execute() else {
             return false;
         };
         let id = self.shell.begin_operation(OperationClass::Mutating);
+        #[cfg(test)]
+        let trash = self.ai_trash.clone();
         self.start_mail(Kind::AiExecute, id, move |cancel| {
-            let payload = match crate::clean::ai_execute_production(
+            #[cfg(test)]
+            let result = crate::clean::ai_execute(
                 &start.plan,
                 &start.digest,
                 true,
                 cancel.as_ref(),
-            ) {
+                trash
+                    .as_deref()
+                    .expect("AI tests require an isolated adapter"),
+            );
+            #[cfg(not(test))]
+            let result = crate::clean::ai_execute_production(
+                &start.plan,
+                &start.digest,
+                true,
+                cancel.as_ref(),
+            );
+            let payload = match result {
                 Ok(report) => CleanAiExecutePayload {
                     report: Some(report),
                     error: None,
@@ -4814,7 +5232,7 @@ impl Session {
         let memory = &mut self.shell.memories[Mode::Clean.index()];
         let anchor = memory.take_anchor();
         memory.row_set_installs += 1;
-        memory.row_ids = self.clean_ai.active_row_ids().to_vec();
+        memory.row_ids = self.clean_ai.review_ids();
         memory.rebuild_filtered_rows(|id, query| self.clean_ai.matches_query(id, query));
         memory.restore_cursor(anchor);
     }
@@ -4839,6 +5257,9 @@ impl Session {
             return false;
         }
         if self.clean_ai.open() {
+            if self.clean_ai.showing_selected() || self.clean_ai.preview().is_some() {
+                return false;
+            }
             let memory = &mut self.shell.memories[Mode::Clean.index()];
             let anchor = memory.take_anchor();
             memory.row_query = query;
@@ -4883,10 +5304,14 @@ impl Session {
             Mode::Status => false,
         };
         let start = self.shell.row_window_start(mode);
-        active
+        let changed = active
             && self
                 .shell
-                .set_row_window_start(mode, start.saturating_add_signed(delta))
+                .set_row_window_start(mode, start.saturating_add_signed(delta));
+        if changed && mode == Mode::Analyze {
+            self.sync_analyze_focus();
+        }
+        changed
     }
 
     pub fn hidden_selection_count(&self) -> usize {
@@ -4895,6 +5320,12 @@ impl Session {
         match mode {
             Mode::Clean if self.clean_ai.open() => {
                 let ai = &self.clean_ai;
+                if ai.showing_selected() {
+                    return ai.total_selected_count() - self.shell.filtered_row_ids(mode).len();
+                }
+                if query.is_empty() {
+                    return ai.total_selected_count() - ai.selected_count();
+                }
                 let matching = ai
                     .selection_for(ai.category())
                     .iter()
@@ -4912,6 +5343,19 @@ impl Session {
                         .sum::<usize>()
             }
             Mode::Software => self.hidden_updates,
+            Mode::Analyze => self.analyze_window.as_ref().map_or(0, |window| {
+                let board = window.board();
+                let matching = if window.largest_active() {
+                    window
+                        .child_ids()
+                        .iter()
+                        .filter(|id| board.is_checked(**id))
+                        .count()
+                } else {
+                    board.checked_in_folder(window.parent_id())
+                };
+                board.checked_count() - matching
+            }),
             Mode::Optimize => self
                 .optimize_batch
                 .selected
@@ -5164,6 +5608,9 @@ impl Session {
     }
 
     fn finish_clean(&mut self, id: u64) {
+        if self.ai_preview_job == Some(id) {
+            self.ai_preview_job = None;
+        }
         self.clean_cancel = None;
         self.clean_progress = None;
         self.clean_progress_seen = 0;
@@ -5175,6 +5622,7 @@ impl Session {
             MailEvent::CleanScan { id, .. }
             | MailEvent::CleanExecute { id, .. }
             | MailEvent::CleanAiScan { id, .. }
+            | MailEvent::CleanAiPreview { id, .. }
             | MailEvent::CleanAiExecute { id, .. }
             | MailEvent::CleanAiRecovery { id, .. }
             | MailEvent::CleanAiRestore { id, .. } => *id,
@@ -5205,6 +5653,14 @@ impl Session {
             MailEvent::CleanAiScan { payload, .. } => {
                 self.clean_ai.on_scan_result(payload);
                 self.reload_clean_ai_rows();
+            }
+            MailEvent::CleanAiPreview { payload, .. } => {
+                self.clean_ai
+                    .on_preview_result(payload.map(|preview| *preview));
+                if self.clean_ai.preview_matches_current() {
+                    self.shell.memories[Mode::Clean.index()].row_query.clear();
+                    self.reload_clean_ai_rows();
+                }
             }
             MailEvent::CleanAiExecute { payload, .. } => {
                 self.clean_ai.on_execute_result(payload);
@@ -5452,6 +5908,9 @@ fn analyze_choice_key(choice: &AnalyzeRootChoice) -> String {
 }
 
 #[cfg(test)]
+mod software_tests;
+
+#[cfg(test)]
 mod tests {
     use std::{
         env, fs,
@@ -5568,6 +6027,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("inner")).expect("inner");
         std::fs::write(root.join("inner").join("keep.bin"), b"keep").expect("file");
+        std::fs::write(root.join("outside.bin"), b"outside").expect("sibling file");
 
         let mut session = Session::unbacked();
         session.show_mode(Mode::Analyze);
@@ -5582,7 +6042,13 @@ mod tests {
             .find(|node| node.name == "inner")
             .map(|node| node.id)
             .expect("inner node");
-        session.activate_mode_row(Mode::Analyze, inner.to_string());
+        let sibling = session.analyze_window().unwrap().first_file_id().unwrap();
+        session.analyze_mark(sibling, false);
+        assert!(session.focus_visible_row(&inner.to_string()));
+        session.apply_key(NavKey::Enter);
+        assert!(session.take_jobs().is_empty());
+        assert_eq!(session.analyze_board().unwrap().recycle_ids(), [sibling]);
+        assert!(session.confirmation().is_none());
         assert_eq!(session.analyze_window().expect("window").parent_id(), inner);
         assert!(session.analyze_can_go_up());
 
@@ -5592,6 +6058,7 @@ mod tests {
         assert_ne!(window.parent_id(), inner);
         assert_eq!(window.snapshot(), &snapshot_before, "Up must not rescan");
         assert_eq!(window.board().list_selection(), Some(inner));
+        assert_eq!(window.board().recycle_ids(), [sibling]);
         assert!(!session.analyze_can_go_up());
         assert!(!session.analyze_go_up());
         assert!(root.join("inner").join("keep.bin").is_file());
@@ -5860,6 +6327,7 @@ mod tests {
         let BackgroundJob::SoftwareHost {
             generation: old_generation,
             segment,
+            ..
         } = &jobs[0]
         else {
             panic!("expected initial inventory");
@@ -5881,6 +6349,7 @@ mod tests {
         let BackgroundJob::SoftwareHost {
             generation,
             segment,
+            ..
         } = &jobs[0]
         else {
             panic!("startup job");
@@ -5982,6 +6451,7 @@ mod tests {
         let Some(BackgroundJob::SoftwareHost {
             generation,
             segment,
+            ..
         }) = jobs.into_iter().next()
         else {
             panic!("expected a software job");
@@ -7064,25 +7534,25 @@ mod tests {
         #[cfg(windows)]
         {
             assert!(session.analyze_preview_recycle());
-            let mut moved = Vec::new();
-            let locale = session.locale();
-            session
-                .analyze_window
-                .as_mut()
-                .unwrap()
-                .execute_confirmed_with(locale, |plan, digest| {
-                    let preview = devsweep_core::analysis::preview_analyze_trash_plan(plan)?;
-                    assert_eq!(preview.digest, digest);
-                    moved.extend(preview.items.into_iter().map(|item| item.node_id));
-                    Ok(devsweep_core::analysis::AnalyzeTrashStrictReportV1 {
-                        version: 1,
-                        operation_id: plan.operation_id.clone(),
-                        moved_node_ids: moved.clone(),
-                        report: None,
-                    })
+            let job = session.take_jobs().pop().unwrap();
+            assert!(session.apply_job(job.run()));
+            let (tx, rx) = std::sync::mpsc::channel();
+            session.recycle_executor = Some(Arc::new(move |plan, digest, _| {
+                let preview = devsweep_core::analysis::preview_analyze_trash_plan(plan)?;
+                assert_eq!(preview.digest, digest);
+                let moved: Vec<_> = preview.items.into_iter().map(|item| item.node_id).collect();
+                tx.send(moved.clone()).unwrap();
+                Ok(devsweep_core::analysis::AnalyzeTrashStrictReportV1 {
+                    version: 1,
+                    operation_id: plan.operation_id.clone(),
+                    moved_node_ids: moved,
+                    report: None,
                 })
-                .unwrap();
-            assert_eq!(moved, vec![plain_id]);
+            }));
+            assert!(session.confirm(session.confirmation().unwrap()));
+            let job = session.take_jobs().pop().unwrap();
+            assert!(session.apply_job(job.run()));
+            assert_eq!(rx.try_recv().unwrap(), vec![plain_id]);
         }
         assert!(
             project.join("node_modules/pkg").is_dir() && root.join("plain/node_modules").is_dir()
@@ -8948,6 +9418,7 @@ mod tests {
 
         // The live digest comes from the shared core service and is painted.
         assert!(session.clean_ai_preview());
+        assert!(drain_until_idle(&mut session) > 0);
         let preview = session.clean_ai().preview().expect("preview").clone();
         assert!(preview.digest.starts_with("sha256:"));
         assert_eq!(preview.count, 1);
@@ -8967,6 +9438,8 @@ mod tests {
 
         let prior = session.confirmation().unwrap();
         assert!(session.clean_ai_preview());
+        assert!(session.confirmation().is_none());
+        assert!(drain_until_idle(&mut session) > 0);
         assert_ne!(session.confirmation(), Some(prior));
         session.clean_set_search("regen-a");
         for _ in 0..3 {
@@ -8977,13 +9450,14 @@ mod tests {
         session.clean_set_search("");
 
         // Toggling back to the original selection must not revive a digest.
+        assert!(session.clean_ai_edit_preview());
         assert!(session.clean_click_row(&regen_b));
         assert!(session.confirmation().is_none());
         assert!(!session.clean_click_row(&regen_b));
         assert!(!session.clean_ai().preview_matches_current());
         assert!(session.clean_ai().preview().is_none());
         assert!(session.clean_ai_preview());
-        assert!(session.clean_ai_clear_selected());
+        assert!(session.clean_ai_select_matches(false));
         assert!(session.clean_click_row(&regen_a));
         assert!(session.clean_ai().preview().is_none());
 
@@ -9018,88 +9492,52 @@ mod tests {
         ai_cleanup(&home);
     }
 
-    fn ai_home_env_lock() -> &'static std::sync::Mutex<()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
-    }
-
-    struct AiHomeEnvGuard {
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl AiHomeEnvGuard {
-        fn replace(value: Option<&std::ffi::OsStr>) -> Self {
-            let previous = env::var_os("DEVSWEEP_AI_REVIEW_HOME");
-            unsafe {
-                match value {
-                    Some(value) => env::set_var("DEVSWEEP_AI_REVIEW_HOME", value),
-                    None => env::remove_var("DEVSWEEP_AI_REVIEW_HOME"),
-                }
-            }
-            Self { previous }
-        }
-    }
-
-    impl Drop for AiHomeEnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                match self.previous.take() {
-                    Some(value) => env::set_var("DEVSWEEP_AI_REVIEW_HOME", value),
-                    None => env::remove_var("DEVSWEEP_AI_REVIEW_HOME"),
-                }
-            }
-        }
-    }
-
     #[test]
-    fn window_ai_scan_does_not_read_a_real_profile_without_a_temp_home() {
-        use devsweep_core::ai::AiProvider;
-
-        let _guard = ai_home_env_lock().lock().expect("ai home env lock");
-        let _restore = AiHomeEnvGuard::replace(None);
-        let real = crate::clean::ai_provider_home_from_env(AiProvider::Codex);
+    fn window_ai_scan_rejects_before_activation_and_rechecks_a_vanished_directory() {
+        use crate::clean::{
+            ExplicitAiHome, ExplicitAiHomeRefusal, classify_explicit_ai_review_home,
+        };
+        for gate in [
+            ExplicitAiHome::Unset,
+            ExplicitAiHome::Refused(ExplicitAiHomeRefusal::OutsideTemp),
+            ExplicitAiHome::Refused(ExplicitAiHomeRefusal::NotAbsolute),
+            ExplicitAiHome::Refused(ExplicitAiHomeRefusal::MissingPrefix),
+        ] {
+            let mut session = Session::unbacked();
+            assert!(session.open_ai_with(gate.clone()));
+            assert_eq!(session.clean_ai().gate(), &gate);
+            for locale in [Locale::En, Locale::ZhCn] {
+                session.set_locale(locale);
+                let explanation = crate::copy::clean_ai_gate(locale, &gate);
+                assert!(crate::view::panel_lines(&session, None).contains(&explanation));
+                session.apply_key(NavKey::Enter);
+                assert!(!session.clean_ai_scan());
+                assert!(!session.workers_pending());
+                assert!(session.clean_ai().home().is_none());
+                assert_eq!(session.shell().activity(), Activity::Idle);
+            }
+        }
+        let home = crate::clean_ai::isolated_ai_review_home();
+        let gate = classify_explicit_ai_review_home(Some(home.as_os_str()), &env::temp_dir());
         let mut session = Session::unbacked();
-        session.show_mode(Mode::Clean);
-        assert!(session.clean_ai_open());
-        assert!(!session.clean_ai_scan());
-        assert!(session.clean_ai().home().is_none());
-        assert_eq!(session.shell().activity(), Activity::Idle);
-        assert_eq!(session.shell().operation_id(), None);
+        assert!(session.open_ai_with(gate));
+        crate::clean::cleanup(&home);
+        session.apply_key(NavKey::Enter);
         assert_eq!(
-            session.clean_ai().failure_detail(),
-            Some(crate::copy::clean_ai_isolated_home_required(Locale::En))
+            session.clean_ai().gate(),
+            &ExplicitAiHome::Refused(ExplicitAiHomeRefusal::NotADirectory)
         );
-        if let Some(real) = real {
-            assert!(
-                !session
-                    .clean_ai()
-                    .failure_detail()
-                    .unwrap_or("")
-                    .contains(&real.display().to_string()),
-                "refusal must not name the real profile"
-            );
-            assert!(!session.clean_ai_scan_home(real));
-            assert!(session.clean_ai().home().is_none());
-            assert_eq!(session.shell().activity(), Activity::Idle);
-        }
-        if let Some(profile) = env::var_os("USERPROFILE") {
-            assert!(!session.clean_ai_scan_home(PathBuf::from(profile)));
-            assert!(session.clean_ai().home().is_none());
-        }
+        assert!(!session.workers_pending());
     }
 
     #[test]
     fn window_ai_scan_uses_only_the_explicit_temp_home() {
         use crate::clean_ai::{AiCategory, isolated_ai_review_home};
-        use devsweep_core::ai::AiProvider;
 
-        let _guard = ai_home_env_lock().lock().expect("ai home env lock");
         let home = isolated_ai_review_home();
-        let _restore = AiHomeEnvGuard::replace(Some(home.as_os_str()));
-        let real = crate::clean::ai_provider_home_from_env(AiProvider::Codex);
         let mut session = Session::unbacked();
         session.show_mode(Mode::Clean);
-        assert!(session.clean_ai_open());
+        assert!(session.open_ai_with(crate::clean::ExplicitAiHome::Isolated(home.clone())));
         assert!(session.clean_ai_scan());
         assert!(drain_until_idle(&mut session) > 0);
         let scanned = session
@@ -9108,9 +9546,6 @@ mod tests {
             .expect("explicit home")
             .to_path_buf();
         assert_eq!(scanned, home);
-        if let Some(real) = real {
-            assert_ne!(scanned, real);
-        }
         assert!(
             !session
                 .clean_ai()
