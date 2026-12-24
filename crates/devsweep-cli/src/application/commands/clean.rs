@@ -2,13 +2,16 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    fmt::Write,
     fs,
     path::Path,
 };
 
 use devsweep_core::{
     execution::{ConfirmationDigest, ExecutionError, ExecutionReport, ExecutionRequest, Executor},
-    model::{CLEANUP_PLAN_VERSION, CleanupIntent, ScanReport, TargetId, UntrustedPlan},
+    model::{
+        CLEANUP_PLAN_VERSION, CleanupIntent, ScanReport, TargetId, UntrustedPlan, UntrustedTarget,
+    },
     plan::validate_plan,
     scan::{ScanOptions, ScanProgressPolicy, Sweeper},
 };
