@@ -198,11 +198,15 @@ fn software_inventory_keeps_arrived_rows_when_another_source_fails() {
     let id = rows.entries[1].id.clone();
     review.apply_host_load(SoftwareHostLoad::Inventory(Ok(rows)), Locale::En);
     review.apply_host_load(
-        SoftwareHostLoad::Inventory(Err("MSI unavailable".into())),
+        SoftwareHostLoad::Inventory(Err("MSI: access_denied".into())),
         Locale::En,
     );
     assert_eq!(review.item(&id).unwrap().name, "Editor 00001");
-    assert!(review.lines().join(" ").contains("MSI unavailable"));
+    for locale in [Locale::En, Locale::ZhCn] {
+        assert!(review.lines().iter().any(|line| {
+            crate::copy::software_review_line(locale, line).contains("MSI: access_denied")
+        }));
+    }
     assert!(
         !review
             .lines()

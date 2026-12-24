@@ -97,8 +97,7 @@ tab changes. Drain the remaining sources before its terminal on return.
 Do not deliver either to a different tab. Retire unpublished reads and start
 a new generation on return. Wait for the last source before declaring a
 focused identity missing. Keep focus on a visible neighbour if one remains,
-but never transfer
-the old selection or authority. Retain update checks only for identical
+but never transfer the old selection or authority. Retain update checks only for identical
 package, source and installed/target versions. Conflicting provider matches
 are for inspection only.
 
@@ -106,7 +105,9 @@ Uninstall publishes separate ARP, MSI and current-user MSIX snapshots through
 the active inventory worker. Their identity namespaces are disjoint. Drop a
 superseded worker's progress receiver and consume all pending observations
 before its terminal. Keep successful observations on a sibling failure and
-distinguish partial coverage from a complete empty list. Keep each core
+distinguish partial coverage from a complete empty list. Give UIA the same
+localized warning, source and reason codes, empty state and no-match guidance
+that the Software page displays. Keep each core
 snapshot intact: directory discovery and receipt matching use the entry's
 original snapshot, not a newly fingerprinted union. Reuse the installed
 projection on navigation, and resolve visible rows through the identity index.

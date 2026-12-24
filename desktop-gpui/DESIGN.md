@@ -656,6 +656,9 @@ native caption targets are optical or system geometry, not text spacing.
   rows already shown while the remaining sources load, even across tabs.
   Show source restrictions and missing observations in words. Never treat
   a failed read as zero apps. Only the shared host review confirms a change.
+- Give source warnings, failure details and empty or filtered-out states
+  explicit accessible names matching their visible, localized text. These
+  messages are not actions and do not take keyboard focus.
 
 ### Settings and supporting evidence
 

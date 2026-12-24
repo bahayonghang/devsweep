@@ -51,7 +51,8 @@ still match. An ambiguous package can be inspected but not checked.
 Start with the text rows even while more sources or icons are loading.
 Switching tabs keeps the apps already listed in **Uninstall** while the
 remaining sources finish. A letter stands in for a missing or unreadable icon.
-An incomplete source is not evidence that an app is absent. Compare publishers,
+An incomplete source is not evidence that an app is absent. Screen readers
+can read the warning, source details and empty or no-match messages. Compare publishers,
 sources and package identities in **Details**, beside the list or below it
 in narrow windows.
 **Related directories** before uninstall is read-only. Use **Review selected**

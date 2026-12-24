@@ -33,6 +33,26 @@ pub(super) fn software_status(session: &Session, loading: bool) -> String {
     }
 }
 
+fn software_empty_state(
+    t: &Theme,
+    icon: &'static str,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    let title = title.into();
+    let body = body.into();
+    let name = if body.is_empty() {
+        title.clone()
+    } else {
+        format!("{title} {body}").into()
+    };
+    ui::empty_state(t, icon, title, body)
+        .id("software-empty-status")
+        .accessibility_id("software-empty-status")
+        .role(gpui::Role::Status)
+        .aria_label(name)
+}
+
 impl ShellView {
     pub(super) fn software_page(
         &mut self,
@@ -516,7 +536,7 @@ impl ShellView {
             // The page bar already says what is being read.
             rows = rows.child(div().py(ui::SPACE_4).child(ui::progress_track(t)));
         } else if !any_row && review.item_count() > 0 {
-            rows = rows.child(ui::empty_state(
+            rows = rows.child(software_empty_state(
                 t,
                 "search",
                 copy::pick(locale, "No matching items", "没有匹配项目"),
@@ -526,17 +546,19 @@ impl ShellView {
                     "调整搜索或筛选条件以显示更多项目。",
                 ),
             ));
-        } else if !any_row && !review.lines().is_empty() {
-            let lines = review
-                .lines()
+        } else if !any_row
+            && let Some((title, details)) = review.lines().split_first()
+        {
+            let body = details
                 .iter()
                 .map(|line| copy::software_review_line(locale, line))
-                .collect::<Vec<_>>();
-            rows = rows.child(ui::empty_state(
+                .collect::<Vec<_>>()
+                .join(" ");
+            rows = rows.child(software_empty_state(
                 t,
                 "software",
-                lines[0].clone(),
-                lines[1..].join(" "),
+                copy::software_review_line(locale, title),
+                body,
             ));
         } else if !any_row {
             let (title, body) = match review.segment() {
@@ -553,7 +575,7 @@ impl ShellView {
                     copy::software_empty_detail(locale),
                 ),
             };
-            rows = rows.child(ui::empty_state(t, "software", title, body));
+            rows = rows.child(software_empty_state(t, "software", title, body));
         }
         let detail = shell
             .selection(Mode::Software)
@@ -654,15 +676,18 @@ impl ShellView {
                 )
             })
             .when(review.incomplete() && any_row, |page| {
-                page.child(ui::notice(
-                    t,
-                    Tone::Warning,
-                    copy::pick(
-                        locale,
-                        "Some sources are incomplete. You can inspect the rows already listed.",
-                        "部分来源不完整，可先查看已列出的条目。",
-                    ),
-                ))
+                let warning = copy::pick(
+                    locale,
+                    "Some sources are incomplete. You can inspect the rows already listed.",
+                    "部分来源不完整，可先查看已列出的条目。",
+                );
+                page.child(
+                    ui::notice(t, Tone::Warning, warning)
+                        .id("software-source-warning")
+                        .accessibility_id("software-source-warning")
+                        .role(gpui::Role::Status)
+                        .aria_label(warning),
+                )
             })
             .child(
                 div()
@@ -677,10 +702,15 @@ impl ShellView {
             .when(any_row && !review.loading(), |page| {
                 page.child(
                     div().flex().flex_col().gap(ui::SPACE_1).children(
-                        review
-                            .lines()
-                            .iter()
-                            .map(|line| ui::muted(t, copy::software_review_line(locale, line))),
+                        review.lines().iter().enumerate().map(|(index, line)| {
+                            let text = SharedString::from(copy::software_review_line(locale, line));
+                            let id = SharedString::from(format!("software-source-detail-{index}"));
+                            ui::muted(t, text.clone())
+                                .id(ElementId::Name(id.clone()))
+                                .accessibility_id(id)
+                                .role(gpui::Role::Label)
+                                .aria_label(text)
+                        }),
                     ),
                 )
             })
