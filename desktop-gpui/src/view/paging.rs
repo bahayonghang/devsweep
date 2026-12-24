@@ -280,7 +280,10 @@ mod tests {
         ] {
             let visible = FocusTarget::Group.page_bounds(header, |b| reveal_delta(rows, b));
             assert!(visible.top() >= rows.top() && visible.bottom() <= rows.bottom());
-            assert_eq!(visible.top() + reveal_delta(page, visible), px(expected_top));
+            assert_eq!(
+                visible.top() + reveal_delta(page, visible),
+                px(expected_top)
+            );
         }
     }
 }
