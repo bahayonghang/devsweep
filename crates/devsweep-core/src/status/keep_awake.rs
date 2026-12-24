@@ -610,6 +610,11 @@ impl KeepAwakeService {
                 reason: "platform_unsupported",
             });
         }
+        Self::validate_start(owner, duration)
+    }
+
+    /// Check the request before starting a service or inspecting a result channel.
+    pub fn validate_start(owner: &str, duration: Duration) -> Result<(), KeepAwakeError> {
         let duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
         if duration_ms == 0
             || duration > Duration::from_millis(MAX_KEEP_AWAKE_MS)

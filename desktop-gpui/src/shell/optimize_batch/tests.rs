@@ -122,6 +122,54 @@ fn desktop_batch_selection_preview_confirmation_and_history_use_the_same_executo
 }
 
 #[test]
+fn maintenance_confirmation_warns_only_for_removals_ready_in_this_preview() {
+    use crate::ui::ButtonKind::{Danger, Primary};
+
+    let path = Path::new("unused-preview-only.jsonl");
+    let mut session = Session::unbacked();
+    session.optimize_batch.executor = Some(Arc::new(MaintenanceExecutor::observed_batch_fixture(
+        path,
+        |_| panic!("a preview cannot dispatch"),
+    )));
+    session.show_mode(Mode::Optimize);
+    let review = |session: &mut Session| {
+        session.review_batch();
+        let preview = session.take_jobs().pop().unwrap();
+        assert!(session.apply_job(preview.run()));
+        session.batch().confirmation_control(Locale::En).unwrap()
+    };
+    session.toggle_batch_item("dns.flush");
+    assert_eq!(review(&mut session), ("Flush DNS cache", Primary));
+    session.toggle_batch_item("maintenance.dead_startup");
+    assert_eq!(review(&mut session), ("Run reviewed maintenance", Danger));
+    session.toggle_batch_item("dns.flush");
+    assert_eq!(review(&mut session), ("Remove broken entries", Danger));
+    assert_eq!(
+        session.batch().confirmation_control(Locale::ZhCn),
+        Some(("移除失效启动项", Danger))
+    );
+
+    session.apply_key(NavKey::Escape);
+    session.toggle_batch_guidance();
+    session.activate_mode_row(Mode::Optimize, "guidance.network_reset");
+    assert!(session.batch().confirmation_control(Locale::En).is_none());
+    session.activate_mode_row(Mode::Optimize, "settings.search");
+    let preview = session.take_jobs().pop().unwrap();
+    assert!(session.apply_job(preview.run()));
+    assert_eq!(
+        session.batch().confirmation_control(Locale::En),
+        Some(("Open search settings", Primary))
+    );
+
+    session.optimize_batch.executor =
+        Some(Arc::new(MaintenanceExecutor::isolated_batch_fixture(path)));
+    session.toggle_batch_item("dns.flush");
+    assert_eq!(review(&mut session), ("Run reviewed maintenance", Primary));
+    session.toggle_batch_item("dns.flush");
+    assert_eq!(review(&mut session).1, Primary);
+}
+
+#[test]
 fn discarded_review_keeps_focus_and_a_mismatched_preview_never_arms_confirm() {
     let mut session = Session::unbacked();
     session.optimize_batch.executor = Some(Arc::new(MaintenanceExecutor::isolated_batch_fixture(

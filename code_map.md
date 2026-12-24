@@ -240,6 +240,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
   local fixed-drive, no-reparse resource reads for background Software jobs.
 - `desktop-gpui/src/host_review/` - reviewed uninstall identity and receipt-bound leftover moves.
 - `desktop-gpui/src/shell/optimize_batch.rs`, `shell/optimize_batch/evidence.rs`, `view/page_optimize.rs` - single and ordered plans, Settings handoffs, progress, cancellation and per-item receipts.
+  `desktop-gpui/src/copy.rs` pairs each Optimize title with its impact or guidance and confirmation details.
 - `desktop-gpui/src/tray/windows.rs`, `desktop-gpui/src/view/tray_panel.rs` - Windows notification callbacks, panel visibility and shared Status samples.
 - `desktop-gpui/src/analyze.rs`, `analyze_window.rs` - Analyze selection and cached folder/ranked projections shared by `view/page_analyze.rs`. `shell/analyze_navigation.rs` covers paging, focus and the Windows display fixture.
 - `desktop-gpui/src/view/page_status.rs`, `src/status_panel.rs` - sample age, trend peaks, process counts and the main/tray readings.

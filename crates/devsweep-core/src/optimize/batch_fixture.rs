@@ -3,6 +3,7 @@ use super::{
     LivePreflight, MaintenanceCatalogueEntryV1, MaintenanceExecutor, OptimizeAuditErrorCode,
     OptimizePlanError, PrecheckReason, ResolvedMaintenanceAction, ValidatedMaintenanceAction,
     execution::{AdapterEvidence, DispatchTiming, MaintenanceDispatch},
+    maintenance::{DeadStartupDeletion, DeadStartupKind},
 };
 use crate::process::FlagCancelObserver;
 use std::{
@@ -51,6 +52,19 @@ impl<F: Send + Sync> LivePreflight for Observed<F> {
                 program: PathBuf::from("isolated-unlaunchable"),
                 argv: vec![entry.id.into()],
             }),
+            super::catalogue::MAINTENANCE_DEAD_STARTUP_ID => {
+                Ok(ResolvedMaintenanceAction::DeadStartup {
+                    backup_path: "isolated-startup.reg".into(),
+                    backup_body: "; isolated fixture".into(),
+                    deletions: vec![DeadStartupDeletion {
+                        name: "Atlas".into(),
+                        kind: DeadStartupKind::StartupLink,
+                        target: "missing-atlas.exe".into(),
+                        link_path: Some("Atlas.lnk".into()),
+                    }],
+                    skip_names: Vec::new(),
+                })
+            }
             _ => Isolated.resolve(entry),
         }
     }

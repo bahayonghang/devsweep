@@ -13,11 +13,11 @@ use devsweep_core::status::{
     HostProcessControl, KeepAwakeError, KeepAwakeService, KeepAwakeSession, KeepAwakeStatusV1,
     KeepAwakeVerb, LiveRequest, ProcessActionAudit, ProcessActionError, ProcessTerminationPlanV1,
     StatusError, StatusEventV1, StatusSnapshotV1, TerminalReason, bind_process_termination_plan,
-    capture_snapshot, explain_health, preview_bound_process, query_keep_awake,
-    spawn_live_with_window, terminate_bound_process_audited,
+    capture_snapshot, explain_health, preview_bound_process, spawn_live_with_window,
+    terminate_bound_process_audited,
 };
 #[cfg(test)]
-use devsweep_core::status::{RecordingBackend, SystemClock};
+use devsweep_core::status::{RecordingBackend, SystemClock, query_keep_awake};
 
 use super::super::{
     cli::{
@@ -58,10 +58,10 @@ pub(super) fn run(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
                     run_keep_awake(cli, locale, command, session_service)
                 }
                 StatusKeepAwakeCommand::Status(command) => {
-                    run_keep_awake_query(cli, locale, command, "STATUS")
+                    run_keep_awake_query(cli, locale, command, KeepAwakeVerb::Status)
                 }
                 StatusKeepAwakeCommand::Stop(command) => {
-                    run_keep_awake_query(cli, locale, command, "STOP")
+                    run_keep_awake_query(cli, locale, command, KeepAwakeVerb::Stop)
                 }
             },
         },
@@ -426,19 +426,15 @@ fn run_keep_awake(
     command: &StatusKeepAwakeRunCommand,
     service: impl FnOnce() -> KeepAwakeService,
 ) -> Result<(), ApplicationError> {
+    let map_error = |error| localize_keep_awake_error(cli, locale, map_keep_awake(error));
+    let duration = Duration::from_millis(command.duration_ms);
+    KeepAwakeService::validate_start(&command.owner, duration).map_err(map_error)?;
     preflight_action_output(cli)?;
     install_ctrl_c_handler();
     CTRL_C.store(false, Ordering::SeqCst);
-    let session = KeepAwakeSession::open(
-        service(),
-        &command.owner,
-        Duration::from_millis(command.duration_ms),
-        command.confirm,
-    )
-    .map_err(|error| localize_keep_awake_error(cli, locale, map_keep_awake(error)))?;
-    let lease = session
-        .status()
-        .map_err(|error| localize_keep_awake_error(cli, locale, map_keep_awake(error)))?;
+    let session = KeepAwakeSession::open(service(), &command.owner, duration, command.confirm)
+        .map_err(map_error)?;
+    let lease = session.status().map_err(map_error)?;
     emit_keep_awake(
         cli,
         locale,
@@ -461,26 +457,19 @@ fn run_keep_awake_query(
     cli: &Cli,
     locale: Locale,
     command: &StatusKeepAwakeTokenCommand,
-    verb: &str,
+    verb: KeepAwakeVerb,
 ) -> Result<(), ApplicationError> {
-    let protocol_verb = if verb == "STOP" {
+    let map_error = |error| localize_keep_awake_error(cli, locale, map_keep_awake(error));
+    let send = verb
+        .prepare(&command.endpoint, &command.token, &command.owner)
+        .map_err(map_error)?;
+    let command_name = if verb == KeepAwakeVerb::Stop {
         preflight_action_output(cli)?;
-        KeepAwakeVerb::Stop
-    } else {
-        KeepAwakeVerb::Status
-    };
-    let lease = query_keep_awake(
-        &command.endpoint,
-        protocol_verb,
-        &command.token,
-        &command.owner,
-    )
-    .map_err(|error| localize_keep_awake_error(cli, locale, map_keep_awake(error)))?;
-    let command_name = if verb == "STOP" {
         "status.keep-awake.stop"
     } else {
         "status.keep-awake.status"
     };
+    let lease = send().map_err(map_error)?;
     emit_keep_awake(cli, locale, command_name, &command.endpoint, &lease)
 }
 

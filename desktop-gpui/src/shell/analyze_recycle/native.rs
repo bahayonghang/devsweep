@@ -82,6 +82,82 @@ fn counting_executor(dispatch: impl Fn(&[u32]) + Send + Sync + 'static) -> TestE
 }
 
 #[test]
+fn analyze_receipt_stays_with_its_snapshot_after_a_rescan() {
+    check_receipt_source(false);
+}
+
+#[test]
+fn analyze_receipt_arriving_after_snapshot_replacement_only_updates_history() {
+    check_receipt_source(true);
+}
+
+fn check_receipt_source(late: bool) {
+    let root = env::temp_dir().join(format!("devsweep-receipt-{late}-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for name in ["source", "replacement"] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("sample.bin"), b"sample").unwrap();
+    }
+    let outcomes: [(TestExecutor, &str, &str); 3] = [
+        (
+            counting_executor(|ids| assert_eq!(ids, [1])),
+            "Moved IDs: #1",
+            "replacement",
+        ),
+        (
+            Arc::new(|_, _, _| Err(AnalyzeSavedError::Execution(anyhow::anyhow!("interrupted")))),
+            "unknown",
+            "replacement",
+        ),
+        (
+            Arc::new(|_, _, _| Err(AnalyzeSavedError::StaleConfirmation)),
+            "stale_confirmation",
+            "source",
+        ),
+    ];
+    for (execute, expected, next_root) in outcomes {
+        let mut session = Session::unbacked();
+        session.show_mode(Mode::Analyze);
+        assert!(session.analyze_open_isolated_root(root.join("source")));
+        let source = session.analyze_window().unwrap();
+        let origin = source.snapshot().root.normalized.clone();
+        let id = source.first_file_id().unwrap();
+        session.analyze_mark(id, false);
+        let (sender, calls) = std::sync::mpsc::channel();
+        session.recycle_executor = Some(Arc::new(move |plan, digest, cancel| {
+            assert_eq!(plan.selected_node_ids, [id]);
+            sender.send(plan.operation_id.clone()).unwrap();
+            execute(plan, digest, cancel)
+        }));
+        assert!(session.analyze_preview_recycle());
+        let preview = session.take_jobs().pop().unwrap().run();
+        assert!(session.apply_job(preview));
+        assert!(session.confirm(session.confirmation().unwrap()));
+        let job = session.take_jobs().pop().unwrap();
+        if late {
+            assert!(session.analyze_open_isolated_root(root.join(next_root)));
+            assert_eq!(session.request_window_close(false), WindowClose::Wait);
+        }
+        assert!(session.apply_job(job.run()));
+        let operation = calls.try_recv().unwrap();
+        assert!(calls.try_recv().is_err());
+        if !late {
+            assert!(session.analyze_recycle_status().unwrap().contains(expected));
+            assert!(session.analyze_open_isolated_root(root.join(next_root)));
+        }
+        let current = session.analyze_window().unwrap();
+        assert_eq!(current.first_file_id(), Some(id));
+        assert!(!current.stale());
+        assert_eq!(session.analyze_recycle_status(), None);
+        assert!(!session.analyze_moving());
+        let history = session.shell().history_rows();
+        assert!(history[0].contains(&operation));
+        assert!(history[0].contains(&origin) && history[0].contains(expected));
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn analyze_mixed_dispatch_rechecks_ownership_and_identifies_only_the_accepted_node() {
     let root = env::temp_dir().join(format!("devsweep-analyze-recheck-{}", std::process::id()));
     let mut session = Session::unbacked();

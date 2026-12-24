@@ -322,6 +322,61 @@ fn refuses_action_file(command: &mut Command, output: &Path) {
 }
 
 #[test]
+fn action_preflight_localizes_human_diagnostics_and_escapes_output_paths() {
+    let temp = isolated();
+    let home = temp.path();
+    fs::write(home.join("plan"), br#"{"version":2,"targets":[]}"#).unwrap();
+    fs::write(home.join("existing"), b"sentinel").unwrap();
+    let execute = || unconfirmed_digest_action(home, "clean execute");
+    for (language, conflict, inspection, existing) in [
+        (
+            "zh-CN",
+            "输出路径与本次操作所需的路径冲突",
+            "无法检查输出路径",
+            "输出文件已存在",
+        ),
+        (
+            "en",
+            "output conflicts with a path required by the action",
+            "failed to inspect output",
+            "Output already exists",
+        ),
+    ] {
+        for (path, code, message) in [
+            ("DevSweep", "output_open_failed", conflict),
+            ("missing/\u{202e}file", "output_open_failed", inspection),
+            ("existing", "output_exists", existing),
+        ] {
+            let out = execute()
+                .args(["--language", language, "--output", path])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(6), "{out:?}");
+            assert!(out.stdout.is_empty());
+            let diagnostic = String::from_utf8(out.stderr).unwrap();
+            assert!(
+                diagnostic.contains(&format!("{code}: {message}")),
+                "{diagnostic}"
+            );
+            assert!(diagnostic.contains(&path.replace('\u{202e}', "\\u{202e}")));
+            assert!(!diagnostic.contains('\u{202e}'));
+        }
+    }
+    let machine = execute()
+        .args(["--format", "json", "--output", "DevSweep"])
+        .output()
+        .unwrap();
+    assert_eq!(machine.status.code(), Some(6));
+    assert!(machine.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(machine.stderr).unwrap().trim(),
+        "output_open_failed: output conflicts with a path required by the action: DevSweep"
+    );
+    assert_eq!(fs::read(home.join("existing")).unwrap(), b"sentinel");
+    assert!(!home.join("DevSweep").exists());
+}
+
+#[test]
 fn clean_execute_reserves_its_journal_lock_and_required_directories() {
     let temp = isolated();
     let home = temp.path();
@@ -411,12 +466,40 @@ fn clean_execute_keeps_results_outside_selected_sources_only() {
         std::os::unix::fs::symlink(&nested, home.join("alias")).unwrap();
         refuses_action_file(&mut execute(), Path::new("alias/result"));
     }
+    // The final parent is outside the selection, but the path to it can
+    // disappear with the selected directory.
+    #[cfg(unix)]
+    refuses_action_file(&mut execute(), &selected.join("../receipt"));
+    let escape = selected.join("outside");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&sibling, &escape).unwrap();
+    #[cfg(windows)]
+    assert!(
+        Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/j"])
+            .arg(&escape)
+            .arg(&sibling)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    refuses_action_file(&mut execute(), &escape.join("receipt"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&escape, home.join("indirect")).unwrap();
+        refuses_action_file(&mut execute(), Path::new("indirect/receipt"));
+    }
     for existing in [&selected, &keep, &link] {
         let out = execute().arg("--output").arg(existing).output().unwrap();
         assert_eq!(out.status.code(), Some(6), "{out:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("output_exists"));
     }
-    for other in [sibling, unselected] {
+    #[cfg(windows)]
+    let indirect = selected.join(".."); // Win32 collapses ".." before traversal.
+    #[cfg(unix)]
+    let indirect = sibling.join("..");
+    for other in [sibling, unselected, indirect] {
         let output = other.join("result");
         let out = execute().arg("--output").arg(&output).output().unwrap();
         assert_eq!(out.status.code(), Some(3), "{out:?}");
@@ -972,6 +1055,61 @@ impl KeepAwakeAudit for OnStop {
         }
         self.records.append(record)
     }
+}
+
+#[test]
+fn invalid_keep_awake_inputs_take_precedence_over_a_closed_pipe() {
+    let temp = isolated();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    let stop = |endpoint, token, owner| {
+        [
+            "stop",
+            "--endpoint",
+            endpoint,
+            "--token",
+            token,
+            "--owner",
+            owner,
+        ]
+    };
+    let run = [
+        "run",
+        "--owner",
+        "invalid owner",
+        "--duration-ms",
+        "1000",
+        "--confirm",
+    ];
+    for (args, code) in [
+        (stop("bad", "t", "o").as_slice(), "invalid_endpoint"),
+        (stop(&endpoint, "bad token", "o").as_slice(), "invalid_plan"),
+        (stop(&endpoint, "t", "bad owner").as_slice(), "invalid_plan"),
+        (run.as_slice(), "invalid_plan"),
+    ] {
+        for format in ["human", "json"] {
+            let out = cli(temp.path())
+                .args(["status", "keep-awake"])
+                .args(args)
+                .args(["--format", format])
+                .stdout(closed_pipe())
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+            if format == "human" {
+                assert!(
+                    String::from_utf8_lossy(&out.stderr).contains(code),
+                    "{out:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(!temp.path().join("DevSweep/audit").exists());
 }
 
 #[test]

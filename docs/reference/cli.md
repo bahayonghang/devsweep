@@ -62,6 +62,9 @@ composition (such as `é` versus `e` plus a combining accent) also conflict.
 For `clean execute`, save results outside the selected cleanup paths. For
 example, when moving `.pytest_cache`, choose a file beside it, not
 `.pytest_cache/result.json`. A directory alias does not bypass this check.
+The path must not depend on a link inside the
+directory being moved. On Unix, `.pytest_cache/../result.json` also needs
+that directory, so use `result.json` instead.
 Unselected targets do not block output. Keep results outside directories
 selected for AI cleanup, Analyze recycling or Software leftover removal too.
 

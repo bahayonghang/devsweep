@@ -3381,6 +3381,7 @@ impl Session {
                 self.shell.clear_row_selection(Mode::Analyze);
                 let ids = window.child_ids().iter().map(u32::to_string).collect();
                 self.analyze_window = Some(window);
+                self.recycle_receipt = None;
                 self.analyze_notice = None;
                 self.shell.set_row_ids(Mode::Analyze, ids);
                 true
