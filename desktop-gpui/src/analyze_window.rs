@@ -32,6 +32,8 @@ pub struct AnalyzeWindow {
     pub comparison: Option<Result<devsweep_core::analysis::AnalyzeComparisonV1, &'static str>>,
     board: AnalyzeBoard,
     parent_id: u32,
+    folder: Projection,
+    ranked: Projection,
     recycle: recycle::Recycle,
     stale: bool,
     largest: devsweep_core::analysis::AnalyzeLargestV1,

@@ -4,6 +4,8 @@
 //! authority. A completion applies only when its operation id is still current
 //! and has not been canceled.
 
+#[cfg(test)]
+mod analyze_navigation;
 mod analyze_recycle;
 mod confirmation;
 mod optimize_batch;
@@ -1255,6 +1257,8 @@ pub struct Session {
     notices: Vec<StoreName>,
     analyze_board: Option<AnalyzeBoard>,
     analyze_window: Option<AnalyzeWindow>,
+    #[cfg(test)]
+    pub(crate) analyze_display_only: bool,
     recycle_dispatch: Option<analyze_recycle::Dispatch>,
     recycle_receipt: Option<String>,
     #[cfg(test)]
@@ -1671,6 +1675,8 @@ impl Session {
             notices,
             analyze_board: None,
             analyze_window: None,
+            #[cfg(test)]
+            analyze_display_only: false,
             recycle_dispatch: None,
             recycle_receipt: None,
             #[cfg(test)]
@@ -2175,10 +2181,12 @@ impl Session {
             }
         }
         self.shell.apply_key(key);
-        if mode_before == Mode::Analyze
-            && (self.shell.mode() != mode_before || self.shell.surface() != before)
-        {
-            self.retire_analyze_review();
+        if self.shell.mode() != mode_before || self.shell.surface() != before {
+            match mode_before {
+                Mode::Analyze => self.retire_analyze_review(),
+                Mode::Clean => self.retire_ai_preview(),
+                _ => {}
+            }
         }
         if mode_before == Mode::Optimize
             && (self.shell.mode() != mode_before
@@ -2451,26 +2459,28 @@ impl Session {
         let selected = self
             .shell
             .focused_row(Mode::Analyze)
+            .or_else(|| {
+                self.shell
+                    .visible_row_ids(Mode::Analyze)
+                    .first()
+                    .map(String::as_str)
+            })
             .and_then(|id| id.parse::<u32>().ok());
+        if let Some(id) = selected
+            && self.analyze_drill(id)
+        {
+            return;
+        }
         let Some(window) = self.analyze_window.as_mut() else {
             return;
         };
         if window.comparison.is_some() {
             return;
         }
-        if let Some(id) = selected {
-            if window.board().node(id).is_some_and(|node| {
-                node.kind == devsweep_core::analysis::AnalyzeNodeKind::Directory
-            }) {
-                window.drill(id);
-                let ids = window.child_ids().iter().map(u32::to_string).collect();
-                self.shell.set_row_ids(Mode::Analyze, ids);
-                self.analyze_board = Some(window.board().clone());
-                return;
-            }
-            if window.board().checked_count() == 0 {
-                self.analyze_select(id);
-            }
+        if window.board().checked_count() == 0
+            && let Some(id) = selected
+        {
+            window.select(id);
         }
         if self.confirmation().is_none() {
             self.analyze_preview_recycle();
@@ -2831,6 +2841,10 @@ impl Session {
 
     /// Button and file-row Enter enqueue the same read. No file access here.
     pub fn analyze_preview_recycle(&mut self) -> bool {
+        #[cfg(test)]
+        if self.analyze_display_only {
+            return false;
+        }
         if self.shell.mode() != Mode::Analyze
             || self.shell.surface() != Surface::Mode
             || self.clean.native_fixture().is_some()
@@ -4022,6 +4036,7 @@ impl Session {
         }
         if mode != self.shell.mode() {
             self.retire_analyze_review();
+            self.retire_ai_preview();
             self.leave_batch();
             self.host_cancel();
         }
@@ -4049,6 +4064,7 @@ impl Session {
         self.cancel_uninstall_review();
         self.leave_batch();
         self.retire_analyze_review();
+        self.retire_ai_preview();
         self.shell.open_menu_item(index);
         self.note_history_opened(before);
     }
@@ -4096,6 +4112,7 @@ impl Session {
         self.cancel_uninstall_review();
         self.leave_batch();
         self.retire_analyze_review();
+        self.retire_ai_preview();
         self.shell.open_surface(Surface::Settings);
     }
 

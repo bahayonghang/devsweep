@@ -365,7 +365,9 @@ impl ShellView {
                 "analyze-choose-root",
                 "folder",
                 copy::clean_root_choose(locale),
-                if !detail && self.session.analyze_roots().is_empty() {
+                if !browse_host {
+                    ButtonKind::Disabled
+                } else if !detail && self.session.analyze_roots().is_empty() {
                     ButtonKind::Primary
                 } else {
                     ButtonKind::Secondary
