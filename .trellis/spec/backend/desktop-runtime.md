@@ -224,7 +224,16 @@ icon. Verify with one tab selected and another focused in the native window.
 
 ## Optimize batch review
 
-The native batch catalogue initially checks no operation. The collapsed guidance and Settings section has no batch selectors. The review keeps the immutable V2 plan and live digest together in the session. Changing the selection discards the review. Confirmation is a separate control bound to its generation. Running batches process items on the shared desktop worker system, report the current operation and allow cancellation between items. A fixture-enabled build can use a fixed, isolated adapter which never calls the host maintenance implementation.
+The native catalogue starts with no selection. Guidance and read-only entries cannot run. Opening Settings has its own single plan and does not change the selected batch or count as maintenance. Single tasks use V1 except dead-startup removal, which needs V2 to bind the backup contents. Ordered batches use V2. The session binds confirmation to the reviewed plan, live digest and generation. A changed selection invalidates the review. A late preview cannot replace an execution.
+
+Software, Status and Optimize keep actions outside the scrollable evidence reader. Arrow and page keys scroll the evidence without targeting the underlying list. Returning restores list focus. Running batches retain recorded audit IDs and outcomes while the next item runs. Cancellation only stops subsequent items. A dispatched task with no verified terminal is not a success.
+
+Windows test binaries expose two ignored full-window tests. Set `DEVSWEEP_REVIEW_RECEIPT=scene:en:dark:125:expected_dispatches` and `DEVSWEEP_CONFIRM_WINDOW=720x560` (or `720x820`, `1240x560`, `1240x820`). Use `en` or `zh`, `light` or `dark`, and `100`, `110` or `125`. Run one test per process with `--ignored --nocapture --test-threads=1`. Close the window to check the dispatch count.
+
+- `native_maintenance_review_receipt`: `catalogue`, `single`, `refused`, `mixed`, `cancel`, `settings`. Confirming `mixed` dispatches three synthetic operations. In `cancel`, confirm then stop during the first task within 120 seconds. Only the first task dispatches.
+- `native_long_host_review_receipt`: `picker` or `host`. Selecting a directory only prepares a review. A confirmed move dispatches once to the counting adapter.
+
+These sessions use no preference files, tray or startup probes. They keep the native material and use isolated adapters, not host maintenance or software executors.
 
 ## Settings diagnostics
 

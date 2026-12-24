@@ -142,7 +142,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
   `crates/devsweep-core/src/status/process_action_audit.rs` -
   PID/creation-time-bound process review, protected classes and audited termination;
   process-specific events share the Status journal without becoming liveness proof.
-- `crates/devsweep-core/src/optimize/batch.rs` - ordered maintenance plans, live batch previews and per-item audit outcomes.
+- `crates/devsweep-core/src/optimize/batch.rs` - ordered maintenance plans, live batch previews, item boundaries and recorded audit outcomes.
 - `crates/devsweep-core/src/history/totals.rs` - aggregate terminal results by domain and track incomplete evidence.
 - `crates/devsweep-core/src/history/mod.rs` - inspect-only reader for the fixed
   Clean/Software/Optimize/Status V1 domains, including Software support lifecycle.
@@ -217,15 +217,15 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `desktop-gpui/src/clean_ai.rs`, `clean_map.rs` - Clean AI subview and
   confidence-qualified disk-map projection; no execution authority.
 - `desktop-gpui/src/software_review.rs`, `optimize_board.rs`, `workbench_review.rs` - Software/Optimize review models; host reads only in `load_host`.
-- `desktop-gpui/src/host_review.rs`, `view/host_review.rs` - immutable host review,
-  core previews, explicit confirmation, results and fixed actions for the
-  currently approved startup/update/keep-awake/process scope.
+- `desktop-gpui/src/host_review.rs`, `view/host_review.rs` - target-bound host previews,
+  full evidence, keyboard scrolling, fixed confirmation and return controls for
+  Software and Status. Optimize reuses the evidence reader.
 - `desktop-gpui/src/host_action_tests.rs` - fake-executor Session regressions for
   stale authority, inverse startup review, finite leases and lifecycle cleanup.
 - `desktop-gpui/src/software_icons.rs` - bounded positive/negative icon cache and
   local fixed-drive, no-reparse resource reads for background Software jobs.
 - `desktop-gpui/src/host_review/` - reviewed uninstall identity and receipt-bound leftover moves.
-- `desktop-gpui/src/shell/optimize_batch.rs`, `desktop-gpui/src/view/page_optimize.rs` - maintenance selection, worker progress and result rows.
+- `desktop-gpui/src/shell/optimize_batch.rs`, `shell/optimize_batch/evidence.rs`, `view/page_optimize.rs` - single and ordered plans, Settings handoffs, progress, cancellation and per-item receipts.
 - `desktop-gpui/src/tray/windows.rs`, `desktop-gpui/src/view/tray_panel.rs` - Windows notification callbacks, panel visibility and shared Status samples.
 - `desktop-gpui/src/analyze*.rs`, `status_panel.rs` - Analyze board/window and Status projections.
 - `desktop-gpui/assets/` - beaver master PNG/ICO, licensed Earth still (see `desktop-gpui/THIRD_PARTY_NOTICES.txt`), original `icons/*.svg`.
