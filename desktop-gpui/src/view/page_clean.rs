@@ -607,7 +607,12 @@ impl ShellView {
             .child(ui::empty_state(
                 t,
                 "alert",
-                copy::clean_phase_failed(locale),
+                match self.session.clean_outcome() {
+                    Some(
+                        CleanOutcomeNotice::UnknownAfterDispatch | CleanOutcomeNotice::NotStarted,
+                    ) => copy::pick(locale, "No result available", "未收到操作结果"),
+                    _ => copy::clean_phase_failed(locale),
+                },
                 detail,
             ))
             .into_any_element()
@@ -1597,6 +1602,11 @@ impl ShellView {
                 Tone::Warning,
                 clean_outcome_line(locale, notice),
             ));
+        }
+        if phase == AiSubviewPhase::Review
+            && let Some(detail) = view.failure_detail()
+        {
+            page = page.child(ui::notice(t, Tone::Warning, detail.to_owned()));
         }
         let body = match phase {
             AiSubviewPhase::Landing => ui::any(

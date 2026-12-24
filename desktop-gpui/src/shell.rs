@@ -5,7 +5,9 @@
 //! and has not been canceled.
 
 mod optimize_batch;
+mod workers;
 pub(crate) use optimize_batch::{BatchDelivery, BatchError, BatchJob, BatchState};
+use workers::{Fault, Kind, Workers};
 
 use std::{
     collections::VecDeque,
@@ -233,6 +235,8 @@ pub enum CleanOutcomeNotice {
     Empty,
     Partial,
     Failed,
+    NotStarted,
+    UnknownAfterDispatch,
     Canceled,
     StalePreview,
     ConfirmationRequired,
@@ -389,10 +393,6 @@ impl SharedMailbox {
         Ok(())
     }
 
-    pub fn len(&self) -> usize {
-        self.events.lock().expect("mailbox lock").len()
-    }
-
     /// Removes and returns at most `limit` queued events in arrival order.
     pub fn take_batch(&self, limit: usize) -> Vec<MailEvent> {
         let mut events = self.events.lock().expect("mailbox lock");
@@ -411,17 +411,6 @@ impl Default for SharedMailbox {
 pub struct Poll {
     pub applied: usize,
     pub decorative_frame: bool,
-}
-
-/// Run `work` off the caller thread and post one event. The caller does not join.
-pub fn dispatch_blocking<F>(mailbox: Arc<SharedMailbox>, work: F)
-where
-    F: FnOnce() -> MailEvent + Send + 'static,
-{
-    thread::spawn(move || {
-        let event = work();
-        let _ = mailbox.try_post(event);
-    });
 }
 
 /// Visible Clean/Software/Optimize rows. The shell may store every id; rendering
@@ -540,6 +529,7 @@ pub struct ShellState {
     menu_index: usize,
     memories: [ModeMemory; 5],
     history: Vec<String>,
+    audit_rows: Vec<String>,
     history_store: HistoryStoreView,
     history_selection: Option<String>,
     rules: Vec<String>,
@@ -577,6 +567,7 @@ impl ShellState {
             menu_index: 0,
             memories: Default::default(),
             history: Vec::new(),
+            audit_rows: Vec::new(),
             history_store: HistoryStoreView::NotLoaded,
             history_selection: None,
             rules: Vec::new(),
@@ -633,8 +624,32 @@ impl ShellState {
     }
 
     pub(crate) fn set_history_store(&mut self, view: HistoryStoreView, lines: Vec<String>) {
-        self.history = lines;
+        self.audit_rows = lines;
         self.history_store = view;
+    }
+
+    pub(crate) fn history_rows(&self) -> Vec<String> {
+        let mut rows = Vec::with_capacity(self.history.len() + self.audit_rows.len());
+        let prefix = crate::copy::pick(self.locale, "This session", "本次会话");
+        rows.extend(
+            self.history()
+                .iter()
+                .rev()
+                .map(|line| format!("{prefix}: {line}")),
+        );
+        if !rows.is_empty() {
+            match self.history_store() {
+                HistoryStoreView::Unavailable => {
+                    rows.push(crate::copy::history_unavailable(self.locale).into())
+                }
+                HistoryStoreView::Empty => {
+                    rows.push(crate::copy::history_empty(self.locale).into())
+                }
+                _ => {}
+            }
+        }
+        rows.extend(self.audit_rows.iter().cloned());
+        rows
     }
 
     pub fn rules(&self) -> &[String] {
@@ -1134,7 +1149,11 @@ pub enum StatusLiveFault {
 
 pub struct Session {
     shell: ShellState,
-    mailbox: Arc<SharedMailbox>,
+    workers: Workers,
+    diagnostics_failure: Option<Fault>,
+    overview_job: Option<u64>,
+    overview_failure: Option<Fault>,
+    failed_icons: Option<u64>,
     files: Option<PreferenceFiles>,
     draft: Draft,
     desktop_blocked: bool,
@@ -1213,10 +1232,7 @@ pub struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.optimize_batch.cancel();
-        if let Some((_, cancel)) = &self.host_job {
-            cancel.request_cancel();
-        }
+        self.finish_workers();
         // A pending status-query worker may still hold an executor Arc. Clear
         // and join explicitly instead of relying on the last Arc being dropped
         // before the native app exits.
@@ -1271,7 +1287,9 @@ pub enum BackgroundJob {
     StatusSnapshot {
         generation: u64,
     },
-    AnalyzeOverview,
+    AnalyzeOverview {
+        generation: u64,
+    },
     AnalyzeScan {
         generation: u64,
         path: PathBuf,
@@ -1281,6 +1299,7 @@ pub enum BackgroundJob {
 
 /// The finished result of one [`BackgroundJob`].
 pub enum JobResult {
+    Clean(MailEvent),
     Doctor {
         generation: u64,
         report: Option<DoctorReport>,
@@ -1321,7 +1340,10 @@ pub enum JobResult {
         /// Boxed: a snapshot is far larger than the other results.
         result: Result<Box<StatusSnapshotV1>, String>,
     },
-    AnalyzeOverview(devsweep_core::analysis::AnalyzeOverviewV1),
+    AnalyzeOverview {
+        generation: u64,
+        report: devsweep_core::analysis::AnalyzeOverviewV1,
+    },
     AnalyzeScan {
         generation: u64,
         result: Result<Box<AnalyzeWindow>, String>,
@@ -1329,73 +1351,12 @@ pub enum JobResult {
 }
 
 impl BackgroundJob {
-    pub fn spawn_failure(&self) -> Option<JobResult> {
-        match self {
-            Self::Doctor { generation, .. } => Some(JobResult::Doctor {
-                generation: *generation,
-                report: None,
-            }),
-            Self::OptimizeBatch(job) => Some(job.failure(false)),
-            Self::AwakeStatus { generation, .. } => Some(JobResult::AwakeStatus {
-                generation: *generation,
-                result: Err("worker_unavailable".to_string()),
-            }),
-            Self::HostPreview { generation, .. } => Some(JobResult::HostPreview {
-                generation: *generation,
-                result: Err("worker_unavailable".to_string()),
-            }),
-            Self::HostExecute {
-                generation,
-                prepared,
-                ..
-            } => Some(JobResult::HostExecute {
-                generation: *generation,
-                results: prepared
-                    .iter()
-                    .map(|item| host_review::ActionResult {
-                        intent: item.intent.clone(),
-                        code: "worker_unavailable".to_string(),
-                        reverse: None,
-                        uninstall: None,
-                    })
-                    .collect(),
-                awake: Err("worker_unavailable".to_string()),
-            }),
-            _ => None,
-        }
-    }
-
-    pub fn panic_result(&self) -> Option<JobResult> {
-        if let Self::OptimizeBatch(job) = self {
-            return Some(job.failure(true));
-        }
-        if let Self::HostExecute {
-            generation,
-            prepared,
-            ..
-        } = self
-        {
-            Some(JobResult::HostExecute {
-                generation: *generation,
-                results: prepared
-                    .iter()
-                    .map(|item| host_review::ActionResult {
-                        intent: item.intent.clone(),
-                        code: "unknown_after_dispatch".to_string(),
-                        reverse: None,
-                        uninstall: None,
-                    })
-                    .collect(),
-                awake: Err("unknown_after_dispatch".to_string()),
-            })
-        } else {
-            self.spawn_failure()
-        }
-    }
-
-    /// Runs the job. Blocking; call it from a worker thread only.
-    #[must_use]
+    #[cfg(test)]
     pub fn run(self) -> JobResult {
+        self.run_with_cancel(&Arc::default())
+    }
+
+    fn run_with_cancel(self, flag: &Arc<FlagCancelObserver>) -> JobResult {
         match self {
             Self::Doctor {
                 generation,
@@ -1430,7 +1391,11 @@ impl BackgroundJob {
             } => JobResult::HostExecute {
                 generation,
                 results: host_review::run_actions(executor.clone(), prepared, &cancel, &progress),
-                awake: executor.query_awake(),
+                // A failed follow-up observation cannot erase dispatch receipts.
+                awake: std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    executor.query_awake()
+                }))
+                .unwrap_or_else(|_| Err("worker_interrupted".into())),
             },
             Self::SoftwareIcons {
                 generation,
@@ -1439,7 +1404,11 @@ impl BackgroundJob {
             } => JobResult::SoftwareIcons {
                 generation,
                 cache_generation,
-                results: crate::software_icons::load_batch(requests),
+                results: crate::software_icons::load_batch(
+                    requests
+                        .into_iter()
+                        .take_while(|_| !flag.is_cancel_requested()),
+                ),
             },
             Self::SoftwareRelated {
                 generation,
@@ -1464,17 +1433,21 @@ impl BackgroundJob {
                 segment,
             } => JobResult::SoftwareHost {
                 generation,
-                load: crate::software_review::load_host(segment),
+                load: crate::software_review::load_host(segment, flag),
             },
             Self::StatusSnapshot { generation } => JobResult::StatusSnapshot {
                 generation,
-                result: devsweep_core::status::capture_snapshot(STATUS_PROCESS_LIMIT, None)
-                    .map(Box::new)
-                    .map_err(|error| error.to_string()),
+                result: devsweep_core::status::capture_snapshot(
+                    STATUS_PROCESS_LIMIT,
+                    Some(flag.as_ref()),
+                )
+                .map(Box::new)
+                .map_err(|error| error.to_string()),
             },
-            Self::AnalyzeOverview => {
-                JobResult::AnalyzeOverview(devsweep_core::analysis::analyze_overview())
-            }
+            Self::AnalyzeOverview { generation } => JobResult::AnalyzeOverview {
+                generation,
+                report: devsweep_core::analysis::analyze_overview(),
+            },
             Self::AnalyzeScan {
                 generation,
                 path,
@@ -1538,7 +1511,11 @@ impl Session {
         }
         Self {
             shell,
-            mailbox: Arc::new(SharedMailbox::new()),
+            workers: Workers::default(),
+            diagnostics_failure: None,
+            overview_job: None,
+            overview_failure: None,
+            failed_icons: None,
             files,
             draft: Draft {
                 close_to_tray: !loaded.desktop.close_behavior.is_exit(),
@@ -1636,6 +1613,9 @@ impl Session {
     pub fn background_busy(&self) -> bool {
         self.host_action_busy()
             || self.optimize_batch.previewing()
+            || self.overview_job.is_some()
+            || self.diagnostics_job.is_some()
+            || self.software_related_job.is_some()
             || self.software_job.is_some()
             || self.status_job.is_some()
             || self.analyze_job.is_some()
@@ -1657,9 +1637,7 @@ impl Session {
             return false;
         };
         cancel.request_cancel();
-        self.analyze_notice = Some(
-            crate::copy::pick(self.locale(), "Analysis canceled.", "已取消分析。").to_string(),
-        );
+        self.analyze_notice = Some(workers::Fault::Canceled.code().into());
         true
     }
 
@@ -1667,6 +1645,7 @@ impl Session {
     /// the outstanding request (superseded or canceled) are dropped.
     pub fn apply_job(&mut self, result: JobResult) -> bool {
         match result {
+            JobResult::Clean(event) => self.apply_clean_mail(event),
             JobResult::Doctor { generation, report } => {
                 if self.diagnostics_job != Some(generation) {
                     return false;
@@ -1674,6 +1653,9 @@ impl Session {
                 self.diagnostics_job = None;
                 if self.shell.surface() != Surface::Diagnostics {
                     return false;
+                }
+                if report.is_none() && self.diagnostics_failure.is_none() {
+                    self.diagnostics_failure = Some(workers::Fault::Interrupted);
                 }
                 self.diagnostics = report;
                 true
@@ -1720,9 +1702,17 @@ impl Session {
                         })
                         .map(|result| result.code.clone());
                     self.apply_awake_status(failure.map_or(awake, Err));
-                    self.awake_poll_request = true;
+                    self.awake_poll_request = self.awake_monitoring();
                 }
                 if self.host_review.generation != generation {
+                    for result in results {
+                        self.shell.push_history(format!(
+                            "#{} {}: {}",
+                            generation,
+                            result.intent.label(self.locale()),
+                            host_review::result_label(self.locale(), &result.code)
+                        ));
+                    }
                     return false;
                 }
                 let locale = self.locale();
@@ -1740,6 +1730,15 @@ impl Session {
                     return false;
                 }
                 self.software_icon_job = None;
+                if cache_generation != self.software_icons.generation() {
+                    return false;
+                }
+                // A submitted batch always contains requests. Even an unreadable
+                // icon has its own negative cache entry; no entries is a fault.
+                if results.is_empty() {
+                    self.failed_icons = Some(cache_generation);
+                    return true;
+                }
                 self.software_icons.apply(cache_generation, results)
             }
             JobResult::SoftwareRelated {
@@ -1765,6 +1764,12 @@ impl Session {
                     let locale = self.locale();
                     self.software_review.apply_host_load(load, locale);
                     self.sync_software_rows();
+                } else {
+                    self.software_review.host_load_failed(crate::copy::pick(
+                        self.locale(),
+                        "Could not load software. Refresh to try again.",
+                        "未能读取软件列表，请刷新重试。",
+                    ));
                 }
                 true
             }
@@ -1776,7 +1781,11 @@ impl Session {
                 self.apply_status_capture(result.map(|snapshot| *snapshot));
                 true
             }
-            JobResult::AnalyzeOverview(report) => {
+            JobResult::AnalyzeOverview { generation, report } => {
+                if self.overview_job != Some(generation) {
+                    return false;
+                }
+                self.overview_job = None;
                 self.analyze_overview = Some(report);
                 true
             }
@@ -2256,6 +2265,7 @@ impl Session {
         if self.background_jobs {
             if self.status_job.is_none() {
                 let generation = self.next_generation();
+                self.status_lines.clear();
                 self.status_job = Some(generation);
                 self.jobs.push(BackgroundJob::StatusSnapshot { generation });
             }
@@ -2426,7 +2436,7 @@ impl Session {
         }
         self.analyze_landing_prepared = true;
         if self.background_jobs {
-            self.jobs.push(BackgroundJob::AnalyzeOverview);
+            self.retry_overview();
         }
         let drives = crate::analyze_window::landing_roots(&[]);
         let extras = self
@@ -2446,6 +2456,22 @@ impl Session {
             self.shell
                 .set_row_ids(Mode::Analyze, self.analyze_root_ids());
         }
+    }
+
+    pub(crate) fn retry_overview(&mut self) {
+        if self.overview_job.is_some() || self.shell.mode() != Mode::Analyze {
+            return;
+        }
+        let generation = self.next_generation();
+        self.overview_failure = None;
+        self.overview_job = Some(generation);
+        self.jobs
+            .push(BackgroundJob::AnalyzeOverview { generation });
+    }
+
+    pub(crate) fn overview_failure(&self) -> Option<&'static str> {
+        self.overview_failure
+            .map(|fault| fault.message(self.locale()))
     }
 
     pub fn analyze_overview(&self) -> Option<&devsweep_core::analysis::AnalyzeOverviewV1> {
@@ -2863,8 +2889,17 @@ impl Session {
         true
     }
 
-    pub fn awake_poll_current(&self) -> bool {
-        self.awake_poll_started && self.host_executor.is_some()
+    fn awake_monitoring(&self) -> bool {
+        self.awake_error.is_none()
+            && self
+                .awake_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.state == "active")
+    }
+
+    pub fn awake_poll_current(&mut self) -> bool {
+        self.awake_poll_started &= self.host_executor.is_some() && self.awake_monitoring();
+        self.awake_poll_started
     }
 
     pub fn queue_awake_poll(&mut self) -> bool {
@@ -3106,6 +3141,10 @@ impl Session {
         self.sync_software_rows();
     }
 
+    pub(crate) fn software_icons_unavailable(&self) -> bool {
+        self.failed_icons == Some(self.software_icons.generation())
+    }
+
     /// Small batches are queued after text is installed. There is at most one
     /// icon worker, even when refresh supersedes the cache generation.
     pub fn software_prepare_icons(&mut self) {
@@ -3116,6 +3155,7 @@ impl Session {
         );
         if !self.background_jobs
             || self.software_icon_job.is_some()
+            || self.software_icons_unavailable()
             || self.shell.mode() != Mode::Software
             || self.shell.surface() != Surface::Mode
         {
@@ -3375,6 +3415,9 @@ impl Session {
     /// One live sample: it becomes the shown snapshot and, unless the main
     /// panel is paused, one more point on every trend.
     pub fn status_receive_live(&mut self, snapshot: StatusSnapshotV1) {
+        // A one-shot request made before this live sample cannot replace it.
+        self.status_job = None;
+        self.status_lines.clear();
         self.status_panel
             .get_or_insert_with(StatusPanel::new)
             .record_live_sample(&snapshot);
@@ -3616,6 +3659,12 @@ impl Session {
         )
     }
 
+    pub(crate) fn snapshot_failure(&self) -> Option<&str> {
+        self.status_lines
+            .first()?
+            .strip_prefix("unavailable snapshot_unavailable: ")
+    }
+
     pub fn status_lines(&self) -> &[String] {
         &self.status_lines
     }
@@ -3736,11 +3785,18 @@ impl Session {
         }
     }
 
+    pub(crate) fn diagnostics_failure(&self) -> Option<&'static str> {
+        self.diagnostics_failure
+            .map(|fault| fault.message(self.locale()))
+    }
+
     pub(crate) fn open_diagnostics(&mut self) {
-        if self.shell.surface() != Surface::Settings {
-            return;
+        match self.shell.surface() {
+            Surface::Settings => self.shell.open_surface(Surface::Diagnostics),
+            Surface::Diagnostics if self.diagnostics_failure.is_some() => {}
+            _ => return,
         }
-        self.shell.open_surface(Surface::Diagnostics);
+        self.diagnostics_failure = None;
         self.diagnostics = None;
         self.diagnostics_copied = false;
         let generation = self.next_generation();
@@ -3815,6 +3871,9 @@ impl Session {
 
     pub fn set_scan_roots(&mut self, roots: Vec<String>) {
         self.host_cancel();
+        if self.clean.phase() == CleanPhase::Scanning && self.shell.scan_roots() != roots {
+            self.clean_request_cancel();
+        }
         self.shell.set_scan_roots(roots);
         self.clean.invalidate_review();
     }
@@ -3993,7 +4052,6 @@ impl Session {
             return false;
         };
         cancel.request_cancel();
-        self.clean.on_cancel_requested();
         true
     }
 
@@ -4165,10 +4223,7 @@ impl Session {
         let id = self.shell.begin_operation(OperationClass::ReadOnly);
         self.clean_ai.on_scan_started(home.clone());
         self.reload_clean_ai_rows();
-        let cancel = Arc::new(FlagCancelObserver::new());
-        self.clean_cancel = Some(Arc::clone(&cancel));
-        let mailbox = Arc::clone(&self.mailbox);
-        dispatch_blocking(mailbox, move || {
+        self.start_mail(Kind::AiScan, id, move |cancel| {
             let payload = match crate::clean::ai_scan_home(provider, &home, cancel.as_ref()) {
                 Ok(observation) => CleanAiScanPayload {
                     observation: Some(observation),
@@ -4180,8 +4235,7 @@ impl Session {
                 },
             };
             MailEvent::CleanAiScan { id, payload }
-        });
-        true
+        })
     }
 
     /// Computes the live AI preview digest over the active selection.
@@ -4211,10 +4265,7 @@ impl Session {
             return false;
         };
         let id = self.shell.begin_operation(OperationClass::Mutating);
-        let cancel = Arc::new(FlagCancelObserver::new());
-        self.clean_cancel = Some(Arc::clone(&cancel));
-        let mailbox = Arc::clone(&self.mailbox);
-        dispatch_blocking(mailbox, move || {
+        self.start_mail(Kind::AiExecute, id, move |cancel| {
             let payload = match crate::clean::ai_execute_production(
                 &start.plan,
                 &start.digest,
@@ -4233,8 +4284,7 @@ impl Session {
                 },
             };
             MailEvent::CleanAiExecute { id, payload }
-        });
-        true
+        })
     }
 
     /// Lists recovery bundles under the scanned home. Listing never restores.
@@ -4246,8 +4296,7 @@ impl Session {
             return false;
         };
         let id = self.shell.begin_operation(OperationClass::ReadOnly);
-        let mailbox = Arc::clone(&self.mailbox);
-        dispatch_blocking(mailbox, move || {
+        self.start_mail(Kind::AiRecovery, id, move |_| {
             let payload = match crate::clean::ai_recovery_list(&home) {
                 Ok(list) => CleanAiRecoveryPayload {
                     list: Some(list),
@@ -4259,8 +4308,7 @@ impl Session {
                 },
             };
             MailEvent::CleanAiRecovery { id, payload }
-        });
-        true
+        })
     }
 
     /// Builds the restore plan for one recovery bundle. The plan copies no
@@ -4275,8 +4323,7 @@ impl Session {
         let bundle_id = bundle_id.into();
         let id = self.shell.begin_operation(OperationClass::ReadOnly);
         let request_id = bundle_id.clone();
-        let mailbox = Arc::clone(&self.mailbox);
-        dispatch_blocking(mailbox, move || {
+        self.start_mail(Kind::AiRestore, id, move |_| {
             let payload = match crate::clean::ai_restore_plan(&home, &request_id) {
                 Ok(plan) => CleanAiRestorePayload {
                     bundle_id: request_id.clone(),
@@ -4290,8 +4337,7 @@ impl Session {
                 },
             };
             MailEvent::CleanAiRestore { id, payload }
-        });
-        true
+        })
     }
 
     /// Installs the AI subview's bounded row projection for the current row
@@ -4469,15 +4515,12 @@ impl Session {
                 scope
             });
         self.reset_clean_row_view();
-        let cancel = Arc::new(FlagCancelObserver::new());
-        self.clean_cancel = Some(Arc::clone(&cancel));
         let progress = Arc::new(AtomicUsize::new(0));
         self.clean_progress = Some(Arc::clone(&progress));
         let observations = Arc::new(Mutex::new(None));
         self.clean_observations = Some(Arc::clone(&observations));
         self.clean_progress_seen = 0;
-        let mailbox = Arc::clone(&self.mailbox);
-        dispatch_blocking(mailbox, move || {
+        self.start_mail(Kind::CleanScan, id, move |cancel| {
             if scope == CleanScope::Downloads {
                 return MailEvent::CleanScan {
                     id,
@@ -4491,8 +4534,7 @@ impl Session {
                     .unwrap_or_else(|error| error.into_inner()) = Some(snapshot);
             });
             MailEvent::CleanScan { id, payload }
-        });
-        true
+        })
     }
 
     fn spawn_clean_execute(&mut self, start: CleanExecutionStart) -> bool {
@@ -4500,15 +4542,11 @@ impl Session {
             return false;
         }
         let id = self.shell.begin_operation(OperationClass::Mutating);
-        let cancel = Arc::new(FlagCancelObserver::new());
-        self.clean_cancel = Some(Arc::clone(&cancel));
-        let mailbox = Arc::clone(&self.mailbox);
-        dispatch_blocking(mailbox, move || {
+        self.start_mail(Kind::CleanExecute, id, move |cancel| {
             let payload =
                 execute_clean_plan(&start.saved_plan, start.selected, &start.digest, &cancel);
             MailEvent::CleanExecute { id, payload }
-        });
-        true
+        })
     }
 
     fn clean_enter(&mut self) -> bool {
@@ -4555,20 +4593,6 @@ impl Session {
         self.shell.set_row_window_start(Mode::Clean, 0);
     }
 
-    pub fn drain_mail(&mut self) -> Poll {
-        let progress_applied = self.sync_clean_progress();
-        let batch = self.mailbox.take_batch(32);
-        for event in &batch {
-            if !self.apply_clean_mail(event) {
-                self.shell.apply_mail(event);
-            }
-        }
-        Poll {
-            applied: batch.len() + usize::from(progress_applied),
-            decorative_frame: self.shell.decorative_deadline().is_some(),
-        }
-    }
-
     /// Samples the out-of-band scan progress into the workbench. Reports
     /// whether the observed discovery count changed.
     fn sync_clean_progress(&mut self) -> bool {
@@ -4594,104 +4618,83 @@ impl Session {
         true
     }
 
-    fn apply_clean_mail(&mut self, event: &MailEvent) -> bool {
-        match event {
-            MailEvent::CleanScan { id, payload } => {
-                if self.shell.operation_id() == Some(*id) {
-                    self.clean.on_scan_result(payload.clone());
-                    if payload.plan.is_some() {
-                        self.shell.memories[Mode::Clean.index()].review = Review::Valid;
-                    }
-                    self.clean_cancel = None;
-                    self.clean_progress = None;
-                    self.clean_observations = None;
-                    self.clean_progress_seen = 0;
-                    self.shell.finish_operation(*id);
-                    self.reset_clean_row_view();
-                } else {
-                    self.shell.reject_result();
-                }
-                true
-            }
-            MailEvent::CleanExecute { id, payload } => {
-                if self.shell.operation_id() == Some(*id) {
-                    self.clean.on_execute_result(payload.clone());
-                    if let Some(execution) = self.clean.execution() {
-                        self.shell.set_row_query(Mode::Clean, "");
-                        self.shell.set_row_ids(
-                            Mode::Clean,
-                            execution
-                                .groups
-                                .iter()
-                                .flat_map(|group| {
-                                    group
-                                        .outcomes
-                                        .iter()
-                                        .map(|outcome| outcome.target_id.as_str().to_string())
-                                })
-                                .collect(),
-                        );
-                        self.shell.set_row_window_start(Mode::Clean, 0);
-                    }
-                    if let Some(entry) = self.clean.history_entry(self.locale()) {
-                        self.shell.push_history(entry);
-                    }
-                    self.clean_cancel = None;
-                    self.shell.finish_operation(*id);
-                } else {
-                    self.shell.reject_result();
-                }
-                true
-            }
-            MailEvent::CleanAiScan { id, payload } => {
-                if self.shell.operation_id() == Some(*id) {
-                    self.clean_ai.on_scan_result(payload.clone());
-                    self.clean_cancel = None;
-                    self.shell.finish_operation(*id);
-                    self.reload_clean_ai_rows();
-                } else {
-                    self.shell.reject_result();
-                }
-                true
-            }
-            MailEvent::CleanAiExecute { id, payload } => {
-                if self.shell.operation_id() == Some(*id) {
-                    self.clean_ai.on_execute_result(payload.clone());
-                    if let Some(entry) = self.clean_ai.history_entry(self.locale()) {
-                        self.shell.push_history(entry);
-                    }
-                    self.clean_cancel = None;
-                    self.shell.finish_operation(*id);
-                } else {
-                    self.shell.reject_result();
-                }
-                true
-            }
-            MailEvent::CleanAiRecovery { id, payload } => {
-                if self.shell.operation_id() == Some(*id) {
-                    self.clean_ai.on_recovery_result(payload.clone());
-                    self.shell.finish_operation(*id);
-                } else {
-                    self.shell.reject_result();
-                }
-                true
-            }
-            MailEvent::CleanAiRestore { id, payload } => {
-                if self.shell.operation_id() == Some(*id) {
-                    self.clean_ai.on_restore_result(payload.clone());
-                    self.shell.finish_operation(*id);
-                } else {
-                    self.shell.reject_result();
-                }
-                true
-            }
-            MailEvent::Completion { .. } | MailEvent::Lifecycle { .. } => false,
+    fn finish_clean(&mut self, id: u64) {
+        self.clean_cancel = None;
+        self.clean_progress = None;
+        self.clean_observations = None;
+        self.clean_progress_seen = 0;
+        self.shell.finish_operation(id);
+    }
+
+    fn apply_clean_mail(&mut self, event: MailEvent) -> bool {
+        let id = match &event {
+            MailEvent::CleanScan { id, .. }
+            | MailEvent::CleanExecute { id, .. }
+            | MailEvent::CleanAiScan { id, .. }
+            | MailEvent::CleanAiExecute { id, .. }
+            | MailEvent::CleanAiRecovery { id, .. }
+            | MailEvent::CleanAiRestore { id, .. } => *id,
+            _ => return false,
+        };
+        if self.shell.operation_id() != Some(id) {
+            self.shell.reject_result();
+            return false;
         }
+        self.finish_clean(id);
+        match event {
+            MailEvent::CleanScan { payload, .. } => {
+                if payload.plan.is_some() {
+                    self.shell.memories[Mode::Clean.index()].review = Review::Valid;
+                }
+                self.clean.on_scan_result(payload);
+                self.reset_clean_row_view();
+            }
+            MailEvent::CleanExecute { payload, .. } => {
+                self.clean.on_execute_result(payload);
+                if let Some(execution) = self.clean.execution() {
+                    self.shell.set_row_query(Mode::Clean, "");
+                    self.shell.set_row_ids(
+                        Mode::Clean,
+                        execution
+                            .groups
+                            .iter()
+                            .flat_map(|group| {
+                                group
+                                    .outcomes
+                                    .iter()
+                                    .map(|outcome| outcome.target_id.as_str().to_string())
+                            })
+                            .collect(),
+                    );
+                    self.shell.set_row_window_start(Mode::Clean, 0);
+                }
+                if let Some(entry) = self.clean.history_entry(self.locale()) {
+                    self.shell.push_history(entry);
+                }
+            }
+            MailEvent::CleanAiScan { payload, .. } => {
+                self.clean_ai.on_scan_result(payload);
+                self.reload_clean_ai_rows();
+            }
+            MailEvent::CleanAiExecute { payload, .. } => {
+                self.clean_ai.on_execute_result(payload);
+                if let Some(entry) = self.clean_ai.history_entry(self.locale()) {
+                    self.shell.push_history(entry);
+                }
+            }
+            MailEvent::CleanAiRecovery { payload, .. } => self.clean_ai.on_recovery_result(payload),
+            MailEvent::CleanAiRestore { payload, .. } => self.clean_ai.on_restore_result(payload),
+            MailEvent::Completion { .. } | MailEvent::Lifecycle { .. } => unreachable!(),
+        }
+        true
     }
 
     /// Applies an external protection-list replacement and re-derives the
     /// read-only row projection from it.
     pub fn set_protections(&mut self, paths: Vec<String>) {
+        if self.clean.phase() == CleanPhase::Scanning && self.shell.protections() != paths {
+            self.clean_request_cancel();
+        }
         self.shell.set_protections(paths.clone());
         self.clean.set_protected_paths(paths);
         self.clean.invalidate_review();
@@ -5288,6 +5291,23 @@ mod tests {
     }
 
     #[test]
+    fn terminal_inventory_start_failure_allows_retry_without_leaving_software() {
+        let mut session = Session::unbacked();
+        session.enable_background_jobs();
+        session.show_mode(Mode::Software);
+        session.refuse_worker_start();
+        session.dispatch_queued();
+        assert!(!session.software_review().loading());
+        assert!(!session.background_busy());
+        session.software_refresh();
+        assert!(session.software_review().loading());
+        assert!(matches!(
+            session.take_jobs().as_slice(),
+            [BackgroundJob::SoftwareHost { .. }]
+        ));
+    }
+
+    #[test]
     fn software_workspace_loads_once_preserves_navigation_and_rejects_stale_jobs() {
         use crate::workbench::SoftwareSegment;
         if SoftwareReview::has_fixture(SoftwareSegment::Uninstall)
@@ -5530,9 +5550,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut applied = 0;
         while session.shell().activity() == Activity::Busy {
-            if session.mailbox.len() > 0 {
-                applied += session.drain_mail().applied;
-            }
+            applied += session.drain_mail().applied;
             assert!(
                 Instant::now() < deadline,
                 "worker did not finish within 10 seconds"
@@ -5817,16 +5835,7 @@ mod tests {
         let mut session = Session::unbacked();
         session.set_scan_roots(vec![root.to_str().expect("utf-8 project root").to_string()]);
         assert!(session.request_project_rows());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while session.mailbox.len() == 0 {
-            assert!(
-                Instant::now() < deadline,
-                "CleanRows was not posted within 10 seconds"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-        let poll = session.drain_mail();
-        assert!(poll.applied > 0);
+        assert!(drain_until_idle(&mut session) > 0);
         assert!(!session.shell.visible_row_ids(Mode::Clean).is_empty());
         assert_eq!(session.shell.activity(), Activity::Idle);
         assert_eq!(session.shell.mode(), Mode::Clean);
@@ -6033,14 +6042,17 @@ mod tests {
         let (release_tx, release_rx) = mpsc::channel();
         let caller = thread::current().id();
         let (worker_tx, worker_rx) = mpsc::channel();
-        dispatch_blocking(Arc::clone(&mailbox), move || {
+        let pending = mailbox.clone();
+        let worker = thread::spawn(move || {
             worker_tx.send(thread::current().id()).unwrap();
             started_tx.send(()).unwrap();
             release_rx.recv().unwrap();
-            MailEvent::Completion {
-                id,
-                report: "late".to_string(),
-            }
+            pending
+                .try_post(MailEvent::Completion {
+                    id,
+                    report: "late".to_string(),
+                })
+                .unwrap();
         });
         started_rx
             .recv_timeout(Duration::from_secs(2))
@@ -6048,11 +6060,7 @@ mod tests {
         assert_ne!(caller, worker_rx.recv().expect("worker thread"));
         assert!(shell.cancel(id));
         release_tx.send(()).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while mailbox.len() == 0 {
-            assert!(Instant::now() < deadline, "late result was not posted");
-            thread::sleep(Duration::from_millis(10));
-        }
+        worker.join().unwrap();
         let poll = shell.drain_mailbox(&mailbox);
         assert_eq!(poll.applied, 1);
         assert!(!poll.decorative_frame);
@@ -6389,7 +6397,14 @@ mod tests {
                 .iter()
                 .any(|row| row.rule_id.as_deref() == Some("maven.repository"))
         );
-        assert!(session.apply_job(JobResult::AnalyzeOverview(overview)));
+        session.retry_overview();
+        let Some(BackgroundJob::AnalyzeOverview { generation }) = session.take_jobs().pop() else {
+            panic!("overview request")
+        };
+        assert!(session.apply_job(JobResult::AnalyzeOverview {
+            generation,
+            report: overview
+        }));
         crate::view::run(session);
     }
 

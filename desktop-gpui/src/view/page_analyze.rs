@@ -554,6 +554,34 @@ impl ShellView {
                 );
             }
             overview = overview.child(grid);
+        } else if let Some(reason) = self.session.overview_failure() {
+            overview = overview
+                .child(
+                    ui::muted(t, reason)
+                        .id("overview-status")
+                        .role(gpui::Role::Status)
+                        .aria_label(reason),
+                )
+                .child(
+                    ui::button(
+                        t,
+                        "overview-retry",
+                        copy::pick(locale, "Retry overview", "重新读取概览"),
+                        ButtonKind::Secondary,
+                    )
+                    .accessibility_id("overview-retry")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.session.retry_overview();
+                        cx.notify();
+                    }))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, |this, cx| {
+                            this.session.retry_overview();
+                            cx.notify();
+                        }),
+                    ),
+                );
         } else {
             overview = overview.child(ui::muted(
                 t,

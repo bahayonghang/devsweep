@@ -86,9 +86,8 @@ impl SoftwareIcons {
 }
 
 /// This runs on the one outstanding icon job, never during rendering.
-pub fn load_batch(requests: Vec<IconRequest>) -> Vec<IconResult> {
+pub fn load_batch(requests: impl Iterator<Item = IconRequest>) -> Vec<IconResult> {
     requests
-        .into_iter()
         .take(BATCH_CAPACITY)
         .map(|request| {
             let pixels = load_icon(&request.evidence);

@@ -770,9 +770,12 @@ impl ShellView {
                         copy::status_action_snapshot(locale),
                         ButtonKind::Secondary,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.status_refresh(cx);
-                    })),
+                    .accessibility_id("status-snapshot")
+                    .on_click(cx.listener(|this, _, _, cx| this.status_refresh(cx)))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, |this, cx| this.status_refresh(cx)),
+                    ),
                 ));
             }
         }
@@ -830,19 +833,31 @@ impl ShellView {
                 ),
             ));
         }
+        let error = self.session.snapshot_failure();
+        if let Some(reason) = error
+            && self.session.status_snapshot().is_some()
+        {
+            page = page.child(ui::banner(
+                t,
+                Tone::Warning,
+                format!(
+                    "{} {reason}",
+                    copy::pick(
+                        locale,
+                        "Still showing the previous snapshot.",
+                        "仍显示上次快照。"
+                    )
+                ),
+            ));
+        }
         let Some(snapshot) = self.session.status_snapshot() else {
-            let error = self
-                .session
-                .status_lines()
-                .iter()
-                .find(|line| line.starts_with("unavailable"))
-                .cloned();
-            let waiting = matches!(state, StatusLiveState::Starting | StatusLiveState::Snapshot);
+            let waiting = error.is_none()
+                && matches!(state, StatusLiveState::Starting | StatusLiveState::Snapshot);
             let mut empty = ui::card(t).items_center().gap(ui::SPACE_2).child(ui::empty_state(
                 t,
                 "status",
                 copy::status_empty_title(locale),
-                error.unwrap_or_else(|| {
+                error.map(str::to_owned).unwrap_or_else(|| {
                     if waiting {
                         copy::pick(
                             locale,

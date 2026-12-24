@@ -963,17 +963,28 @@ pub fn run_actions(
     cancel: &Arc<FlagCancelObserver>,
     progress: &MsiWaitStatus,
 ) -> Vec<ActionResult> {
+    let mut interrupted = false;
     prepared
         .into_iter()
         .flat_map(|item| {
-            let result = if cancel.is_cancel_requested() {
+            let result = if interrupted || cancel.is_cancel_requested() {
                 Err("canceled_before_start".into())
-            } else if matches!(item.intent, Intent::UpdateBatch { .. }) {
-                executor.execute_update_batch(&item, cancel)
             } else {
-                executor
-                    .execute_cancellable(&item, true, cancel, progress)
-                    .map(|r| vec![r])
+                // An adapter panic affects this dispatch, not receipts already
+                // returned or the remaining intents that have not been sent.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if matches!(item.intent, Intent::UpdateBatch { .. }) {
+                        executor.execute_update_batch(&item, cancel)
+                    } else {
+                        executor
+                            .execute_cancellable(&item, true, cancel, progress)
+                            .map(|r| vec![r])
+                    }
+                }))
+                .unwrap_or_else(|_| {
+                    interrupted = true;
+                    Err("unknown_after_dispatch".into())
+                })
             };
             result.unwrap_or_else(|code| {
                 vec![ActionResult {
@@ -1158,6 +1169,22 @@ pub fn result_label(locale: Locale, code: &str) -> String {
             "The host changed. Preview again.",
             "主机状态已变化，请重新预览。",
         ),
+        "worker_start_failed" => copy::pick(
+            locale,
+            "Could not start. No action was dispatched.",
+            "任务未能启动，未派发操作。",
+        ),
+        "worker_interrupted" => copy::pick(
+            locale,
+            "The read was interrupted. Try again.",
+            "读取中断，请重试。",
+        ),
+        "worker_timeout" => copy::pick(
+            locale,
+            "The read timed out and stopped. Try again.",
+            "读取超时，任务已停止。请重试。",
+        ),
+        "worker_canceled" => copy::pick(locale, "Read canceled.", "读取已取消。"),
         "canceled_before_start" => copy::pick(locale, "Canceled before dispatch", "已在派发前取消"),
         "requires_administrator" => copy::pick(
             locale,

@@ -497,7 +497,79 @@ fn cancellation_after_dispatch_keeps_the_lock_until_the_obsolete_worker_terminal
     assert!(!session.host_action_busy());
     assert!(session.host_review.results.is_empty());
     assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+    assert!(
+        session
+            .shell()
+            .history()
+            .iter()
+            .any(|entry| entry.contains("updated"))
+    );
+    session.apply_history_list(None);
+    assert!(
+        session
+            .shell()
+            .history()
+            .iter()
+            .any(|entry| entry.contains("updated"))
+    );
     assert!(session.host_preview(vec![update("b")]));
+}
+
+#[test]
+fn terminal_host_start_failure_and_crash_disclose_different_dispatch_boundaries() {
+    struct Interrupted(Arc<FakeExecutor>);
+    impl ActionExecutor for Interrupted {
+        fn prepare(&self, intent: HostIntent) -> Result<Prepared, String> {
+            self.0.prepare(intent)
+        }
+        fn execute(&self, item: &Prepared, confirmed: bool) -> Result<ActionResult, String> {
+            let result = self.0.execute(item, confirmed);
+            if item.intent.id() == "lost" {
+                panic!("fixture interrupted after dispatch");
+            }
+            result
+        }
+    }
+    let mut session = Session::unbacked();
+    let fake = Arc::new(FakeExecutor::default());
+    session.host_executor = Some(Arc::new(Interrupted(fake.clone())));
+    assert!(session.host_preview(vec![update("first")]));
+    apply_one(&mut session);
+    assert!(session.host_confirm(true));
+    session.refuse_worker_start();
+    session.dispatch_queued();
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(session.host_review().results[0].code, "worker_start_failed");
+    assert!(!session.host_action_busy());
+    assert!(!session.host_confirm(true));
+
+    let mut session = Session::unbacked();
+    session.host_executor = Some(Arc::new(Interrupted(fake.clone())));
+    assert!(session.host_preview(vec![update("first"), update("lost"), update("last")]));
+    session.dispatch_queued();
+    let drain = |session: &mut Session| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while session.workers_pending() {
+            session.drain_mail();
+            assert!(std::time::Instant::now() < deadline);
+            thread::yield_now();
+        }
+    };
+    drain(&mut session);
+    assert!(session.host_confirm(true));
+    session.dispatch_queued();
+    drain(&mut session);
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        session
+            .host_review()
+            .results
+            .iter()
+            .map(|row| row.code.as_str())
+            .collect::<Vec<_>>(),
+        ["updated", "unknown_after_dispatch", "canceled_before_start"]
+    );
+    assert!(!session.host_confirm(true));
 }
 
 #[test]

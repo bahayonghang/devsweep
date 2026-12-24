@@ -45,6 +45,25 @@ entry visible but explain and disable scanning outside the isolated environment.
 The linked spec owns the offline report interface, acceptance matrix and
 performance gates. These are delivery requirements, not measured results.
 
+## Background worker terminals
+
+- `Session` owns one join handle per launched job, including Clean/AI. Its return
+  slot carries one terminal independently of progress. Consume it once and only
+  release a matching task kind and generation. Reap superseded reads without
+  replacing newer rows, selection, preview or waiting state.
+- A start failure means nothing was dispatched. A read interruption is retryable
+  on the same page; icon failure leaves text usable. After 30 minutes request
+  cancellation of reads, show the wait and join before accepting a terminal.
+  Never use a deadline, missing progress or an empty response as a receipt.
+- A dispatched change keeps its execution lock past the deadline. Preserve
+  returned per-item outcomes, mark an interrupted dispatch unknown, and do not
+  submit remaining items or retry. Preserve late session receipts separately
+  from the fixed audit stores. Neither grants authority to execute again.
+- Run one poll only while workers remain. Notify on progress, a wait-state
+  transition or an applied terminal. On teardown request read cancellation and
+  join all owned handles. Cover start refusal, panic, deadline and reordered
+  delivery with controlled jobs, not sleeps or host changes.
+
 ## GPUI native control focus
 
 In `desktop-gpui`, mode tabs use real per-control keyboard focus through

@@ -758,6 +758,24 @@ impl CleanAiView {
         }
     }
 
+    pub(crate) fn worker_failed(
+        &mut self,
+        message: &str,
+        notice: CleanOutcomeNotice,
+        recovery: bool,
+    ) {
+        if recovery {
+            self.restore = None;
+            self.restore_refused_bundle = None;
+        } else {
+            self.phase = AiSubviewPhase::Failed;
+            self.preview = None;
+            self.execution = None;
+        }
+        self.failure_detail = Some(bounded_detail(message));
+        self.set_notice(Some(notice));
+    }
+
     /// Applies one recovery listing. Listing never restores.
     pub fn on_recovery_result(&mut self, payload: CleanAiRecoveryPayload) {
         self.restore = None;

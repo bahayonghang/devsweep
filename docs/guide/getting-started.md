@@ -102,3 +102,13 @@ just gpui-dev
 ```
 
 `just gpui-dev` starts the GPUI desktop window from the repository root.
+
+If a read cannot start or stops unexpectedly, retry on the same page. In Software,
+use **Refresh**. Missing icons do not prevent you from reading the list. After
+30 minutes the desktop requests cancellation of a read and waits for it to stop.
+
+For a change, “still waiting” does not mean cancellation. DevSweep keeps the
+action locked until the worker finishes and never retries it automatically. If
+the result is unknown after dispatch, check History and the affected files or
+application before deciding whether to start a new review. Entries marked
+**This session** are not persisted audit records.

@@ -633,6 +633,28 @@ pub fn refusal_label(
 }
 
 pub fn localized_error(locale: Locale, reason: &str) -> String {
+    let worker = match reason {
+        "worker_start_failed" => Some(copy::pick(
+            locale,
+            "Analysis could not start. Try again.",
+            "分析未能启动，请重试。",
+        )),
+        "worker_interrupted" => Some(copy::pick(
+            locale,
+            "Analysis was interrupted. Try again.",
+            "分析中断，请重试。",
+        )),
+        "worker_timeout" => Some(copy::pick(
+            locale,
+            "Analysis timed out and stopped. Try again.",
+            "分析超时，任务已停止。请重试。",
+        )),
+        "worker_canceled" => Some(copy::pick(locale, "Analysis canceled.", "已取消分析。")),
+        _ => None,
+    };
+    if let Some(message) = worker {
+        return message.into();
+    }
     if locale == Locale::En {
         return reason.into();
     }

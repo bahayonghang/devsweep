@@ -1293,11 +1293,14 @@ impl CleanWorkbench {
         Some(start)
     }
 
-    /// Records that cooperative cancellation was requested for an active worker.
-    pub fn on_cancel_requested(&mut self) {
-        if matches!(self.phase, CleanPhase::Scanning | CleanPhase::Cleaning) {
-            self.set_notice(Some(CleanOutcomeNotice::Canceled));
-        }
+    /// A worker stopped without a usable report. Never reuse its authority.
+    pub(crate) fn worker_failed(&mut self, detail: &str, notice: CleanOutcomeNotice) {
+        self.phase = CleanPhase::Failed;
+        self.preview = None;
+        self.execution = None;
+        self.result_counts = None;
+        self.failure_detail = Some(detail.to_owned());
+        self.set_notice(Some(notice));
     }
 
     /// Applies one execution payload and derives the terminal phase.

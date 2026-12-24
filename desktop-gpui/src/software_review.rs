@@ -196,23 +196,26 @@ pub enum SoftwareHostLoad {
 /// software, updates runs the bounded `winget upgrade` probe, and startup lists
 /// the four fixed sources. Blocking; never call it on the UI thread.
 #[must_use]
-pub fn load_host(segment: SoftwareSegment) -> Option<SoftwareHostLoad> {
+pub fn load_host(
+    segment: SoftwareSegment,
+    cancel: &std::sync::Arc<devsweep_core::process::FlagCancelObserver>,
+) -> Option<SoftwareHostLoad> {
     match segment {
         SoftwareSegment::Uninstall => Some(SoftwareHostLoad::Inventory(
             devsweep_core::software::inventory_software(
                 devsweep_core::software::SoftwareInventorySource::All,
-                None,
+                Some(cancel),
             )
             .map_err(|error| error.to_string()),
         )),
         SoftwareSegment::Updates => {
             let inventory = devsweep_core::software::inventory_software(
                 devsweep_core::software::SoftwareInventorySource::All,
-                None,
+                Some(cancel),
             )
             .ok();
             Some(SoftwareHostLoad::Updates(
-                devsweep_core::software::check_software_updates(inventory.as_ref(), None),
+                devsweep_core::software::check_software_updates(inventory.as_ref(), Some(cancel)),
             ))
         }
         SoftwareSegment::Startup => Some(SoftwareHostLoad::Startup(
@@ -309,6 +312,12 @@ impl SoftwareReview {
         self.related = None;
         self.loading = true;
         self.lines = vec![copy::software_loading(locale, segment_key(segment)).to_string()];
+    }
+
+    /// Keep the current segment and its Refresh action available after failure.
+    pub fn host_load_failed(&mut self, message: &str) {
+        self.loading = false;
+        self.lines = vec![message.to_owned()];
     }
 
     /// Installs a finished host load. The caller drops loads for a segment
