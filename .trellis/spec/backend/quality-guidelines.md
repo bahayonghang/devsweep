@@ -104,12 +104,18 @@ explicitly adds cleanup support.
   well-formed but mismatched digest -> stale-authority exit 3.
 - Existing named output -> `output_exists`, exit 6, and the existing bytes are
   unchanged.
-- Agreed for [#39](https://github.com/bahayonghang/devsweep/issues/39), not
-  yet implemented uniformly: refuse a detectable closed stdout pipe before
-  dispatch. After a successful action, exit 0 for human and JSON output if
-  the only error is the reader closing that pipe. Preserve the action record;
-  a broken pipe must not mask failure, cancellation, a partial result or an
-  unknown outcome. Other result write failures exit 6. Never replay the action.
+- [Action output](https://github.com/bahayonghang/devsweep/issues/39): after
+  CLI input decoding and before mutation, execution audit or external dispatch,
+  call `preflight_action_output`. Inspect the leaf without following symlinks
+  and require an inspectable parent directory. Do not reserve an empty file.
+  Check stdout only without a named destination. Windows can detect an already
+  closed pipe and stop before dispatch with exit 0; other platforms detect
+  closure at write time only.
+- A closed stdout reader during human or JSON result delivery leaves the
+  action's exit class and audit intact. Only success exits 0. Keep live stream
+  cancellation and joining separate from one-shot result delivery. Final
+  creation stays exclusive. A late conflict, other write failure or sync
+  failure exits 6; never reopen a failed sink, claim rollback or replay an action.
 - Unsupported catalogue key, placeholder drift, duplicate visible mnemonic,
   unknown language tag, wrong Status field/type/unit/terminal, or documentation
   manifest drift -> test/build failure.

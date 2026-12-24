@@ -40,6 +40,28 @@ folder has its own failed coverage row. An explicit `--root` conflicts with
   resolve against the process working directory. Input and output must differ.
 - `--help` prints help and `--version` prints the DevSweep version.
 
+### Saving action results
+
+Choose a new filename in an existing directory. Before changing the host or
+saved settings, DevSweep checks `--output` without creating the file. An
+existing destination (`output_exists`) or an invalid or inaccessible parent
+(`output_open_failed`) stops the action with exit 6. With `--output`, a closed
+stdout pipe does not block the action.
+
+Without `--output`, Windows checks whether the stdout reader has already
+closed the pipe. If detected, DevSweep reports `broken_pipe` on stderr and
+exits 0 without starting the action. Other platforms detect a closed pipe
+only when writing. If the reader disconnects after dispatch, both human and
+JSON output preserve the action's exit code: 0 for success, 5 for partial
+completion, 6 for failure or an unknown result, 130 for cancellation before
+dispatch. **Exit 0 alone does not prove whether the action ran.**
+
+The check cannot reserve a filename or guarantee that storage stays writable.
+If another writer takes the name, DevSweep leaves that file intact. A late
+file conflict, write error or sync failure exits 6. DevSweep does not undo or
+repeat the action. Check the resulting state and any available `history`
+records before deciding whether to run it again.
+
 ## Shell completion
 
 `devsweep completion <powershell|bash|zsh|fish>` writes the selected shell's script to stdout. Redirect it to a file your shell loads. The [installation guide](../guide/getting-started.md#shell-completion) gives the commands and profile locations for all four shells.
@@ -159,7 +181,7 @@ progress and diagnostics use stderr.
 
 | Exit | Meaning |
 | ---: | --- |
-| 0 | Success, including a gracefully joined broken pipe. |
+| 0 | Success or graceful stdout pipe closure (see [Saving action results](#saving-action-results)). |
 | 2 | Usage, TTY, or option conflict. |
 | 3 | Stale or invalid authority. |
 | 4 | Unavailable, unsupported, or permission denied. |

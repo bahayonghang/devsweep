@@ -151,8 +151,10 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
   routing, and typed dispatch. Shipped roots: `clean`, `software`, `optimize`, `analyze`,
   `status`, `history`, `completion`, `doctor`.
 - `crates/devsweep-cli/src/application/cli.rs` - private Clap definitions and command-surface tests.
-- `crates/devsweep-cli/src/application/output.rs` - V1 JSON/NDJSON envelopes, create-new sinks, and
-  exit classes.
+- `crates/devsweep-cli/src/application/output.rs` - pre-dispatch action output checks, V1 JSON/NDJSON
+  envelopes, exclusive creation, stdout pipe handling and error delivery.
+- `crates/devsweep-cli/tests/action_output.rs` - isolated action output matrix and real pipe,
+  late file conflict and audit checks with a recording Status session.
 - `crates/devsweep-cli/src/application/commands/mod.rs` - compiler-registered dispatch tree.
 - `crates/devsweep-cli/src/application/commands/clean.rs` - `clean {scan,plan,preview,execute}`.
 - `crates/devsweep-cli/src/application/commands/software/mod.rs` - `software {inventory,plan,preview,uninstall}`.
