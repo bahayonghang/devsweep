@@ -16,6 +16,7 @@ pub(super) struct Paging {
 pub(super) enum FocusTarget {
     Section,
     Group,
+    Font,
     Row { id: String, nested: bool },
     AnalyzeTile(u32),
 }
@@ -26,7 +27,7 @@ impl FocusTarget {
         mut bounds: Bounds<gpui::Pixels>,
         reveal_rows: impl FnOnce(Bounds<gpui::Pixels>) -> gpui::Pixels,
     ) -> Bounds<gpui::Pixels> {
-        if matches!(self, Self::Group | Self::Row { nested: true, .. }) {
+        if matches!(self, Self::Group | Self::Font | Self::Row { nested: true, .. }) {
             bounds.origin.y += reveal_rows(bounds);
         }
         bounds
@@ -189,7 +190,10 @@ impl ShellView {
                     FocusTarget::AnalyzeTile(id) => this.session.analyze_context_focus(*id),
                     _ => {}
                 }
-                let rows = &this.paging.rows;
+                let rows = match target {
+                    FocusTarget::Font => &this.support.font_list,
+                    _ => &this.paging.rows,
+                };
                 let bounds = target.page_bounds(geometry.bounds(), |b| reveal(rows, b));
                 let viewport = this
                     .support
@@ -287,22 +291,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tab_between_clean_groups_reveals_the_header_inside_both_viewports() {
+    fn tab_reveals_group_headers_and_font_choices_inside_both_viewports() {
         let rect = |top, height| Bounds {
             origin: gpui::point(px(0.), px(top)),
             size: size(px(400.), px(height)),
         };
         let page = rect(0., 150.);
-        for (rows, header, expected_top) in [
-            (rect(40., 130.), rect(164., 32.), 118.),
-            (rect(-20., 130.), rect(-42., 32.), 0.),
-        ] {
-            let visible = FocusTarget::Group.page_bounds(header, |b| reveal_delta(rows, b));
-            assert!(visible.top() >= rows.top() && visible.bottom() <= rows.bottom());
-            assert_eq!(
-                visible.top() + reveal_delta(page, visible),
-                px(expected_top)
-            );
+        for target in [FocusTarget::Group, FocusTarget::Font] {
+            for (rows, item, expected_top) in [
+                (rect(40., 130.), rect(164., 32.), 118.),
+                (rect(-20., 130.), rect(-42., 32.), 0.),
+            ] {
+                let visible = target.page_bounds(item, |b| reveal_delta(rows, b));
+                assert!(visible.top() >= rows.top() && visible.bottom() <= rows.bottom());
+                assert_eq!(
+                    visible.top() + reveal_delta(page, visible),
+                    px(expected_top)
+                );
+            }
         }
     }
 }

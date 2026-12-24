@@ -667,6 +667,8 @@ native caption targets are optical or system geometry, not text spacing.
   editable preferences. Search and return positions belong to each evidence
   list. Wrap paths and reasons; expose the complete text on focus. A selected
   row is not a confirmation. Return focus to the launcher when closing a layer.
+  Focus Back on entry to a support page, and the search field when opening
+  the font list. Keep the focused option visible in both the list and the page.
 - Separate session receipts, cumulative evidence by domain and recent audit
   operations. Pair missing, incomplete and failed reads with text, not just a
   colour. No activity indicator requests frames while the page is idle.
