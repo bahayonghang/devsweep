@@ -44,7 +44,7 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 
 `clean execute` 的结果文件要放在选中的清理路径之外。例如，要回收 `.pytest_cache`，请把结果保存在它旁边，而不是 `.pytest_cache/result.json`。通过目录别名指定同一路径也会被拒绝。未选中的目标不影响输出。
 
-`software leftovers execute` 会先读取计划和 `--inventory` 清单。清单缺失或格式错误时，即使标准输出的读取方已经退出，命令仍退出 6。
+`software leftovers execute` 会先读取计划和 `--inventory` 清单。清单缺失或格式错误时，即使标准输出的读取方已经退出，命令仍退出 6。如果指定的输出文件也已存在，命令报告 `output_exists`，退出 6。
 
 未指定 `--output` 时，如果 Windows 检测到标准输出管道的读取方已退出，DevSweep 会向标准错误写入 `broken_pipe`，退出 0，不执行操作。其他平台只在写入时发现断管。如果读取方中途退出，人读和 JSON 输出都保留操作原有的退出码：成功为 0，部分完成为 5，失败或结果未知为 6，派发前取消为 130。**单凭退出码 0 无法判断操作是否执行过。**
 

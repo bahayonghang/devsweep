@@ -78,8 +78,13 @@ pub(super) fn run_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    let inventory = super::inventory::load_inventory(&command.inventory)?;
-    preflight_action_output(cli)?;
+    let inventory = super::inventory::load_inventory(&command.inventory);
+    // A named file conflict is still an error. A closed pipe, in contrast,
+    // would turn an invalid inventory into a successful no-op.
+    if inventory.is_ok() || cli.output_path().is_some() {
+        preflight_action_output(cli)?;
+    }
+    let inventory = inventory?;
     let report = execute_software_leftover_plan(
         &inventory,
         &plan,

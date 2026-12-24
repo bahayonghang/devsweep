@@ -66,6 +66,7 @@ Unselected targets do not block output.
 
 `software leftovers execute` reads both the plan and `--inventory` first.
 A missing or malformed inventory still exits 6 if the stdout reader has closed.
+If the named output also exists, the command reports `output_exists` (exit 6).
 
 Without `--output`, Windows checks whether the stdout reader has already
 closed the pipe. If detected, DevSweep reports `broken_pipe` on stderr and

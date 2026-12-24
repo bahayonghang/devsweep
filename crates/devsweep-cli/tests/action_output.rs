@@ -80,7 +80,7 @@ fn root_edit_requires_a_viable_result_channel_before_creating_the_store() {
     assert!(store.exists());
 }
 
-fn refused_outputs(home: &Path, command: impl Fn() -> Command) {
+fn refused_files(home: &Path, command: impl Fn() -> Command) {
     let sentinel = home.join("existing");
     fs::write(&sentinel, b"\0sentinel\xff").unwrap();
     for (destination, code) in [
@@ -98,6 +98,10 @@ fn refused_outputs(home: &Path, command: impl Fn() -> Command) {
         );
         assert_eq!(fs::read(&sentinel).unwrap(), b"\0sentinel\xff");
     }
+}
+
+fn refused_outputs(home: &Path, command: impl Fn() -> Command) {
+    refused_files(home, &command);
     #[cfg(windows)]
     {
         let mut cmd = command();
@@ -698,6 +702,7 @@ fn leftover_preflight_follows_confirmation_plan_and_inventory_decoding() {
         if code == "invalid_software_inventory" {
             fs::write(home.join("inventory"), b"{").unwrap();
         }
+        refused_files(home, confirmed);
         for format in ["human", "json"] {
             let out = confirmed()
                 .args(["--format", format])
