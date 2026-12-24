@@ -9,12 +9,14 @@ require the new plan file.
 
 ```powershell
 devsweep clean scan --root . --scope all --format json --output observation.json
+devsweep clean review --observation observation.json
 devsweep clean plan --observation observation.json --select TARGET_ID --output plan.json
 devsweep clean preview --plan plan.json
 ```
 
-Read `TARGET_ID` values from `data.plan.targets[].id` in the observation
-envelope. Execute only after the live digest. Confirm the grammar with
+Copy `TARGET_ID` from the [offline review](/guide/scan#review-a-saved-report-offline)
+or `data.plan.targets[].id` in the scan envelope. `clean plan` needs the
+original scan file, not a review page. Execute only after the live digest. Confirm the grammar with
 `--help` before using it:
 
 ```powershell

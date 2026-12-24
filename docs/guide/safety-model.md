@@ -12,6 +12,8 @@ run cleanup actions.
 
 Save the observation with `--format json --output FILE`. That JSON is not a
 runnable plan.
+`clean review --observation FILE` only reads the saved observations. A page
+contains no authorization digest and cannot be passed to `clean plan`.
 
 ## Treat saved documents as untrusted input
 

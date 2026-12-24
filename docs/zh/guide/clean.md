@@ -8,11 +8,12 @@ Clean 使用冻结的授权链：
 
 ```powershell
 devsweep clean scan --root . --scope all --format json --output observation.json
+devsweep clean review --observation observation.json
 devsweep clean plan --observation observation.json --select TARGET_ID --output plan.json
 devsweep clean preview --plan plan.json
 ```
 
-从观察信封中的 `data.plan.targets[].id` 读取 `TARGET_ID`。仅在取得实时摘要后再
+从[离线审阅页](/zh/guide/scan#离线审阅已保存的报告)或扫描信封的 `data.plan.targets[].id` 复制 `TARGET_ID`。`clean plan` 读取原扫描文件，不接受审阅页。仅在取得实时摘要后再
 执行。使用前用 `--help` 核对契约：
 
 ```powershell

@@ -59,6 +59,17 @@ embedded untrusted cleanup plan remains version 2.
   reject duplicate target IDs, including conflicts outside a selection.
   Decoding never probes target paths or calls the executor. An invalid
   envelope cannot fall back to a bare report.
+- Human `clean scan` precedes the full target list with requested scope,
+  effective coverage, action counts, confidence totals, gaps and next steps.
+  Distinguish complete empty, partial empty, Inspect Only and selectable results.
+- `clean review` uses that decoder, not `validate_plan`. Match the recorded
+  `Scope::Project` root by absolute lexical identity, never a target path,
+  basename, prefix or live lookup. Exclude globals when filtering. Preserve
+  report order and compute both summaries before slicing. Offsets never wrap.
+  Missing coverage is `null` in the [review page](../../../docs/reference/plan-and-report.md#offline-review-page).
+  Keep report completeness even on empty pages (partial exits 5). Never expose
+  intents, program arguments, command text or digests, or accept a review page
+  as a Scan Report.
 - `clean plan` preserves explicit ID order. Check unknown and Inspect Only
   IDs in argument order before rejecting repeated selections. Keep the
   selected plan's `validate_plan` and create-new output boundary separate

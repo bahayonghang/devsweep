@@ -41,7 +41,7 @@ explicitly adds cleanup support.
   - `just test`
 - CLI roots:
   - bare `devsweep [--language <en|zh-CN>]` opens the TUI;
-  - `clean {scan,plan,preview,execute,protect,rules}`;
+  - `clean {scan,review,plan,preview,execute,roots,protect,rules,ai}`;
   - `software {inventory,plan,preview,uninstall}`;
   - `optimize {list,plan,preview,run}`;
   - `analyze scan`, `status {snapshot,live}`, and read-only
@@ -1490,6 +1490,9 @@ if manifest.is_file() && project_root.join("target").is_dir() {
   - `devsweep clean scan [--root PATH]... [--scope <projects|global|all>]
     --format json [--rescan-target TARGET_ID]`
   - `devsweep analyze scan --root PATH [--format <human|json>] [--output FILE]`
+  - `devsweep clean review --observation FILE [--project PATH] [--offset N]
+    [--limit N] [--format <human|json>] [--output FILE]` (offline;
+    see [Scan Coverage](./scan-coverage.md))
   - `devsweep clean plan --observation FILE --select TARGET_ID... --output FILE`
   - `devsweep clean preview --plan FILE [--format <human|json>] [--output FILE]`
   - `devsweep clean execute --plan FILE --preview-digest DIGEST --confirm

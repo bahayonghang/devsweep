@@ -154,7 +154,8 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-cli/src/application/output.rs` - V1 JSON/NDJSON envelopes, create-new sinks, and
   exit classes.
 - `crates/devsweep-cli/src/application/commands/mod.rs` - compiler-registered dispatch tree.
-- `crates/devsweep-cli/src/application/commands/clean.rs` - `clean {scan,plan,preview,execute}`.
+- `crates/devsweep-cli/src/application/commands/clean.rs` - `clean {scan,review,plan,preview,execute}`. `load_scan_report` is the shared read-only decoder for review and plan.
+- `crates/devsweep-cli/src/application/commands/clean_review.rs` - human scan summaries and offline `clean.review` project matching, pagination and evidence projection.
 - `crates/devsweep-cli/src/application/commands/software/mod.rs` - `software {inventory,plan,preview,uninstall}`.
 - `crates/devsweep-cli/src/application/commands/optimize.rs` - `optimize {list,plan,preview,run}`.
 - `crates/devsweep-cli/src/application/commands/analyze.rs` - Analyze scan, saved-snapshot queries, and reviewed recycle plans.
@@ -171,7 +172,8 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-cli/tests/five_mode_contract.rs` - shipped-mode reachability and fail-closed roots.
 - `crates/devsweep-cli/tests/clean_plan.rs` - saved Scan Report compatibility,
   ordered selection and rejection through CLI processes and large in-process argv.
-  `application/commands/clean.rs::load_scan_report` owns read-only decoding.
+- `crates/devsweep-cli/tests/clean_review.rs` - bilingual scan decisions, moved
+  projects, report rejection, shell completions and 10,000-row offline paging.
 - `crates/devsweep-cli/src/bin/process_fixture.rs` - child/grandchild process-tree test fixture.
 - `crates/devsweep-cli/src/tui/mod.rs` - crate-private TUI composition entrypoint (bare `devsweep`).
 - `crates/devsweep-cli/src/tui/shell/mod.rs` - five-mode shell navigation and presentation settings.
