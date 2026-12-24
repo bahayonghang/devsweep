@@ -51,6 +51,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-core/src/project_footprints.rs` - pure per-owner logical occupancy and overlap projection over completed observations.
 - `crates/devsweep-core/src/clean_advisories/` - pure project capacity advice, confidence-aware subtotals and the separate whole-GiB threshold store.
 - `crates/devsweep-core/src/filesystem/mod.rs` - shared filesystem safety and sizing interface.
+  `ProposedFile` checks result names against transaction destinations and selected move sources.
 - `crates/devsweep-core/src/filesystem/identity.rs` - lexical normalization and live file identity.
 - `crates/devsweep-core/src/filesystem/local_path.rs` - retained physical path components for verified Software and native provider commands.
 - `crates/devsweep-core/src/filesystem/containment.rs` - containment and current-executable checks.
@@ -206,7 +207,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `desktop-gpui/src/view.rs` - `ShellView`: actions, key bindings, responsive five-tab title bar, fallback focus and background-job dispatch; `panel_entries` is a test-only text projection.
 - `desktop-gpui/src/view/page_clean.rs` - single-step scope setup, folder edits, one-scan consent, progress and review. `Session` owns the saved-root observations and edit transaction.
 - `desktop-gpui/src/fonts.rs` - cached local font catalogue, bounded searchable choices and missing-family detection; Settings owns enumeration and selection.
-- `desktop-gpui/src/view/page_support.rs` - grouped Settings, Doctor and searchable evidence with separate scroll positions. `desktop-gpui/src/shell/settings.rs`, `history.rs` and `protection.rs` own explicit save snapshots, audit observations and exact-path changes respectively.
+- `desktop-gpui/src/view/page_support.rs` - grouped Settings, Doctor and searchable evidence with separate scroll positions. `SupportFocus` routes keyboard focus between the menu, supporting pages and font chooser. `desktop-gpui/src/shell/settings.rs`, `history.rs` and `protection.rs` own explicit save snapshots, audit observations and exact-path changes respectively.
 - `desktop-gpui/src/view/page_*.rs` - Clean, Software/Optimize, Analyze, Status, and Settings/support pages.
 - `desktop-gpui/src/analyze_window/recycle.rs`, `shell/analyze_recycle.rs` - Analyze live review, explicit single-use dispatch and terminal receipts; `shell/analyze_recycle/native.rs` gates a Windows test window without system moves.
 - `desktop-gpui/src/view/paging.rs` - shared page range, accessible controls, native row focus and scroll reveal for the shell's ID windows.

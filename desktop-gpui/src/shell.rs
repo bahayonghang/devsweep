@@ -50,7 +50,7 @@ use crate::{
         LanguageTag, PreferenceFiles, StoreError,
     },
     software_icons::{IconRequest, SoftwareIcons},
-    software_review::SoftwareReview,
+    software_review::{SoftwareHostLoad, SoftwareReview},
     status_panel::{ProcessSort, StatusPanel, StatusPhase},
     workbench_review::WorkbenchReview,
 };
@@ -574,12 +574,21 @@ impl ModeMemory {
     }
 }
 
-/// Only observations and navigation survive a task switch. The host review
-/// and worker slots belong to the active session, never to a stored tab.
+/// The host review never follows a parked tab. A partially published
+/// inventory keeps its own receiver until the remaining providers finish.
 struct SoftwareTab {
     review: SoftwareReview,
     memory: ModeMemory,
     hidden_updates: usize,
+    read: Option<SoftwareRead>,
+}
+
+struct SoftwareRead {
+    generation: u64,
+    updates: std::sync::mpsc::Receiver<SoftwareHostLoad>,
+    // While parked, at most three provider messages and one terminal can
+    // accumulate. Apply them together on return, never to the foreground tab.
+    terminal: Option<Result<SoftwareHostLoad, &'static str>>,
 }
 
 struct LiveOperation {
@@ -1406,8 +1415,7 @@ pub struct Session {
     background_jobs: bool,
     jobs: Vec<BackgroundJob>,
     job_generation: u64,
-    software_job: Option<u64>,
-    software_progress: Option<std::sync::mpsc::Receiver<crate::software_review::SoftwareHostLoad>>,
+    software_read: Option<SoftwareRead>,
     software_icons: SoftwareIcons,
     software_icon_job: Option<u64>,
     software_related_job: Option<(u64, Arc<FlagCancelObserver>)>,
@@ -1885,8 +1893,7 @@ impl Session {
             background_jobs: false,
             jobs: Vec::new(),
             job_generation: 0,
-            software_job: None,
-            software_progress: None,
+            software_read: None,
             software_icons: SoftwareIcons::default(),
             software_icon_job: None,
             software_related_job: None,
@@ -1952,7 +1959,7 @@ impl Session {
             || self.saves.generation().is_some()
             || self.protection_pending()
             || self.software_related_job.is_some()
-            || self.software_job.is_some()
+            || self.software_reads().next().is_some()
             || self.status_job.is_some()
             || self.analyze_job.is_some()
             || self.analyze_pending_preview().is_some()
@@ -2016,7 +2023,9 @@ impl Session {
                 }
                 self.diagnostics_job = None;
                 if self.shell.surface() != Surface::Diagnostics {
-                    return false;
+                    // The shell still needs to clear its busy indicator after Back.
+                    self.diagnostics_failure = None;
+                    return true;
                 }
                 if report.is_none() && self.diagnostics_failure.is_none() {
                     self.diagnostics_failure = Some(workers::Fault::Interrupted);
@@ -2123,30 +2132,16 @@ impl Session {
                 }
                 self.software_review.apply_related(&id, result)
             }
-            JobResult::SoftwareHost { generation, load } => {
-                if self.software_job != Some(generation) {
-                    return false;
-                }
-                self.sync_software_progress();
-                self.software_progress = None;
-                self.software_job = None;
-                if let Some(load) = load {
-                    let locale = self.locale();
-                    let streamed = matches!(
-                        load,
-                        crate::software_review::SoftwareHostLoad::InventoryFinished
-                    );
-                    self.software_review.apply_host_load(load, locale);
-                    self.finish_software_refresh(!streamed);
-                } else {
-                    self.software_review.host_load_failed(crate::copy::pick(
+            JobResult::SoftwareHost { generation, load } => self.complete_software_read(
+                generation,
+                load.ok_or_else(|| {
+                    crate::copy::pick(
                         self.locale(),
                         "Could not load software. Refresh to try again.",
                         "未能读取软件列表，请刷新重试。",
-                    ));
-                }
-                true
-            }
+                    )
+                }),
+            ),
             JobResult::StatusSnapshot { generation, result } => {
                 if self.status_job != Some(generation) {
                     return false;
@@ -2599,11 +2594,12 @@ impl Session {
         self.software_review.begin_host_load(segment, locale);
         self.sync_software_rows();
         let generation = self.next_generation();
-        self.software_job = Some(generation);
-        // Replacing the receiver retires every prior source delivery,
-        // including an already-queued batch from a previous visit.
         let (progress, updates) = std::sync::mpsc::channel();
-        self.software_progress = Some(updates);
+        self.software_read = Some(SoftwareRead {
+            generation,
+            updates,
+            terminal: None,
+        });
         self.jobs.push(BackgroundJob::SoftwareHost {
             generation,
             segment,
@@ -2645,16 +2641,58 @@ impl Session {
         false
     }
 
+    fn software_reads(&self) -> impl Iterator<Item = &SoftwareRead> {
+        self.software_read
+            .iter()
+            .chain(
+                self.software_tabs
+                    .iter()
+                    .filter_map(|tab| tab.read.as_ref()),
+            )
+            .filter(|read| read.terminal.is_none())
+    }
+
+    fn complete_software_read(
+        &mut self,
+        generation: u64,
+        result: Result<SoftwareHostLoad, &'static str>,
+    ) -> bool {
+        if self.software_read.as_ref().map(|read| read.generation) != Some(generation) {
+            let Some(parked) = self
+                .software_tabs
+                .iter_mut()
+                .filter_map(|tab| tab.read.as_mut())
+                .find(|read| read.generation == generation && read.terminal.is_none())
+            else {
+                return false;
+            };
+            parked.terminal = Some(result);
+            return true;
+        }
+        self.sync_software_progress();
+        self.software_read = None;
+        match result {
+            Ok(load) => {
+                let streamed = matches!(load, SoftwareHostLoad::InventoryFinished);
+                self.software_review.apply_host_load(load, self.locale());
+                self.finish_software_refresh(!streamed);
+            }
+            Err(message) => {
+                self.software_review.host_load_failed(message);
+                self.finish_software_refresh(false);
+            }
+        }
+        true
+    }
+
     fn sync_software_progress(&mut self) -> bool {
-        let Some(updates) = &self.software_progress else {
+        let Some(read) = &self.software_read else {
             return false;
         };
         let locale = self.locale();
         let mut changed = false;
         let previous = self.software_review.item_count();
-        while let Ok(crate::software_review::SoftwareHostLoad::Inventory(result)) =
-            updates.try_recv()
-        {
+        while let Ok(SoftwareHostLoad::Inventory(result)) = read.updates.try_recv() {
             self.software_review.append_inventory(result, locale);
             changed = true;
         }
@@ -2687,15 +2725,19 @@ impl Session {
         if lost_selection {
             memory.selection = None;
         }
+        if install {
+            self.sync_software_rows();
+        }
         if lost_cursor {
-            memory.cursor = None;
-            memory.suspended_cursor = None;
+            // Streamed rows are already installed. Only the terminal can rule
+            // out a late match; clamp the old position without selecting it.
+            let memory = &mut self.shell.memories[Mode::Software.index()];
+            if let Some((_, index)) = memory.suspended_cursor.take() {
+                memory.reveal(index);
+            }
         }
         if lost_selection || lost_cursor {
             self.software_review.note_missing_identity(self.locale());
-        }
-        if install {
-            self.sync_software_rows();
         }
     }
 
@@ -2920,10 +2962,15 @@ impl Session {
         if self.software_related_job.is_some() {
             self.software_close_related();
         }
-        self.software_job = None;
-        self.software_progress = None;
-        self.jobs
-            .retain(|job| !matches!(job, BackgroundJob::SoftwareHost { .. }));
+        self.sync_software_progress();
+        let read = self.software_read.take().filter(|_| {
+            self.software_review.segment() == Some(crate::workbench::SoftwareSegment::Uninstall)
+                && self.software_review.item_count() > 0
+        });
+        if read.is_none() {
+            self.jobs
+                .retain(|job| !matches!(job, BackgroundJob::SoftwareHost { .. }));
+        }
         self.workbench_review = WorkbenchReview::new();
         let locale = self.locale();
         self.software_review.cancel_review(locale);
@@ -2933,6 +2980,7 @@ impl Session {
                 review: std::mem::take(&mut self.software_review),
                 memory: std::mem::take(memory),
                 hidden_updates: std::mem::take(&mut self.hidden_updates),
+                read,
             });
         }
         if let Some(index) = self
@@ -2944,7 +2992,16 @@ impl Session {
             self.software_review = tab.review;
             *memory = tab.memory;
             self.hidden_updates = tab.hidden_updates;
-            if self.software_review.loading() {
+            if let Some(mut read) = tab.read {
+                let generation = read.generation;
+                let terminal = read.terminal.take();
+                self.software_read = Some(read);
+                if let Some(result) = terminal {
+                    self.complete_software_read(generation, result);
+                } else {
+                    self.sync_software_progress();
+                }
+            } else if self.software_review.loading() {
                 self.queue_software_load(segment, locale);
             }
             return;

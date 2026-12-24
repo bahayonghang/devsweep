@@ -137,32 +137,108 @@ fn clean_plan_requires_a_scan_document_and_all_supported_versions() {
     refused(root, b"{", &ids, "invalid_observation");
 }
 
+fn plan_and_review(root: &Path, input: &Value) -> (Output, Output) {
+    let planned = plan(root, &serde_json::to_vec(input).unwrap(), &["cache-0"]);
+    let reviewed = devsweep(root)
+        .args(["clean", "review", "--observation", "scan.json"])
+        .output()
+        .unwrap();
+    (planned, reviewed)
+}
+
+fn reject_observation(root: &Path, input: &Value) {
+    let (planned, reviewed) = plan_and_review(root, input);
+    assert_eq!(
+        (planned.status.code(), reviewed.status.code()),
+        (Some(6), Some(6)),
+        "{input}"
+    );
+    for output in [planned, reviewed] {
+        assert!(String::from_utf8_lossy(&output.stderr).starts_with("invalid_observation"));
+    }
+    assert!(!root.join("plan.json").exists());
+}
+
+fn require_partial_health(root: &Path, report: Value) {
+    let mut envelope = json!({
+        "schema_version": 1, "command": "clean.scan", "outcome": "partial",
+        "data": report, "warnings": ["partial"], "error": null
+    });
+    for input in [&envelope["data"], &envelope] {
+        let (planned, reviewed) = plan_and_review(root, input);
+        assert_eq!(planned.status.code(), Some(0), "{planned:?}");
+        assert_eq!(reviewed.status.code(), Some(5), "{reviewed:?}");
+        fs::remove_file(root.join("plan.json")).unwrap();
+    }
+
+    envelope["data"]["health"]["completeness"] = json!("complete");
+    envelope["outcome"] = json!("succeeded");
+    envelope["warnings"] = json!([]);
+    reject_observation(root, &envelope["data"]);
+    reject_observation(root, &envelope);
+}
+
+#[test]
+fn plan_and_review_reject_complete_health_with_an_incomplete_unselected_target() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    for bytes in [0, 17] {
+        let mut plan = report(root, 2).plan;
+        plan.targets[1].estimated_bytes = bytes;
+        plan.targets[1].size_complete = false;
+        require_partial_health(root, json!(ScanReport::new(plan, ScanHealth::complete())));
+    }
+}
+
+#[test]
+fn plan_and_review_reject_complete_health_with_scan_diagnostics() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    let mut data = json!(report(root, 1));
+    data["health"]["completeness"] = json!("partial");
+    data["health"]["diagnostics"] = json!([{
+        "stage":"discovery", "path":root.join("missing"), "outcome":"failed",
+        "detail":"unavailable project root"
+    }]);
+    require_partial_health(root, data);
+}
+
+#[test]
+fn plan_and_review_require_health_totals_to_match_all_measurements() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    let mut envelope = scan(root);
+    let mut plan = report(root, 3).plan;
+    plan.targets[2].estimated_bytes = u64::MAX;
+    envelope["data"] = json!(ScanReport::new(plan, ScanHealth::complete()));
+    envelope["data"]["health"]["coverage"] = json!([{
+        "scope":"provider", "id":"optional", "path":null, "status":"unsupported",
+        "target_count":0, "detail":"unsupported platform"
+    }]);
+    let (planned, reviewed) = plan_and_review(root, &envelope);
+    assert_eq!(planned.status.code(), Some(0), "{planned:?}");
+    assert_eq!(reviewed.status.code(), Some(0), "{reviewed:?}");
+    fs::remove_file(root.join("plan.json")).unwrap();
+
+    for field in [
+        "verified_bytes",
+        "partial_lower_bound_bytes",
+        "unknown_target_count",
+    ] {
+        let mut bad = envelope.clone();
+        bad["data"]["health"]["totals"][field] = json!(1);
+        reject_observation(root, &bad["data"]);
+        reject_observation(root, &bad);
+    }
+}
+
 #[test]
 fn plan_and_review_require_a_valid_scan_envelope_even_with_valid_data() {
     let fixture = TempDir::new().unwrap();
     let root = fixture.path();
     let envelope = scan(root);
     let report = &envelope["data"];
-    let run = |input: &Value| {
-        let planned = plan(root, &serde_json::to_vec(input).unwrap(), &["cache-0"]);
-        let reviewed = devsweep(root)
-            .args(["clean", "review", "--observation", "scan.json"])
-            .output()
-            .unwrap();
-        (planned, reviewed)
-    };
-    let reject = |input: &Value| {
-        let (planned, reviewed) = run(input);
-        assert_eq!(
-            (planned.status.code(), reviewed.status.code()),
-            (Some(6), Some(6)),
-            "{input}"
-        );
-        for output in [planned, reviewed] {
-            assert!(String::from_utf8_lossy(&output.stderr).starts_with("invalid_observation"));
-        }
-        assert!(!root.join("plan.json").exists());
-    };
+    let reject = |input: &Value| reject_observation(root, input);
 
     reject(&json!([null, 1, "clean.scan", report]));
     reject(&json!([1, "clean.scan", "succeeded", report, [], null]));
@@ -189,7 +265,7 @@ fn plan_and_review_require_a_valid_scan_envelope_even_with_valid_data() {
     partial["outcome"] = json!("partial");
     partial["warnings"] = json!(["partial"]);
     partial["data"]["health"]["completeness"] = json!("partial");
-    let (planned, reviewed) = run(&partial);
+    let (planned, reviewed) = plan_and_review(root, &partial);
     assert_eq!(planned.status.code(), Some(0), "{planned:?}");
     assert_eq!(reviewed.status.code(), Some(5), "{reviewed:?}");
 }
@@ -294,6 +370,7 @@ fn clean_plan_preserves_explicit_order_and_validates_only_selected_targets() {
     }
     let mut alias = targets[0].clone();
     alias["id"] = json!(second);
+    alias["estimated_bytes"] = targets[1]["estimated_bytes"].clone();
     envelope["data"]["plan"]["targets"][1] = alias;
     let bytes = serde_json::to_vec(&envelope).unwrap();
     refused(

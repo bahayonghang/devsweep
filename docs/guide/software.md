@@ -43,14 +43,18 @@ Before exercising uninstall in a native build, use a disposable, user-confirmed 
 
 **Uninstall**, **Updates** and **Startup** each remember their search, order,
 page, focused row and selection. Switching tabs does not keep a confirmation.
-Refresh drops missing identities and explains the change. An update stays
+Refresh drops missing identities and explains the change. If the focused
+item disappears, focus moves to a nearby match without selecting it. An update stays
 checked only when its package, source, installed version and target version
 still match. An ambiguous package can be inspected but not checked.
 
-Start with the text rows even while more sources or icons are loading. A
-letter stands in for a missing or unreadable icon. An incomplete source is
-not evidence that an app is absent. Compare publishers, sources and package
-identities in **Details**, beside the list or below it in narrow windows.
+Start with the text rows even while more sources or icons are loading.
+Switching tabs keeps the apps already listed in **Uninstall** while the
+remaining sources finish. A letter stands in for a missing or unreadable icon.
+An incomplete source is not evidence that an app is absent. Screen readers
+can read the warning, source details and empty or no-match messages. Compare publishers,
+sources and package identities in **Details**, beside the list or below it
+in narrow windows.
 **Related directories** before uninstall is read-only. Use **Review selected**
 for updates; only a separate, named confirmation can start a change.
 

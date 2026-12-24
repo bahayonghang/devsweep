@@ -9,9 +9,9 @@ use devsweep_core::software::{
     SoftwareRegistryResiduePreviewV1, SoftwareRegistryResidueReportV1,
     SoftwareRegistryResidueRestorePlanV1, SoftwareRegistryResidueRestorePreviewV1,
     discover_software_leftovers, execute_registry_residue, execute_registry_residue_restore,
-    execute_software_leftover_plan, plan_registry_residue, plan_registry_residue_restore,
-    plan_software_leftovers, preview_registry_residue, preview_registry_residue_restore,
-    preview_software_leftover_plan,
+    execute_software_leftover_plan_with_output, plan_registry_residue,
+    plan_registry_residue_restore, plan_software_leftovers, preview_registry_residue,
+    preview_registry_residue_restore, preview_software_leftover_plan,
 };
 
 use super::super::super::{
@@ -78,14 +78,22 @@ pub(super) fn run_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    preflight_action_output(cli)?;
-    let inventory = super::inventory::load_inventory(&command.inventory)?;
-    let report = execute_software_leftover_plan(
+    let inventory = super::inventory::load_inventory(&command.inventory);
+    // A named file conflict is still an error. A closed pipe, in contrast,
+    // would turn an invalid inventory into a successful no-op.
+    let output = if inventory.is_ok() || cli.output_path().is_some() {
+        preflight_action_output(cli)?
+    } else {
+        None
+    };
+    let inventory = inventory?;
+    let report = execute_software_leftover_plan_with_output(
         &inventory,
         &plan,
         &command.preview_digest,
         command.confirm,
         None,
+        output.as_ref(),
     )
     .map_err(map_error)?;
     emit_execute(cli, locale, &report)?;
@@ -574,6 +582,12 @@ mod tests {
         let plan = fixture.path().join("plan.json");
         let output = fixture.path().join("out.json");
         fs::write(&plan, serde_json::to_vec(&sample_plan()).unwrap()).unwrap();
+        let inventory = fixture.path().join("inventory.json");
+        let data = serde_json::json!({
+            "version":1, "observed_at_unix_ms":1, "sources":[], "entries":[],
+            "fingerprint":format!("sha256:{}", "0".repeat(64))
+        });
+        fs::write(&inventory, data.to_string()).unwrap();
         fs::write(&output, b"keep").unwrap();
         let digest = format!("sha256:{}", "d".repeat(64));
         let cli = parse(&[
@@ -582,11 +596,7 @@ mod tests {
             "leftovers",
             "execute",
             "--inventory",
-            fixture
-                .path()
-                .join("missing-inventory.json")
-                .to_str()
-                .unwrap(),
+            inventory.to_str().unwrap(),
             "--plan",
             plan.to_str().unwrap(),
             "--preview-digest",

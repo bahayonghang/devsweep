@@ -74,7 +74,11 @@ impl TaskId {
             Awake => session.awake_poll_job,
             HostPreview | HostExecute => session.host_job.as_ref().map(|job| job.0),
             BatchPreview | BatchExecute => return session.batch_generation() == self.generation,
-            SoftwareHost => session.software_job,
+            SoftwareHost => {
+                return session
+                    .software_reads()
+                    .any(|read| read.generation == self.generation);
+            }
             Icons(_) => session.software_icon_job,
             Related => session.software_related_job.as_ref().map(|job| job.0),
             Snapshot => session.status_job,
@@ -543,11 +547,7 @@ impl Session {
                 result: Err(BatchError::Worker(fault)),
             },
             SoftwareHost => {
-                self.sync_software_progress();
-                self.software_progress = None;
-                self.software_job = None;
-                self.software_review.host_load_failed(message);
-                self.finish_software_refresh(false);
+                self.complete_software_read(generation, Err(message));
                 return;
             }
             Icons(cache) => {

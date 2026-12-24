@@ -285,11 +285,15 @@ These sessions use no preference files, tray or startup probes. They keep the na
 
 Protection, Rules and History retain independent searches and scroll offsets. A query never changes a workbench selection. Reveal the complete focused evidence row and return focus to the opener when closing the menu, font picker or Diagnostics. Use the same localized Doctor text for the clipboard and visible checks.
 
+Move native focus to the highlighted item when opening or stepping through the menu. On entry to a support page focus Back, including while Doctor is loading. Keyboard navigation and UIA activation use the same transitions. Opening the font list focuses its search field; Tab reveals each option in both the list and Settings. A redraw on its own must not reset focus.
+
 History reads each domain in a generation-bound background task. Reject replaced results. Preserve usable summaries with explicit read faults, unknown outcomes and cumulative lower bounds; never infer a complete batch from recorded codes. Session receipts and persisted audit summaries remain distinct. Protection writes belong to the explicitly reviewed path, use the core audited edit and invalidate prior previews. Keep additions effective immediately and removals protected until acknowledged. Unknown writes cannot be replayed.
 
 ## Settings diagnostics
 
 Settings opens Doctor as a background read. CLI human output and desktop clipboard text use the same core report and bilingual catalogue. Missing storage, an ACL denial and unavailable permission evidence have distinct reason codes. A permitted access check does not prove an append. Both frontends inspect local files and version metadata without starting providers, creating audit files or taking settings locks.
+
+After Back, a matching Doctor completion still clears the shell's busy indicator and notifies the window once. Discard the off-screen report or fault. A superseded generation cannot end a newer request.
 
 ## Analyze snapshot navigation
 

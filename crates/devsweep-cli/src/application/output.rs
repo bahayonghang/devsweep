@@ -93,6 +93,7 @@ impl ApplicationError {
 
 pub(super) fn from_domain_code(code: &'static str, message: impl Into<String>) -> ApplicationError {
     let exit = match code {
+        "output_open_failed" => return ApplicationError::sink(code, message),
         "confirmation_required"
         | "unsupported_plan_version"
         | "unsupported_snapshot_version"
@@ -185,7 +186,7 @@ pub(super) mod test_channel {
 
 /// Check the selected channel without reserving a file or emitting bytes.
 /// The eventual create_new is still authoritative if the destination changes.
-pub(super) fn preflight_action_output(cli: &Cli) -> Result<(), ApplicationError> {
+pub(super) fn preflight_action_output(cli: &Cli) -> Result<Option<ProposedFile>, ApplicationError> {
     preflight_action_files(cli, |_| false)
 }
 
@@ -238,7 +239,7 @@ fn inspect_channel(path: Option<&Path>) -> Result<(), ApplicationError> {
 pub(super) fn preflight_action_files(
     cli: &Cli,
     plan_requires: impl FnOnce(&ProposedFile) -> bool,
-) -> Result<(), ApplicationError> {
+) -> Result<Option<ProposedFile>, ApplicationError> {
     let output = cli.output_path();
     inspect_channel(output)?;
     if let Some(path) = output {
@@ -257,8 +258,9 @@ pub(super) fn preflight_action_files(
                 ),
             ));
         }
+        return Ok(Some(proposed));
     }
-    Ok(())
+    Ok(None)
 }
 
 fn audit_conflict(output: &ProposedFile, journal: &Path) -> bool {

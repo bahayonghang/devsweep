@@ -652,9 +652,13 @@ native caption targets are optical or system geometry, not text spacing.
   below at narrow widths. Wrap long evidence and scroll without covering
   the review bar. Keep the same layout when an icon arrives or fails.
 - Distinguish the cursor, the inspected identity and checked updates. Switching
-  tasks restores the list, not permission to act. Show source restrictions
-  and missing observations in words. Never treat a failed read as zero apps.
-  Only the shared host review confirms a change.
+  tasks restores the list, not permission to act. Keep the Uninstall text
+  rows already shown while the remaining sources load, even across tabs.
+  Show source restrictions and missing observations in words. Never treat
+  a failed read as zero apps. Only the shared host review confirms a change.
+- Give source warnings, failure details and empty or filtered-out states
+  explicit accessible names matching their visible, localized text. These
+  messages are not actions and do not take keyboard focus.
 
 ### Settings and supporting evidence
 
@@ -667,6 +671,8 @@ native caption targets are optical or system geometry, not text spacing.
   editable preferences. Search and return positions belong to each evidence
   list. Wrap paths and reasons; expose the complete text on focus. A selected
   row is not a confirmation. Return focus to the launcher when closing a layer.
+  Focus Back on entry to a support page, and the search field when opening
+  the font list. Keep the focused option visible in both the list and the page.
 - Separate session receipts, cumulative evidence by domain and recent audit
   operations. Pair missing, incomplete and failed reads with text, not just a
   colour. No activity indicator requests frames while the page is idle.

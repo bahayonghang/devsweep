@@ -658,6 +658,30 @@ fn terminal_ai_recovery_refusal_and_interrupted_change_leave_the_isolated_files_
 }
 
 #[test]
+fn terminal_doctor_after_back_notifies_once_without_publishing_the_report() {
+    let mut session = Session::unbacked();
+    session.enable_background_jobs();
+    session.open_settings();
+    session.open_diagnostics();
+    let (send, started) = hold(&mut session);
+    session.dispatch_queued();
+    let (task, _) = started.recv().unwrap();
+    session.apply_key(NavKey::Escape);
+    assert_eq!(session.shell().surface(), Surface::Settings);
+    assert!(session.background_busy());
+    assert_eq!(session.drain_mail().applied, 0);
+
+    send.send(JobResult::Doctor {
+        generation: task.generation,
+        report: Some(DoctorReport { checks: Vec::new() }),
+    })
+    .unwrap();
+    assert_eq!(flush(&mut session), 1);
+    assert!(!session.background_busy());
+    assert!(session.diagnostics.is_none());
+}
+
+#[test]
 fn terminal_doctor_overview_and_snapshot_recover_in_place() {
     let mut session = Session::unbacked();
     session.enable_background_jobs();

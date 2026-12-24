@@ -40,7 +40,7 @@ use super::{
 use crate::{
     execution::{SystemTrashRunner, TrashRunner, UserProtectionList},
     filesystem::{
-        DEFAULT_SIZE_ENTRY_BUDGET, PathSafety, SizeEstimate, SystemPathReparseProbe,
+        DEFAULT_SIZE_ENTRY_BUDGET, PathSafety, ProposedFile, SizeEstimate, SystemPathReparseProbe,
         capture_path_identity, estimate_trees_with_budget_and_cancel, inspect_entry_no_follow,
         normalize_absolute_path, path_is_within,
     },
@@ -267,6 +267,7 @@ pub enum SoftwareLeftoverError {
     AuditUnavailable,
     Canceled,
     ResidueChanged,
+    OutputConflict,
     Audit(SoftwareAuditError),
 }
 
@@ -310,6 +311,7 @@ impl fmt::Display for SoftwareLeftoverError {
             Self::ResidueChanged => {
                 formatter.write_str("registry residue bytes changed since the backup")
             }
+            Self::OutputConflict => formatter.write_str("output is inside a selected leftover"),
             Self::Audit(error) => error.fmt(formatter),
         }
     }
@@ -351,6 +353,7 @@ impl SoftwareLeftoverError {
             Self::AuditUnavailable | Self::Audit(_) => "audit_unavailable",
             Self::Canceled => "canceled",
             Self::ResidueChanged => "residue_changed",
+            Self::OutputConflict => "output_open_failed",
         }
     }
 }
@@ -1095,6 +1098,25 @@ pub fn execute_software_leftover_plan(
     confirmed: bool,
     cancel: Option<&Arc<FlagCancelObserver>>,
 ) -> Result<SoftwareLeftoverStrictReportV1, SoftwareLeftoverError> {
+    execute_software_leftover_plan_with_output(
+        inventory,
+        plan,
+        expected_preview_digest,
+        confirmed,
+        cancel,
+        None,
+    )
+}
+
+/// Check the result against the live candidate paths, not the saved IDs alone.
+pub fn execute_software_leftover_plan_with_output(
+    inventory: &SoftwareInventoryV1,
+    plan: &SoftwareLeftoverPlanV1,
+    expected_preview_digest: &str,
+    confirmed: bool,
+    cancel: Option<&Arc<FlagCancelObserver>>,
+    output: Option<&ProposedFile>,
+) -> Result<SoftwareLeftoverStrictReportV1, SoftwareLeftoverError> {
     execute_strict_with(StrictLeftoverExecute {
         environment: &LeftoverEnvironment::production()?,
         audit_path: &software_audit_v1_path()?,
@@ -1105,6 +1127,7 @@ pub fn execute_software_leftover_plan(
         expected_preview_digest,
         confirmed,
         cancel,
+        output,
         fault: SupportAppendFault::NONE,
     })
 }
@@ -1119,6 +1142,7 @@ struct StrictLeftoverExecute<'a> {
     expected_preview_digest: &'a str,
     confirmed: bool,
     cancel: Option<&'a Arc<FlagCancelObserver>>,
+    output: Option<&'a ProposedFile>,
     fault: SupportAppendFault,
 }
 
@@ -1159,6 +1183,7 @@ fn execute_strict_with(
         expected_preview_digest,
         confirmed,
         cancel,
+        output,
         fault,
     } = request;
     if !confirmed {
@@ -1171,6 +1196,9 @@ fn execute_strict_with(
         return Err(SoftwareLeftoverError::Canceled);
     }
     let bound = strict_candidates(environment, audit_path, inventory, plan, locate, cancel)?;
+    if output.is_some_and(|file| bound.items.iter().any(|item| file.is_within(&item.path))) {
+        return Err(SoftwareLeftoverError::OutputConflict);
+    }
     let digest = strict_digest(&bound.v1_digest, &bound.identities)?;
     if digest != expected_preview_digest {
         if expected_preview_digest == bound.v1_digest {
@@ -2430,6 +2458,7 @@ mod tests {
                 expected_preview_digest: &preview.digest,
                 confirmed: true,
                 cancel: None,
+                output: None,
                 fault: SupportAppendFault::NONE,
             })
             .is_err()
@@ -2497,6 +2526,7 @@ mod tests {
             expected_preview_digest: &preview.digest,
             confirmed: true,
             cancel: None,
+            output: None,
             fault: SupportAppendFault::NONE,
         })
         .unwrap();
@@ -2769,6 +2799,7 @@ mod tests {
             expected_preview_digest: &preview.digest,
             confirmed: true,
             cancel: None,
+            output: None,
             fault: SupportAppendFault::NONE,
         })
         .unwrap_err();
@@ -2780,6 +2811,55 @@ mod tests {
         assert!(candidate.path.exists());
         let journal = fs::read_to_string(&fixture.audit_path).unwrap();
         assert!(!journal.contains("leftover_moved"));
+    }
+
+    #[test]
+    fn strict_execute_refuses_result_inside_rebound_leftover_before_audit() {
+        #[derive(Default)]
+        struct CountMoves(Mutex<usize>);
+
+        impl TrashRunner for CountMoves {
+            fn move_to_trash(&self, _: &Path) -> anyhow::Result<()> {
+                *self.0.lock().unwrap() += 1;
+                Ok(())
+            }
+        }
+
+        let fixture = fixture();
+        let (stored, plan, candidate) = name_plan(&fixture);
+        let preview = preview_strict_with(
+            &fixture.environment,
+            &fixture.audit_path,
+            &stored,
+            &plan,
+            no_location,
+            None,
+        )
+        .unwrap();
+        let receipt = candidate.path.join("receipt.json");
+        let output = ProposedFile::new(&receipt).unwrap();
+        let journal = fs::read(&fixture.audit_path).unwrap();
+        let trash = CountMoves::default();
+        let error = execute_strict_with(StrictLeftoverExecute {
+            environment: &fixture.environment,
+            audit_path: &fixture.audit_path,
+            trash: &trash,
+            locate: no_location,
+            inventory: &stored,
+            plan: &plan,
+            expected_preview_digest: &preview.digest,
+            confirmed: true,
+            cancel: None,
+            output: Some(&output),
+            fault: SupportAppendFault::NONE,
+        })
+        .unwrap_err();
+        assert_eq!(error.code(), "output_open_failed");
+        assert_eq!(trash.0.into_inner().unwrap(), 0);
+        assert!(!receipt.exists());
+        assert_eq!(fs::read(&fixture.audit_path).unwrap(), journal);
+        let support = fixture.audit_path.with_file_name("software-support.jsonl");
+        assert!(!support.exists());
     }
 
     #[test]
@@ -2810,6 +2890,7 @@ mod tests {
             expected_preview_digest: &preview.digest,
             confirmed: true,
             cancel: None,
+            output: None,
             fault,
         })
         .unwrap_err();
@@ -2827,6 +2908,7 @@ mod tests {
             expected_preview_digest: &preview.digest,
             confirmed: true,
             cancel: None,
+            output: None,
             fault: SupportAppendFault::NONE,
         })
         .unwrap();
@@ -2874,6 +2956,7 @@ mod tests {
             expected_preview_digest: &second_digest,
             confirmed: true,
             cancel: None,
+            output: None,
             fault: terminal_fault,
         })
         .unwrap();
@@ -3077,6 +3160,7 @@ mod tests {
                 expected_preview_digest: &format!("sha256:{}", "9".repeat(64)),
                 confirmed: true,
                 cancel: None,
+                output: None,
                 fault: SupportAppendFault::NONE,
             })
             .unwrap_err();
