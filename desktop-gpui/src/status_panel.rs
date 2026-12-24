@@ -1114,6 +1114,25 @@ mod tests {
     }
 
     #[test]
+    fn repeated_delivery_does_not_wake_views_or_displace_the_peak() {
+        let mut session = Session::unbacked();
+        session.status_set_main_visible(true);
+        session.status_set_tray_visible(true);
+        let mut sample = fixture_snapshot();
+        set_cpu(&mut sample, 9100);
+        assert!(session.status_receive_live(sample.clone()));
+        sample.sampled_at_unix_ms += 1000;
+        set_cpu(&mut sample, 1250);
+        assert!(session.status_receive_live(sample.clone()));
+        for _ in 0..TREND_CAPACITY {
+            assert!(!session.status_receive_live(sample.clone()));
+        }
+        let trend = session.status_trends().unwrap().get(TrendMetric::Cpu);
+        assert_eq!(trend.samples(), [Some(91.0), Some(12.5)]);
+        assert_eq!(trend.peak(), Some(91.0));
+    }
+
+    #[test]
     fn a_paused_status_trend_stays_frozen_while_the_tray_receives_new_readings() {
         let mut session = Session::unbacked();
         session.show_mode(Mode::Status);
@@ -1153,8 +1172,10 @@ mod tests {
             1,
             "a later render does not start a second sampler"
         );
-        for _ in 0..3 {
-            session.status_receive_live(fixture_snapshot());
+        for i in 0..3 {
+            let mut sample = fixture_snapshot();
+            sample.sampled_at_unix_ms += i * 1000;
+            session.status_receive_live(sample);
         }
         assert_eq!(session.status_trends().map(StatusTrends::len), Some(3));
 

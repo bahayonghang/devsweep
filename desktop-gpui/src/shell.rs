@@ -3651,14 +3651,19 @@ impl Session {
 
     /// One live sample: it becomes the shown snapshot and, unless the main
     /// panel is paused, one more point on every trend.
-    pub fn status_receive_live(&mut self, snapshot: StatusSnapshotV1) {
-        // A one-shot request made before this live sample cannot replace it.
-        self.status_job = None;
+    pub fn status_receive_live(&mut self, snapshot: StatusSnapshotV1) -> bool {
+        // Delivery may repeat the last observation. Equal values at a new
+        // sample time still belong in the trend.
+        let changed = self.status_job.take().is_some() || !self.status_lines.is_empty();
         self.status_lines.clear();
+        if self.status_snapshot() == Some(&snapshot) {
+            return changed;
+        }
         self.status_panel
             .get_or_insert_with(StatusPanel::new)
             .record_live_sample(&snapshot);
         self.apply_status_snapshot(snapshot);
+        true
     }
 
     /// Live trends, once a panel exists.
@@ -3857,22 +3862,17 @@ impl Session {
                 "tray-sampler sample {} {}",
                 self.status_subscription_starts, snapshot.snapshot_id
             );
-            self.status_receive_live(snapshot);
-            return true;
-        }
-        let Some(receiver) = self.status_receiver.as_ref() else {
-            return false;
-        };
-        let mut events = Vec::new();
-        while let Ok(event) = receiver.recv_timeout(std::time::Duration::ZERO) {
-            events.push(event);
+            return self.status_receive_live(snapshot);
         }
         let mut applied = false;
-        for event in events {
+        while let Some(event) = self
+            .status_receiver
+            .as_ref()
+            .and_then(|receiver| receiver.recv_timeout(std::time::Duration::ZERO).ok())
+        {
             match event {
                 StatusEventV1::Snapshot { data, .. } => {
-                    self.status_receive_live(*data);
-                    applied = true;
+                    applied |= self.status_receive_live(*data);
                 }
                 StatusEventV1::Terminal { .. } => {
                     self.status_phase = StatusPhase::Landing;
