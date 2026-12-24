@@ -206,6 +206,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `desktop-gpui/src/view.rs` - `ShellView`: actions, key bindings, top bar, fallback focus and background-job dispatch; `panel_entries` is a test-only text projection.
 - `desktop-gpui/src/fonts.rs` - cached local font catalogue, bounded searchable choices and missing-family detection; Settings owns enumeration and selection.
 - `desktop-gpui/src/view/page_*.rs` - Clean, Software/Optimize, Analyze, Status, and Settings/support pages.
+- `desktop-gpui/src/view/paging.rs` - shared page range, accessible controls, native row focus and scroll reveal for the shell's ID windows.
 - `desktop-gpui/src/shell.rs` - `Session` state machine, shared close decision and generation-guarded `BackgroundJob` queue.
 - `desktop-gpui/src/shell/confirmation.rs`, `desktop-gpui/src/view/confirmation.rs` - current review identity, explicit keyboard, pointer and UIA activation, and blocked-close feedback.
 - `desktop-gpui/src/host_action_tests/native_receipt.rs`, `desktop-gpui/src/view/host_receipt_window.rs` - Windows debug receipts, including the paused `Atlas.Editor` counting executor.

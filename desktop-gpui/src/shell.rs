@@ -417,8 +417,7 @@ pub struct Poll {
     pub decorative_frame: bool,
 }
 
-/// Visible Clean/Software/Optimize rows. The shell may store every id; rendering
-/// may append at most this many from the current window start.
+/// Maximum number of data rows in one page. Group headers are not rows.
 pub const VISIBLE_ROW_CAPACITY: usize = 48;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -4053,7 +4052,6 @@ impl Session {
         self.clean.reset_to_landing();
         self.clean_ai = CleanAiView::new();
         self.reset_clean_row_view();
-        self.refresh_clean_row_ids();
     }
 
     pub fn clean_choose_scope(&mut self, scope: CleanScope) {
@@ -4648,7 +4646,7 @@ impl Session {
             } else {
                 scope
             });
-        self.reset_clean_row_view();
+        self.refresh_clean_row_ids();
         let progress = Arc::new(AtomicUsize::new(0));
         self.clean_progress = Some(Arc::clone(&progress));
         let observations = Arc::new(Mutex::new(None));
@@ -4784,26 +4782,12 @@ impl Session {
                     self.shell.memories[Mode::Clean.index()].review = Review::Valid;
                 }
                 self.clean.on_scan_result(payload);
-                self.reset_clean_row_view();
+                self.refresh_clean_row_ids();
             }
             MailEvent::CleanExecute { payload, .. } => {
                 self.clean.on_execute_result(payload);
-                if let Some(execution) = self.clean.execution() {
-                    self.shell.set_row_query(Mode::Clean, "");
-                    self.shell.set_row_ids(
-                        Mode::Clean,
-                        execution
-                            .groups
-                            .iter()
-                            .flat_map(|group| {
-                                group
-                                    .outcomes
-                                    .iter()
-                                    .map(|outcome| outcome.target_id.as_str().to_string())
-                            })
-                            .collect(),
-                    );
-                    self.shell.set_row_window_start(Mode::Clean, 0);
+                if self.clean.execution().is_some() {
+                    self.reset_clean_row_view();
                 }
                 if let Some(entry) = self.clean.history_entry(self.locale()) {
                     self.shell.push_history(entry);

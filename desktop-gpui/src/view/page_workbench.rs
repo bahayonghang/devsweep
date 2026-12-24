@@ -326,11 +326,8 @@ impl ShellView {
             .iter()
             .filter(|_| has_items)
             .map(|line| ui::muted(t, copy::software_review_line(locale, line)));
-        let cursor = self
-            .session
-            .shell()
-            .selection(Mode::Software)
-            .map(str::to_string);
+        let shell = self.session.shell();
+        let cursor = shell.focused_row(Mode::Software);
         let pending = review.pending_id();
         let mut rows = div()
             .id("software-rows")
