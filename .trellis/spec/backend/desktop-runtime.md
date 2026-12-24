@@ -42,6 +42,20 @@ matches across pages, preserve hidden selections, and disclose the complete
 selection before confirmation. Keep the AI entry visible but explain and
 disable scanning outside the isolated environment.
 
+Desktop AI requires an explicit `DEVSWEEP_AI_REVIEW_HOME`: an existing absolute
+folder beneath the temporary root with a `devsweep-gpui-c11-` directory component.
+Reject traversal and links. Never discover a provider home when this check fails.
+Only the current category is confirmed; disclose other selections and list every
+planned path. An edited selection, new observation or superseded worker cannot
+reuse confirmation. A recovery listing or restore plan never changes the recorded
+move outcome or asserts a restore.
+
+For the isolated Windows full-window receipt, run the ignored `ai_native_window`
+test alone with `DEVSWEEP_NATIVE_CONFIRM_RECEIPT=ai` (fake tray),
+`DEVSWEEP_AI_SCENE=<en|zh>:<light|dark|system>:<100|110|125>:<unset|refused|ready>`
+and `DEVSWEEP_CONFIRM_WINDOW=720x560`, `720x820`, `1240x560` or `1240x820`.
+The test creates its own home and uses a recording adapter, not the system trash.
+
 The linked spec owns the offline report interface, acceptance matrix and
 performance gates. These are delivery requirements, not measured results.
 
@@ -132,8 +146,10 @@ Status samples while its selected page is visible and unpaused, or while the
 tray panel is open. The shell checks HWND visibility and minimization at render
 and on native visibility changes. Both views observe one Session, use its
 published snapshot and share its poll generation. Closing the last visible
-surface cancels and joins the producer. A paused main page keeps its trend
-buffer frozen while a visible popup receives the latest shared snapshot.
+surface cancels and joins the producer. Pause holds the main readings and
+trends across minimization and restore. Leaving the mode ends that pause.
+A visible popup keeps receiving new observations without repainting the
+hidden or paused page. It can reopen Status or start the keep-awake review.
 Process CPU is measured as a fraction of one logical core. The live producer
 pairs PID and creation FILETIME before ranking and tracks consecutive observed
 samples above the configured threshold. Both views receive the same
@@ -158,17 +174,39 @@ The tray Keep awake action opens the existing Status review and confirmation.
   the process-wide live permit.
 - Each open bumps `status_poll_generation` and leaves one poll request. The
   view takes it and runs one 250 ms poll loop that ends as soon as
-  `status_poll_current(generation)` is false (closed, paused, terminal, or a
+  `status_poll_current(generation)` is false (last reader gone, terminal, or a
   newer subscription). Close joins the producer and drops the receiver, so no
   sample arrives after leaving.
-- A redraw happens only when a sample or terminal was applied while the page
-  is visible. Trends are painted with `canvas` + `PathBuilder` on that render;
-  nothing requests an animation frame.
+- Replaying an identical observation neither advances trends nor notifies
+  windows. Equal values at a later sample time are new observations. Keep
+  the peak over at most 60 points. A group at or beyond `STALE_SAMPLE_AGE_MS`
+  is a gap, not a zero or a current process identity. Use a lower bound for
+  the system count at the enumeration ceiling. Draw trends on demand only.
 - A failed `spawn_live` or a producer terminal sets `StatusLiveFault`; render
   does not retry, and Resume closes the old control before starting again.
 - Network totals and link type use the hardware Ethernet/Wi-Fi interfaces when
   any is listed; Windows repeats each adapter's bytes on its filter-driver
   layers, so summing every interface overcounts.
+
+### Isolated Status receipt
+
+Run the ignored `view::tray_panel::receipt::native_tray_receipt` test with
+`--nocapture` and `DEVSWEEP_NATIVE_TRAY_RECEIPT=en:dark:125:live`. Use
+`en`/`zh`, `dark`/`light`, `100`/`110`/`125`, `live`/`fixed`. The two-field
+form defaults to `100:fixed`. `DEVSWEEP_TRAY_WINDOW` accepts `720x560`,
+`720x820`, `1240x560` or the default `1240x820`. `DEVSWEEP_TRAY_RESIDENT=1`
+saves the close preference in the test directory. Set `DEVSWEEP_TRAY_FAIL_REBUILD`
+to refuse the second icon version registration after `TaskbarCreated`.
+
+Only the test receiver accepts `WM_APP + 54` with `wParam` 1 restore, 2 hide,
+3 minimize, 4 pause, 5 resume, 6 freeze, 7 tick, 8 advance, 9 print counts,
+10 end the producer, 11 exit. Send the normal notification callback to toggle
+the popup. Live input changes once per four polls; frozen input repeats the
+same observation. `tray-stats` reports polls, deliveries, changes, main and
+tray-only notifications, trend length, peak and latest readings. A main
+notification also reaches the open tray. These are not Present events. Use
+per-window presentation traces separately. Process dispatch is disabled;
+power operations use the recording backend.
 
 ## GPUI window material
 

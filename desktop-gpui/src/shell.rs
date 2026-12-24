@@ -8,6 +8,8 @@
 mod analyze_navigation;
 mod confirmation;
 mod optimize_batch;
+#[cfg(test)]
+mod status_replay;
 mod workers;
 pub(crate) use confirmation::Confirmation;
 pub(crate) use optimize_batch::{BatchDelivery, BatchError, BatchJob, BatchState};
@@ -362,6 +364,10 @@ pub enum MailEvent {
     CleanAiScan {
         id: u64,
         payload: CleanAiScanPayload,
+    },
+    CleanAiPreview {
+        id: u64,
+        payload: Result<Box<crate::clean_ai::AiPreviewState>, AiError>,
     },
     CleanAiExecute {
         id: u64,
@@ -1135,6 +1141,7 @@ impl ShellState {
             MailEvent::CleanScan { .. }
             | MailEvent::CleanExecute { .. }
             | MailEvent::CleanAiScan { .. }
+            | MailEvent::CleanAiPreview { .. }
             | MailEvent::CleanAiExecute { .. }
             | MailEvent::CleanAiRecovery { .. }
             | MailEvent::CleanAiRestore { .. } => {}
@@ -1204,6 +1211,15 @@ fn move_index(index: usize, delta: isize, len: usize) -> usize {
 pub const STATUS_LIVE_INTERVAL_MS: u32 = 1_000;
 /// Process rows per Status sample.
 pub const STATUS_PROCESS_LIMIT: u32 = devsweep_core::status::DEFAULT_PROCESS_LIMIT;
+
+/// A main notification also invalidates its observing popup. A tray-only
+/// update must not present a hidden, unrelated or paused main window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatusRefresh {
+    None,
+    Main,
+    Tray,
+}
 
 /// Why live sampling is not running although the panel wants it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1284,12 +1300,14 @@ pub struct Session {
     analyze_landing_prepared: bool,
     analyze_overview: Option<devsweep_core::analysis::AnalyzeOverviewV1>,
     status_phase: StatusPhase,
-    status_snapshot: Option<StatusSnapshotV1>,
+    status_snapshot: Option<Arc<StatusSnapshotV1>>,
+    status_frozen: Option<Arc<StatusSnapshotV1>>,
+    status_received: bool,
     status_query: String,
     status_sort: ProcessSort,
     status_pick: Option<crate::status_panel::ProcessPick>,
     #[cfg(test)]
-    status_fixture: Option<StatusSnapshotV1>,
+    status_fixture: Option<status_replay::Replay>,
     status_live: Option<LiveControl>,
     status_receiver: Option<devsweep_core::status::StatusEventReceiver>,
     status_subscription_starts: u32,
@@ -1303,6 +1321,11 @@ pub struct Session {
     status_live_fault: Option<StatusLiveFault>,
     clean: CleanWorkbench,
     clean_ai: CleanAiView,
+    ai_preview_job: Option<u64>,
+    #[cfg(test)]
+    ai_trash: Option<Arc<dyn devsweep_core::execution::TrashRunner + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) ai_window: bool,
     clean_cancel: Option<Arc<FlagCancelObserver>>,
     /// Out-of-band scan progress. Progress never occupies the mailbox, so the
     /// only event a woken drain can observe is a terminal payload.
@@ -1326,6 +1349,9 @@ pub struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.status_close_subscription();
+        #[cfg(test)]
+        self.status_replay_report();
         self.finish_workers();
         // A pending status-query worker may still hold an executor Arc. Clear
         // and join explicitly instead of relying on the last Arc being dropped
@@ -1686,6 +1712,8 @@ impl Session {
             analyze_overview: None,
             status_phase: StatusPhase::Landing,
             status_snapshot: None,
+            status_frozen: None,
+            status_received: false,
             status_query: String::new(),
             status_sort: ProcessSort::Name,
             status_pick: None,
@@ -1701,6 +1729,11 @@ impl Session {
             status_live_fault: None,
             clean,
             clean_ai: CleanAiView::new(),
+            ai_preview_job: None,
+            #[cfg(test)]
+            ai_trash: None,
+            #[cfg(test)]
+            ai_window: false,
             clean_cancel: None,
             clean_progress: None,
             clean_observations: None,
@@ -2069,6 +2102,14 @@ impl Session {
             .and_then(StatusPanel::displayed_pid_line)
     }
 
+    fn navigation_isolated(&self) -> bool {
+        #[cfg(test)]
+        if self.ai_window {
+            return true;
+        }
+        self.clean.native_fixture().is_some()
+    }
+
     pub fn apply_key(&mut self, key: NavKey) {
         #[cfg(test)]
         if self.analyze_display_only
@@ -2152,6 +2193,11 @@ impl Session {
             }
         }
         self.shell.apply_key(key);
+        if mode_before == Mode::Clean
+            && (self.shell.mode() != mode_before || self.shell.surface() != before)
+        {
+            self.retire_ai_preview();
+        }
         if mode_before == Mode::Optimize
             && (self.shell.mode() != mode_before
                 || self.shell.surface() != before
@@ -2450,6 +2496,19 @@ impl Session {
     }
 
     fn status_enter(&mut self) {
+        // Enter cannot launch a competing one-shot probe while either
+        // surface already owns live sampling.
+        if self.status_subscribed {
+            if self.status_paused() {
+                self.status_frozen = self.status_snapshot.clone();
+            }
+            return;
+        }
+        #[cfg(test)]
+        if let Some(replay) = &self.status_fixture {
+            self.apply_status_capture(Ok(replay.sample.clone()));
+            return;
+        }
         if self.background_jobs {
             if self.status_job.is_none() {
                 let generation = self.next_generation();
@@ -2476,7 +2535,6 @@ impl Session {
         match result {
             Ok(snapshot) => {
                 self.status_lines = crate::status_panel::snapshot_lines(&snapshot);
-                self.apply_status_snapshot(snapshot.clone());
                 if self
                     .status_lines
                     .iter()
@@ -2492,6 +2550,10 @@ impl Session {
                         .request_kill_displayed_pid()
                         .expect_err("displayed pid is not a kill");
                     self.status_lines.push(error.to_string());
+                }
+                self.apply_status_snapshot(snapshot);
+                if panel.paused() {
+                    self.status_frozen = self.status_snapshot.clone();
                 }
             }
             Err(error) => {
@@ -3161,6 +3223,10 @@ impl Session {
     }
 
     fn action_executor(&self, intents: &[HostIntent]) -> Option<Arc<dyn ActionExecutor>> {
+        #[cfg(test)]
+        if self.status_fixture.is_some() && !matches!(intents, [HostIntent::KeepAwake { .. }]) {
+            return None;
+        }
         if self.clean.native_fixture().is_some() {
             return None;
         }
@@ -3521,7 +3587,25 @@ impl Session {
     }
 
     pub fn status_snapshot(&self) -> Option<&StatusSnapshotV1> {
-        self.status_snapshot.as_ref()
+        self.status_snapshot.as_deref()
+    }
+
+    pub fn status_main_snapshot(&self) -> Option<&StatusSnapshotV1> {
+        if self.status_paused() {
+            self.status_frozen.as_deref()
+        } else {
+            self.status_snapshot()
+        }
+    }
+
+    pub fn status_main_visible(&self) -> bool {
+        self.status_panel
+            .as_ref()
+            .is_some_and(StatusPanel::main_visible)
+    }
+
+    pub fn status_received(&self) -> bool {
+        self.status_received
     }
 
     pub fn status_set_query(&mut self, query: impl Into<String>) {
@@ -3622,6 +3706,10 @@ impl Session {
         if self.clean.native_fixture().is_some() {
             return Some("fixture_read_only");
         }
+        #[cfg(test)]
+        if self.status_fixture.is_some() {
+            return Some("fixture_read_only");
+        }
         if self.host_executor.is_none() {
             return Some("unbacked_session");
         }
@@ -3668,19 +3756,36 @@ impl Session {
         {
             self.invalidate_process_review();
         }
-        self.status_snapshot = Some(snapshot);
+        self.status_snapshot = Some(Arc::new(snapshot));
     }
 
     /// One live sample: it becomes the shown snapshot and, unless the main
     /// panel is paused, one more point on every trend.
-    pub fn status_receive_live(&mut self, snapshot: StatusSnapshotV1) {
-        // A one-shot request made before this live sample cannot replace it.
-        self.status_job = None;
+    pub fn status_receive_live(&mut self, snapshot: StatusSnapshotV1) -> bool {
+        // Delivery may repeat the last observation. Equal values at a new
+        // sample time still belong in the trend.
+        let changed = self.status_job.take().is_some()
+            || !self.status_lines.is_empty()
+            || !self.status_received;
+        self.status_received = true;
         self.status_lines.clear();
+        if let Some(last) = self.status_snapshot.as_mut()
+            && crate::status_panel::same_observation(last, &snapshot)
+        {
+            if last.snapshot_id != snapshot.snapshot_id {
+                if let Some(unique) = Arc::get_mut(last) {
+                    unique.snapshot_id = snapshot.snapshot_id;
+                } else {
+                    *last = Arc::new(snapshot);
+                }
+            }
+            return changed;
+        }
         self.status_panel
             .get_or_insert_with(StatusPanel::new)
             .record_live_sample(&snapshot);
         self.apply_status_snapshot(snapshot);
+        true
     }
 
     /// Live trends, once a panel exists.
@@ -3702,6 +3807,10 @@ impl Session {
         let panel = self.status_panel.get_or_insert_with(StatusPanel::new);
         if let Some(visible) = main {
             panel.set_main_visible(visible);
+            if !visible && self.shell.mode() != Mode::Status {
+                panel.set_paused(false);
+                self.status_frozen = None;
+            }
         }
         if let Some(visible) = tray {
             panel.set_tray_visible(visible);
@@ -3754,6 +3863,7 @@ impl Session {
             self.status_poll_request = Some(self.status_poll_generation);
         }
         self.status_live_fault = None;
+        self.status_received = false;
         self.status_subscribed = true;
         self.status_subscription_starts = self.status_subscription_starts.saturating_add(1);
         #[cfg(test)]
@@ -3771,10 +3881,17 @@ impl Session {
         }
         self.status_receiver = None;
         self.status_poll_request = None;
-        if let Some(snapshot) = self.status_snapshot.as_mut() {
+        self.status_received = false;
+        if let Some(snapshot) = self.status_snapshot.as_mut()
+            && crate::status_panel::value_of(&snapshot.processes).is_some_and(|rows| {
+                rows.items
+                    .iter()
+                    .any(|row| row.sustained_cpu_since_unix_ms.is_some())
+            })
+        {
             use devsweep_core::status::AvailabilityV1;
             if let AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. } =
-                &mut snapshot.processes
+                &mut Arc::make_mut(snapshot).processes
             {
                 for row in &mut value.items {
                     row.sustained_cpu_since_unix_ms = None;
@@ -3806,7 +3923,7 @@ impl Session {
                 true,
             ),
         )));
-        self.status_fixture = Some(sample);
+        self.install_status_replay(sample, false);
         self.files = Some(files);
     }
 
@@ -3826,16 +3943,20 @@ impl Session {
         self.status_subscription_stops
     }
 
-    /// Pause the main panel: the sampler stops and the trends stop growing.
+    /// Keep the main page on one observation even if the tray keeps sampling.
     pub fn status_pause(&mut self) {
-        self.status_panel
-            .get_or_insert_with(StatusPanel::new)
-            .set_paused(true);
-        self.status_reconcile();
+        if !self.status_paused() {
+            self.status_panel
+                .get_or_insert_with(StatusPanel::new)
+                .set_paused(true);
+            self.status_reconcile();
+            self.status_frozen = self.status_snapshot.clone();
+        }
     }
 
     /// Resume after a pause, a failed start or a producer that ended.
     pub fn status_resume(&mut self) {
+        self.status_frozen = None;
         let ended = self.status_live_fault.is_some();
         if ended {
             self.status_close_subscription();
@@ -3869,39 +3990,52 @@ impl Session {
             && self.has_status_stream()
     }
 
+    pub(crate) fn status_update(&mut self) -> StatusRefresh {
+        let paused_pick =
+            self.status_main_visible() && self.status_paused() && self.status_pick.is_some();
+        let previous = paused_pick.then(|| self.status_process_action_error());
+        let refresh = if !self.poll_status_live() {
+            StatusRefresh::None
+        } else if self.status_main_visible()
+            && (!self.status_paused()
+                || self.status_live_fault().is_some()
+                || previous.is_some_and(|error| error != self.status_process_action_error()))
+        {
+            StatusRefresh::Main
+        } else {
+            StatusRefresh::Tray
+        };
+        #[cfg(test)]
+        if let Some(replay) = self.status_fixture.as_mut() {
+            replay.record(refresh);
+        }
+        refresh
+    }
+
+    fn status_ended(&mut self) {
+        self.status_close_subscription();
+        self.status_live_fault = Some(StatusLiveFault::Ended);
+    }
+
     /// Drain the live receiver. True when a snapshot or terminal was applied.
     pub fn poll_status_live(&mut self) -> bool {
         #[cfg(test)]
-        if self.status_subscribed
-            && let Some(snapshot) = self.status_fixture.clone()
-        {
-            println!(
-                "tray-sampler sample {} {}",
-                self.status_subscription_starts, snapshot.snapshot_id
-            );
-            self.status_receive_live(snapshot);
-            return true;
-        }
-        let Some(receiver) = self.status_receiver.as_ref() else {
-            return false;
-        };
-        let mut events = Vec::new();
-        while let Ok(event) = receiver.recv_timeout(std::time::Duration::ZERO) {
-            events.push(event);
+        if self.status_subscribed && self.status_fixture.is_some() {
+            return self.poll_replay();
         }
         let mut applied = false;
-        for event in events {
-            match event {
-                StatusEventV1::Snapshot { data, .. } => {
-                    self.status_receive_live(*data);
-                    applied = true;
+        while let Some(receiver) = self.status_receiver.as_ref() {
+            use std::sync::mpsc::RecvTimeoutError;
+            match receiver.recv_timeout(std::time::Duration::ZERO) {
+                Ok(StatusEventV1::Snapshot { data, .. }) => {
+                    applied |= self.status_receive_live(*data);
                 }
-                StatusEventV1::Terminal { .. } => {
-                    self.status_phase = StatusPhase::Landing;
-                    self.status_live_fault = Some(StatusLiveFault::Ended);
-                    applied = true;
+                Ok(StatusEventV1::Terminal { .. }) | Err(RecvTimeoutError::Disconnected) => {
+                    self.status_ended();
+                    return true;
                 }
-                _ => {}
+                Err(RecvTimeoutError::Timeout) => break,
+                Ok(_) => {}
             }
         }
         applied
@@ -3991,6 +4125,7 @@ impl Session {
     pub fn begin_clean_screen(&mut self) {
         self.cancel_uninstall_review();
         self.leave_batch();
+        self.retire_ai_preview();
         self.shell.begin_clean_screen();
     }
 
@@ -4015,6 +4150,7 @@ impl Session {
             return;
         }
         if mode != self.shell.mode() {
+            self.retire_ai_preview();
             self.leave_batch();
             self.host_cancel();
         }
@@ -4039,12 +4175,13 @@ impl Session {
     }
 
     pub fn open_menu_item(&mut self, index: usize) {
-        if self.clean.native_fixture().is_some() {
+        if self.navigation_isolated() {
             return;
         }
         let before = self.shell.surface();
         self.cancel_uninstall_review();
         self.leave_batch();
+        self.retire_ai_preview();
         self.shell.open_menu_item(index);
         self.note_history_opened(before);
     }
@@ -4095,6 +4232,7 @@ impl Session {
         }
         self.cancel_uninstall_review();
         self.leave_batch();
+        self.retire_ai_preview();
         self.shell.open_surface(Surface::Settings);
     }
 
@@ -4384,14 +4522,16 @@ impl Session {
 
     /// True only when a scan or an execution accepted cooperative cancellation.
     pub fn clean_request_cancel(&mut self) -> bool {
-        let active = matches!(
-            self.clean.phase(),
-            CleanPhase::Scanning | CleanPhase::Cleaning
-        ) || (self.clean_ai.open()
-            && matches!(
-                self.clean_ai.phase(),
-                AiSubviewPhase::Scanning | AiSubviewPhase::Cleaning
-            ));
+        let active = self.ai_preview_job.is_some()
+            || matches!(
+                self.clean.phase(),
+                CleanPhase::Scanning | CleanPhase::Cleaning
+            )
+            || (self.clean_ai.open()
+                && matches!(
+                    self.clean_ai.phase(),
+                    AiSubviewPhase::Scanning | AiSubviewPhase::Cleaning
+                ));
         if !active {
             return false;
         }
@@ -4428,12 +4568,16 @@ impl Session {
             return false;
         }
         if self.clean_ai.open() {
-            if self.clean_ai.phase() != AiSubviewPhase::Review {
+            if self.clean_ai.phase() != AiSubviewPhase::Review
+                || self.clean_ai.showing_selected()
+                || self.clean_ai.preview().is_some()
+            {
                 return false;
             }
-            if self.clean_ai.row(id).is_none() {
+            if !self.clean_ai.row(id).is_some_and(|row| row.selectable()) {
                 return false;
             }
+            self.retire_ai_preview();
             self.shell.select(Mode::Clean, id.to_string());
             return self.clean_ai.toggle_selected(id);
         }
@@ -4466,12 +4610,21 @@ impl Session {
 
     /// Opens the AI review subview from the Clean surface. Opening never scans.
     pub fn clean_ai_open(&mut self) -> bool {
+        #[cfg(test)]
+        let gate = crate::clean::ExplicitAiHome::Unset;
+        #[cfg(not(test))]
+        let gate = crate::clean::explicit_ai_review_home();
+        self.open_ai_with(gate)
+    }
+
+    fn open_ai_with(&mut self, gate: crate::clean::ExplicitAiHome) -> bool {
         if self.clean.native_fixture().is_some() || self.shell.operation_id().is_some() {
             return false;
         }
         if !self.clean_ai.open_subview() {
             return false;
         }
+        self.clean_ai.set_gate(gate);
         self.shell.clear_row_selection(Mode::Clean);
         self.shell.set_row_query(Mode::Clean, "");
         self.reload_clean_ai_rows();
@@ -4480,11 +4633,24 @@ impl Session {
 
     /// Closes the AI review subview and restores the Clean row projection.
     pub fn clean_ai_close(&mut self) -> bool {
+        self.retire_ai_preview();
         if self.shell.operation_id().is_some() {
             return false;
         }
         if !self.clean_ai.close_subview() {
             return false;
+        }
+        #[cfg(test)]
+        if self.ai_window {
+            // Leaving the receipt returns to the existing non-dispatching
+            // display fixture, never to a host-backed landing page.
+            let locale = match self.locale() {
+                Locale::En => "en",
+                Locale::ZhCn => "zh",
+            };
+            assert!(
+                self.install_clean_review_fixture(&format!("{locale}:empty:{}", self.text_scale()))
+            );
         }
         self.reset_clean_row_view();
         true
@@ -4504,6 +4670,7 @@ impl Session {
 
     /// Cycles the closed provider set the next explicit scan will use.
     pub fn clean_ai_cycle_provider(&mut self) -> bool {
+        self.retire_ai_preview();
         if !self.clean_ai.open() || self.shell.operation_id().is_some() {
             return false;
         }
@@ -4520,6 +4687,7 @@ impl Session {
         if !self.clean_ai.set_category(category) {
             return false;
         }
+        self.retire_ai_preview();
         self.reload_clean_ai_rows();
         true
     }
@@ -4527,39 +4695,26 @@ impl Session {
     /// Scans only an explicit temporary home. Unset and refused overrides do
     /// not fall back to `USERPROFILE`, `.codex`, `.claude`, or Cursor.
     pub fn clean_ai_scan(&mut self) -> bool {
-        let home = match crate::clean::explicit_ai_review_home() {
-            crate::clean::ExplicitAiHome::Isolated(home) => home,
-            crate::clean::ExplicitAiHome::Refused(reason) => {
-                self.clean_ai
-                    .on_scan_unavailable(&format!("explicit AI review home refused: {reason:?}"));
-                return false;
-            }
-            crate::clean::ExplicitAiHome::Unset => {
-                self.clean_ai
-                    .on_scan_unavailable(crate::copy::clean_ai_isolated_home_required(
-                        self.locale(),
-                    ));
-                return false;
-            }
+        let Some(home) = self.clean_ai.home() else {
+            return false;
         };
-        self.clean_ai_scan_home(home)
+        self.clean_ai_scan_home(home.to_owned())
     }
 
     /// Scans one explicit temporary AI home on a worker. A real profile is
     /// refused before any provider directory is opened.
     pub fn clean_ai_scan_home(&mut self, home: PathBuf) -> bool {
-        if !matches!(
-            crate::clean::classify_explicit_ai_review_home(
-                Some(home.as_os_str()),
-                &std::env::temp_dir(),
-            ),
-            crate::clean::ExplicitAiHome::Isolated(_)
-        ) {
-            self.clean_ai
-                .on_scan_unavailable(crate::copy::clean_ai_isolated_home_required(self.locale()));
+        self.retire_ai_preview();
+        if self.shell.operation_id().is_some() || !self.clean_ai.open() {
             return false;
         }
-        if self.shell.operation_id().is_some() || !self.clean_ai.open() {
+        let gate = crate::clean::classify_explicit_ai_review_home(
+            Some(home.as_os_str()),
+            &std::env::temp_dir(),
+        );
+        if !matches!(gate, crate::clean::ExplicitAiHome::Isolated(_)) {
+            self.clean_ai.set_gate(gate);
+            self.reload_clean_ai_rows();
             return false;
         }
         let provider = self.clean_ai.provider();
@@ -4581,41 +4736,118 @@ impl Session {
         })
     }
 
-    /// Computes the live AI preview digest over the active selection.
-    pub fn clean_ai_preview(&mut self) -> bool {
-        if !self.clean_ai.open() {
-            return false;
-        }
-        self.preview_generation = self.preview_generation.wrapping_add(1);
-        self.clean_ai.preview_selection()
+    pub fn ai_preview_pending(&self) -> bool {
+        self.ai_preview_job.is_some()
     }
 
-    /// Clears the active AI category's selection. Other categories keep theirs.
-    pub fn clean_ai_clear_selected(&mut self) -> bool {
-        if !self.clean_ai.open() {
+    /// Retire only a read. The worker remains owned until joined, but its
+    /// generation can no longer install authority or release a newer task.
+    fn retire_ai_preview(&mut self) {
+        if self.clean_ai.preview().is_some() {
+            self.clean_ai.invalidate_preview();
+            self.reload_clean_ai_rows();
+        }
+        if let Some(id) = self.ai_preview_job.take()
+            && self.shell.operation_id() == Some(id)
+        {
+            if let Some(cancel) = &self.clean_cancel {
+                cancel.request_cancel();
+            }
+            self.finish_clean(id);
+        }
+    }
+
+    pub fn clean_ai_preview(&mut self) -> bool {
+        if !self.clean_ai.open() || self.shell.operation_id().is_some() {
             return false;
         }
-        self.clean_ai.clear_selected();
+        if self.clean_ai.showing_selected() {
+            return false;
+        }
+        let Some(read) = self.clean_ai.prepare_preview() else {
+            return false;
+        };
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        let id = self.shell.begin_operation(OperationClass::ReadOnly);
+        self.ai_preview_job = Some(id);
+        self.start_mail(Kind::AiPreview, id, move |_| MailEvent::CleanAiPreview {
+            id,
+            payload: read().map(Box::new).map_err(ai_failure),
+        })
+    }
+
+    pub fn clean_ai_select_matches(&mut self, checked: bool) -> bool {
+        if !self.clean_ai.open()
+            || self.clean_ai.phase() != AiSubviewPhase::Review
+            || self.clean_ai.showing_selected()
+            || self.clean_ai.preview().is_some()
+        {
+            return false;
+        }
+        let changed = self
+            .clean_ai
+            .select_matches(self.shell.filtered_row_ids(Mode::Clean), checked);
+        if changed {
+            self.retire_ai_preview();
+        }
+        changed
+    }
+
+    pub fn clean_ai_show_selected(&mut self) -> bool {
+        if !self.clean_ai.open()
+            || self.clean_ai.phase() != AiSubviewPhase::Review
+            || self.clean_ai.total_selected_count() == 0
+        {
+            return false;
+        }
+        self.retire_ai_preview();
+        self.clean_ai.show_selected();
+        self.shell.memories[Mode::Clean.index()].row_query.clear();
+        self.reload_clean_ai_rows();
         true
+    }
+
+    pub fn clean_ai_edit_preview(&mut self) -> bool {
+        self.clean_ai_set_category(self.clean_ai.category())
     }
 
     /// Executes the confirmed AI plan. The gate refuses a missing or stale
     /// digest before any worker starts.
     pub fn clean_ai_confirm_execute(&mut self) -> bool {
-        if self.shell.operation_id().is_some() {
+        if self.shell.operation_id().is_some()
+            || !self.clean_ai.open()
+            || self.shell.mode() != Mode::Clean
+            || self.shell.surface() != Surface::Mode
+            || self.shell.menu_open()
+            || self.shell.screen_covered()
+        {
             return false;
         }
         let Some(start) = self.clean_ai.begin_execute() else {
             return false;
         };
         let id = self.shell.begin_operation(OperationClass::Mutating);
+        #[cfg(test)]
+        let trash = self.ai_trash.clone();
         self.start_mail(Kind::AiExecute, id, move |cancel| {
-            let payload = match crate::clean::ai_execute_production(
+            #[cfg(test)]
+            let result = crate::clean::ai_execute(
                 &start.plan,
                 &start.digest,
                 true,
                 cancel.as_ref(),
-            ) {
+                trash
+                    .as_deref()
+                    .expect("AI tests require an isolated adapter"),
+            );
+            #[cfg(not(test))]
+            let result = crate::clean::ai_execute_production(
+                &start.plan,
+                &start.digest,
+                true,
+                cancel.as_ref(),
+            );
+            let payload = match result {
                 Ok(report) => CleanAiExecutePayload {
                     report: Some(report),
                     error: None,
@@ -4696,7 +4928,7 @@ impl Session {
         let memory = &mut self.shell.memories[Mode::Clean.index()];
         let anchor = memory.take_anchor();
         memory.row_set_installs += 1;
-        memory.row_ids = self.clean_ai.active_row_ids().to_vec();
+        memory.row_ids = self.clean_ai.review_ids();
         memory.rebuild_filtered_rows(|id, query| self.clean_ai.matches_query(id, query));
         memory.restore_cursor(anchor);
     }
@@ -4721,6 +4953,9 @@ impl Session {
             return false;
         }
         if self.clean_ai.open() {
+            if self.clean_ai.showing_selected() || self.clean_ai.preview().is_some() {
+                return false;
+            }
             let memory = &mut self.shell.memories[Mode::Clean.index()];
             let anchor = memory.take_anchor();
             memory.row_query = query;
@@ -4776,6 +5011,12 @@ impl Session {
         match mode {
             Mode::Clean if self.clean_ai.open() => {
                 let ai = &self.clean_ai;
+                if ai.showing_selected() {
+                    return ai.total_selected_count() - self.shell.filtered_row_ids(mode).len();
+                }
+                if query.is_empty() {
+                    return ai.total_selected_count() - ai.selected_count();
+                }
                 let matching = ai
                     .selection_for(ai.category())
                     .iter()
@@ -5031,6 +5272,9 @@ impl Session {
     }
 
     fn finish_clean(&mut self, id: u64) {
+        if self.ai_preview_job == Some(id) {
+            self.ai_preview_job = None;
+        }
         self.clean_cancel = None;
         self.clean_progress = None;
         self.clean_observations = None;
@@ -5043,6 +5287,7 @@ impl Session {
             MailEvent::CleanScan { id, .. }
             | MailEvent::CleanExecute { id, .. }
             | MailEvent::CleanAiScan { id, .. }
+            | MailEvent::CleanAiPreview { id, .. }
             | MailEvent::CleanAiExecute { id, .. }
             | MailEvent::CleanAiRecovery { id, .. }
             | MailEvent::CleanAiRestore { id, .. } => *id,
@@ -5073,6 +5318,14 @@ impl Session {
             MailEvent::CleanAiScan { payload, .. } => {
                 self.clean_ai.on_scan_result(payload);
                 self.reload_clean_ai_rows();
+            }
+            MailEvent::CleanAiPreview { payload, .. } => {
+                self.clean_ai
+                    .on_preview_result(payload.map(|preview| *preview));
+                if self.clean_ai.preview_matches_current() {
+                    self.shell.memories[Mode::Clean.index()].row_query.clear();
+                    self.reload_clean_ai_rows();
+                }
             }
             MailEvent::CleanAiExecute { payload, .. } => {
                 self.clean_ai.on_execute_result(payload);
@@ -8720,6 +8973,7 @@ mod tests {
 
         // The live digest comes from the shared core service and is painted.
         assert!(session.clean_ai_preview());
+        assert!(drain_until_idle(&mut session) > 0);
         let preview = session.clean_ai().preview().expect("preview").clone();
         assert!(preview.digest.starts_with("sha256:"));
         assert_eq!(preview.count, 1);
@@ -8739,6 +8993,8 @@ mod tests {
 
         let prior = session.confirmation().unwrap();
         assert!(session.clean_ai_preview());
+        assert!(session.confirmation().is_none());
+        assert!(drain_until_idle(&mut session) > 0);
         assert_ne!(session.confirmation(), Some(prior));
         session.clean_set_search("regen-a");
         for _ in 0..3 {
@@ -8749,13 +9005,14 @@ mod tests {
         session.clean_set_search("");
 
         // Toggling back to the original selection must not revive a digest.
+        assert!(session.clean_ai_edit_preview());
         assert!(session.clean_click_row(&regen_b));
         assert!(session.confirmation().is_none());
         assert!(!session.clean_click_row(&regen_b));
         assert!(!session.clean_ai().preview_matches_current());
         assert!(session.clean_ai().preview().is_none());
         assert!(session.clean_ai_preview());
-        assert!(session.clean_ai_clear_selected());
+        assert!(session.clean_ai_select_matches(false));
         assert!(session.clean_click_row(&regen_a));
         assert!(session.clean_ai().preview().is_none());
 
@@ -8790,88 +9047,52 @@ mod tests {
         ai_cleanup(&home);
     }
 
-    fn ai_home_env_lock() -> &'static std::sync::Mutex<()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
-    }
-
-    struct AiHomeEnvGuard {
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl AiHomeEnvGuard {
-        fn replace(value: Option<&std::ffi::OsStr>) -> Self {
-            let previous = env::var_os("DEVSWEEP_AI_REVIEW_HOME");
-            unsafe {
-                match value {
-                    Some(value) => env::set_var("DEVSWEEP_AI_REVIEW_HOME", value),
-                    None => env::remove_var("DEVSWEEP_AI_REVIEW_HOME"),
-                }
-            }
-            Self { previous }
-        }
-    }
-
-    impl Drop for AiHomeEnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                match self.previous.take() {
-                    Some(value) => env::set_var("DEVSWEEP_AI_REVIEW_HOME", value),
-                    None => env::remove_var("DEVSWEEP_AI_REVIEW_HOME"),
-                }
-            }
-        }
-    }
-
     #[test]
-    fn window_ai_scan_does_not_read_a_real_profile_without_a_temp_home() {
-        use devsweep_core::ai::AiProvider;
-
-        let _guard = ai_home_env_lock().lock().expect("ai home env lock");
-        let _restore = AiHomeEnvGuard::replace(None);
-        let real = crate::clean::ai_provider_home_from_env(AiProvider::Codex);
+    fn window_ai_scan_rejects_before_activation_and_rechecks_a_vanished_directory() {
+        use crate::clean::{
+            ExplicitAiHome, ExplicitAiHomeRefusal, classify_explicit_ai_review_home,
+        };
+        for gate in [
+            ExplicitAiHome::Unset,
+            ExplicitAiHome::Refused(ExplicitAiHomeRefusal::OutsideTemp),
+            ExplicitAiHome::Refused(ExplicitAiHomeRefusal::NotAbsolute),
+            ExplicitAiHome::Refused(ExplicitAiHomeRefusal::MissingPrefix),
+        ] {
+            let mut session = Session::unbacked();
+            assert!(session.open_ai_with(gate.clone()));
+            assert_eq!(session.clean_ai().gate(), &gate);
+            for locale in [Locale::En, Locale::ZhCn] {
+                session.set_locale(locale);
+                let explanation = crate::copy::clean_ai_gate(locale, &gate);
+                assert!(crate::view::panel_lines(&session, None).contains(&explanation));
+                session.apply_key(NavKey::Enter);
+                assert!(!session.clean_ai_scan());
+                assert!(!session.workers_pending());
+                assert!(session.clean_ai().home().is_none());
+                assert_eq!(session.shell().activity(), Activity::Idle);
+            }
+        }
+        let home = crate::clean_ai::isolated_ai_review_home();
+        let gate = classify_explicit_ai_review_home(Some(home.as_os_str()), &env::temp_dir());
         let mut session = Session::unbacked();
-        session.show_mode(Mode::Clean);
-        assert!(session.clean_ai_open());
-        assert!(!session.clean_ai_scan());
-        assert!(session.clean_ai().home().is_none());
-        assert_eq!(session.shell().activity(), Activity::Idle);
-        assert_eq!(session.shell().operation_id(), None);
+        assert!(session.open_ai_with(gate));
+        crate::clean::cleanup(&home);
+        session.apply_key(NavKey::Enter);
         assert_eq!(
-            session.clean_ai().failure_detail(),
-            Some(crate::copy::clean_ai_isolated_home_required(Locale::En))
+            session.clean_ai().gate(),
+            &ExplicitAiHome::Refused(ExplicitAiHomeRefusal::NotADirectory)
         );
-        if let Some(real) = real {
-            assert!(
-                !session
-                    .clean_ai()
-                    .failure_detail()
-                    .unwrap_or("")
-                    .contains(&real.display().to_string()),
-                "refusal must not name the real profile"
-            );
-            assert!(!session.clean_ai_scan_home(real));
-            assert!(session.clean_ai().home().is_none());
-            assert_eq!(session.shell().activity(), Activity::Idle);
-        }
-        if let Some(profile) = env::var_os("USERPROFILE") {
-            assert!(!session.clean_ai_scan_home(PathBuf::from(profile)));
-            assert!(session.clean_ai().home().is_none());
-        }
+        assert!(!session.workers_pending());
     }
 
     #[test]
     fn window_ai_scan_uses_only_the_explicit_temp_home() {
         use crate::clean_ai::{AiCategory, isolated_ai_review_home};
-        use devsweep_core::ai::AiProvider;
 
-        let _guard = ai_home_env_lock().lock().expect("ai home env lock");
         let home = isolated_ai_review_home();
-        let _restore = AiHomeEnvGuard::replace(Some(home.as_os_str()));
-        let real = crate::clean::ai_provider_home_from_env(AiProvider::Codex);
         let mut session = Session::unbacked();
         session.show_mode(Mode::Clean);
-        assert!(session.clean_ai_open());
+        assert!(session.open_ai_with(crate::clean::ExplicitAiHome::Isolated(home.clone())));
         assert!(session.clean_ai_scan());
         assert!(drain_until_idle(&mut session) > 0);
         let scanned = session
@@ -8880,9 +9101,6 @@ mod tests {
             .expect("explicit home")
             .to_path_buf();
         assert_eq!(scanned, home);
-        if let Some(real) = real {
-            assert_ne!(scanned, real);
-        }
         assert!(
             !session
                 .clean_ai()

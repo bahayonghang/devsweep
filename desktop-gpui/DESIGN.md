@@ -629,6 +629,21 @@ native caption targets are optical or system geometry, not text spacing.
   inset `{colors.input}` ring. A 2px `{colors.input}` ring alone cannot be seen
   on the primary button, whose fill is `{colors.input}`.
 
+### AI tools in Clean
+
+- Lead with the isolated folder status and reason, then the provider and one
+  scan control. Keep that control visibly disabled without an eligible folder.
+  Do not print a refused path. Use the same mint paper, wells and focus rings
+  as project review, with no animation while a read is pending.
+- Review one category at a time. Keep the matched range and bulk controls
+  together. A solid action strip distinguishes selected matches, hidden
+  selections and other categories. Preview shows every selected path in the
+  category through the paged list and keeps the digest separate from the
+  named confirmation. No AI size estimate is implied by an item count.
+- Name the actual result beside its status icon. Reserve the completion check
+  for confirmed moves. Show reported moves and new bundles separately from
+  the recovery listing. A restore plan is not a restored file.
+
 ### Explicit confirmation and close feedback
 
 - Preview and confirmation are separate tab stops with different identities.
@@ -668,6 +683,19 @@ product keeps one named weight per role.
   secondary text does not sit on the field.
 - The smallest window is 720 by 560 logical px. Mode tabs keep their text
   labels at 720 and wider, at every text scale.
+
+### Status and tray
+
+- Lead with sampling state and time. Pair each metric with its unit, scope
+  and explanation. Label the trend window and its peak; leave missing and
+  stale points as gaps. A paused page holds its readings and chart together.
+- Separate system process count, retained rows and matches. Keep PID visible
+  beside the name, and explain CPU as a share of one logical core. Sustained
+  CPU is an observation over time, not a score or a termination recommendation.
+- Use the same family, scaled type, tabular figures, warning ink and keyboard
+  focus in the opaque popup. Put the latest readings first, let values wrap
+  and keep the actions reachable independently of the scrolling details.
+  Neither surface animates between observations.
 
 ### Paged lists
 
