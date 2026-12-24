@@ -686,6 +686,18 @@ impl SoftwareReview {
         id: &str,
         result: Result<SoftwareLeftoverPreviewV1, String>,
     ) -> bool {
+        let result = result.and_then(|preview| {
+            if let [app] = preview.apps.as_slice()
+                && app.software_id == id
+                && self
+                    .entry(id)
+                    .is_some_and(|entry| entry.identity == app.identity)
+            {
+                Ok(preview)
+            } else {
+                Err("invalid_identity".into())
+            }
+        });
         let Some(related) = self.related.as_mut().filter(|related| related.id == id) else {
             return false;
         };
@@ -912,7 +924,7 @@ impl SoftwareReview {
             SoftwareSort::Version if self.segment == Some(SoftwareSegment::Uninstall) => {
                 SoftwareSort::InstalledOn
             }
-            SoftwareSort::Version => SoftwareSort::Size,
+            SoftwareSort::Version => SoftwareSort::Name,
             SoftwareSort::InstalledOn => SoftwareSort::Size,
             SoftwareSort::Size => SoftwareSort::Name,
         };
@@ -1456,7 +1468,16 @@ impl SoftwareReview {
                         lines.push(format!(
                             "{}: {} ({})",
                             copy::startup_location_label(locale, location_token(source.location)),
-                            copy::pick(locale, "Incomplete source", "来源不完整"),
+                            match source.state {
+                                SoftwareSourceState::Permission => copy::pick(
+                                    locale,
+                                    "Could not read this source without permission",
+                                    "无权限读取此来源"
+                                ),
+                                SoftwareSourceState::Unsupported =>
+                                    copy::pick(locale, "Unsupported source", "不支持此来源"),
+                                _ => copy::pick(locale, "Incomplete source", "来源不完整"),
+                            },
                             source
                                 .reason_code
                                 .as_deref()
@@ -2183,7 +2204,6 @@ mod tests {
         for expected in [
             SoftwareSort::Source,
             SoftwareSort::Version,
-            SoftwareSort::Size,
             SoftwareSort::Name,
         ] {
             review.cycle_sort();

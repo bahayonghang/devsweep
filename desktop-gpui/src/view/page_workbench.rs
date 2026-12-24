@@ -174,6 +174,9 @@ impl ShellView {
         let sort_label = match review.sort() {
             SoftwareSort::Name => copy::pick(locale, "Sort: name", "排序：名称"),
             SoftwareSort::Source => copy::pick(locale, "Sort: source", "排序：来源"),
+            SoftwareSort::Version if review.segment() == Some(SoftwareSegment::Startup) => {
+                copy::pick(locale, "Sort: state", "排序：状态")
+            }
             SoftwareSort::Version => copy::pick(locale, "Sort: version", "排序：版本"),
             SoftwareSort::Size => copy::pick(locale, "Sort: size", "排序：大小"),
             SoftwareSort::InstalledOn => {
@@ -930,18 +933,18 @@ impl ShellView {
         let locale = self.session.locale();
         let related = self.session.software_review().related()?;
         let mut panel = div().id("software-related-preview").role(gpui::Role::Group)
+            .min_w_0().w_full()
             .aria_label(copy::pick(locale, "Related directories, preview only", "相关目录，仅预览"))
             .flex().flex_col().gap(ui::SPACE_1)
-            .child(div().flex().items_center().gap(ui::SPACE_1)
-                .child(div().text_size(ui::TYPE_TITLE).font_weight(FontWeight::SEMIBOLD)
+            .child(div().flex().items_center().flex_wrap().gap(ui::SPACE_1)
+                .child(div().flex_1().min_w(rems(10.)).text_size(ui::TYPE_TITLE).font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{} · {}", related.name, copy::pick(locale, "Related directories, preview only", "相关目录 · 仅预览"))))
-                .child(div().flex_1())
-                .child(ui::button(t, "software-related-close", copy::pick(locale, "Close", "关闭"), ButtonKind::Ghost)
+                .child(self.reveal_section(ui::button(t, "software-related-close", copy::pick(locale, "Close", "关闭"), ButtonKind::Ghost)
                     .accessibility_id("software-related-close")
                     .on_click(cx.listener(|this, _, _, cx| { this.session.software_close_related(); cx.notify(); }))
                     .on_a11y_action(gpui::AccessibleAction::Click, on_view_a11y(cx, |this, cx| {
                         this.session.software_close_related(); cx.notify();
-                    }))))
+                    })), cx)))
             .child(ui::muted(t, copy::pick(locale,
                 "These directories may still be in use. Review candidates after uninstall; nothing is selected for removal.",
                 "这些目录可能仍在使用。卸载后再审阅候选；此处不会选择或移除任何内容。")));
@@ -977,10 +980,14 @@ impl ShellView {
                             Some(SoftwareSize::AtLeast(value)) => format!("{} {}", copy::pick(locale, "at least", "至少"), ui::bytes(value)),
                             None => copy::pick(locale, "Size unknown", "容量未知").to_string(),
                         };
-                        ui::muted(t, format!("{} · {size}", ui::display_path(&candidate.path)))
+                        let text = SharedString::from(format!("{} · {size}", ui::display_path(&candidate.path)));
+                        ui::muted(t, text.clone())
+                            .id(ElementId::Name(SharedString::from(candidate.id.clone())))
+                            .role(gpui::Role::ListItem).aria_label(text)
+                            .min_w_0().w_full().flex_shrink_0()
                     });
-                    panel.child(div().id("software-related-paths").flex().flex_col()
-                        .max_h(ui::SPACE_6 * 2.0).overflow_y_scroll().children(lines)
+                    panel.child(div().id("software-related-paths").role(gpui::Role::List).flex().flex_col()
+                        .min_w_0().w_full().max_h(rems(9.)).overflow_y_scroll().children(lines)
                         .children(read_only.into_iter().map(|row| ui::muted(t, copy::leftover_read_only(locale, row)))))
                 }
             }

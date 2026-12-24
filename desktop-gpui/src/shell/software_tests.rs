@@ -284,6 +284,60 @@ fn obsolete_detail_cannot_request_review_for_the_new_cursor() {
     assert!(session.take_jobs().is_empty());
 }
 
+#[test]
+fn directory_result_must_belong_to_the_selected_entry_not_just_the_job() {
+    let data = inventory(2);
+    let selected = data.entries[0].id.clone();
+    let other = data.entries[1].identity.clone();
+    let mut session = installed(data);
+    session.select_mode_row(Mode::Software, &selected);
+    session.software_preview_related(&selected);
+    let mut result = deliver(session.take_jobs().pop().expect("directory request"));
+    let JobResult::SoftwareRelated {
+        result: Ok(preview),
+        ..
+    } = &mut result
+    else {
+        unreachable!()
+    };
+    preview.apps[0].identity = other;
+    session.apply_job(result);
+    assert!(matches!(
+        &session.software_review.related().unwrap().result,
+        Some(Err(reason)) if reason == "invalid_identity"
+    ));
+}
+
+#[test]
+fn startup_permission_failure_is_not_an_empty_inventory() {
+    use crate::copy;
+    use crate::software_review::SoftwareHostLoad;
+    use devsweep_core::software::{
+        SoftwareSourceState, SoftwareStartupListV1, SoftwareStartupLocation,
+        SoftwareStartupSourceV1,
+    };
+    for locale in [Locale::En, Locale::ZhCn] {
+        let mut review = SoftwareReview::new();
+        review.apply_host_load(
+            SoftwareHostLoad::Startup(SoftwareStartupListV1 {
+                version: 1,
+                observed_at_unix_ms: 0,
+                sources: vec![SoftwareStartupSourceV1 {
+                    location: SoftwareStartupLocation::MachineRun,
+                    state: SoftwareSourceState::Permission,
+                    reason_code: None,
+                }],
+                entries: vec![],
+            }),
+            locale,
+        );
+        assert!(review.incomplete());
+        let message = review.lines().join(" ");
+        assert!(!message.contains(copy::software_startup_empty(locale)));
+        assert!(message.contains(copy::pick(locale, "permission", "权限")));
+    }
+}
+
 // Full window, but no preference files, live inventory, icon paths, host
 // executor or tray installation. Only simulated observations reach the view.
 #[cfg(windows)]
