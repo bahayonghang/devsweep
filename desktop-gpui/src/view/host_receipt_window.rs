@@ -251,7 +251,6 @@ fn run_receipt(session: Session, surface: ReceiptSurface) {
                     search: input.clone(),
                     font_search: input,
                     fonts: crate::fonts::FontCatalogue::default(),
-                    software_sort_open: false,
                     analyze_menu: None,
                     paging: Default::default(),
                 });

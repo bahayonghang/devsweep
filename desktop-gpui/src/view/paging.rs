@@ -12,16 +12,40 @@ pub(super) struct Paging {
     pub(super) rows: gpui::ScrollHandle,
 }
 
-fn reveal(scroll: &gpui::ScrollHandle, top: gpui::Pixels, bottom: gpui::Pixels) {
-    let viewport = scroll.bounds();
-    let delta = if top < viewport.top() {
-        viewport.top() - top
+pub(super) enum FocusTarget {
+    Section,
+    Group,
+    Row { id: String, nested: bool },
+}
+
+impl FocusTarget {
+    fn page_bounds(
+        &self,
+        mut bounds: Bounds<gpui::Pixels>,
+        reveal_rows: impl FnOnce(Bounds<gpui::Pixels>) -> gpui::Pixels,
+    ) -> Bounds<gpui::Pixels> {
+        if matches!(self, Self::Group | Self::Row { nested: true, .. }) {
+            bounds.origin.y += reveal_rows(bounds);
+        }
+        bounds
+    }
+}
+
+fn reveal_delta(viewport: Bounds<gpui::Pixels>, bounds: Bounds<gpui::Pixels>) -> gpui::Pixels {
+    if bounds.top() < viewport.top() {
+        viewport.top() - bounds.top()
     } else {
-        (viewport.bottom() - bottom).min(px(0.0))
-    };
+        (viewport.bottom() - bounds.bottom()).min(px(0.0))
+    }
+}
+
+fn reveal(scroll: &gpui::ScrollHandle, bounds: Bounds<gpui::Pixels>) -> gpui::Pixels {
+    let delta = reveal_delta(scroll.bounds(), bounds);
     let mut offset = scroll.offset();
-    offset.y = (offset.y + delta).clamp(-scroll.max_offset().y, px(0.0));
+    let old = offset.y;
+    offset.y = (old + delta).clamp(-scroll.max_offset().y, px(0.0));
     scroll.set_offset(offset);
+    offset.y - old
 }
 
 impl ShellView {
@@ -118,28 +142,14 @@ impl ShellView {
         let Some(handle) = self.paging.handles.get(id) else {
             return row;
         };
-        let geometry = gpui::ScrollHandle::new();
-        let id = id.to_owned();
-        row.track_focus(handle)
-            .track_scroll(&geometry)
-            .on_action(cx.listener(move |this, _: &RevealCleanFocus, _, cx| {
-                if !this.session.focus_visible_row(&id) {
-                    return;
-                }
-                let bounds = geometry.bounds();
-                let rows = &this.paging.rows;
-                let old = rows.offset().y;
-                if nested {
-                    reveal(rows, bounds.top(), bounds.bottom());
-                }
-                let shift = rows.offset().y - old;
-                reveal(
-                    &this.paging.page,
-                    bounds.top() + shift,
-                    bounds.bottom() + shift,
-                );
-                cx.notify();
-            }))
+        self.reveal_target(
+            row.track_focus(handle),
+            FocusTarget::Row {
+                id: id.to_owned(),
+                nested,
+            },
+            cx,
+        )
     }
 
     pub(super) fn reveal_section(
@@ -147,11 +157,26 @@ impl ShellView {
         section: gpui::Stateful<gpui::Div>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        self.reveal_target(section, FocusTarget::Section, cx)
+    }
+
+    pub(super) fn reveal_target(
+        &self,
+        control: gpui::Stateful<gpui::Div>,
+        target: FocusTarget,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let geometry = gpui::ScrollHandle::new();
-        section.track_scroll(&geometry).on_action(cx.listener(
+        control.track_scroll(&geometry).on_action(cx.listener(
             move |this, _: &RevealCleanFocus, _, cx| {
-                let bounds = geometry.bounds();
-                reveal(&this.paging.page, bounds.top(), bounds.bottom());
+                if let FocusTarget::Row { id, .. } = &target
+                    && !this.session.focus_visible_row(id)
+                {
+                    return;
+                }
+                let rows = &this.paging.rows;
+                let bounds = target.page_bounds(geometry.bounds(), |b| reveal(rows, b));
+                reveal(&this.paging.page, bounds);
                 cx.notify();
             },
         ))
@@ -235,5 +260,30 @@ impl ShellView {
             )
             .child(div().flex().flex_wrap().gap(ui::SPACE_1).children(buttons))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_between_clean_groups_reveals_the_header_inside_both_viewports() {
+        let rect = |top, height| Bounds {
+            origin: gpui::point(px(0.), px(top)),
+            size: size(px(400.), px(height)),
+        };
+        let page = rect(0., 150.);
+        for (rows, header, expected_top) in [
+            (rect(40., 130.), rect(164., 32.), 118.),
+            (rect(-20., 130.), rect(-42., 32.), 0.),
+        ] {
+            let visible = FocusTarget::Group.page_bounds(header, |b| reveal_delta(rows, b));
+            assert!(visible.top() >= rows.top() && visible.bottom() <= rows.bottom());
+            assert_eq!(
+                visible.top() + reveal_delta(page, visible),
+                px(expected_top)
+            );
+        }
     }
 }

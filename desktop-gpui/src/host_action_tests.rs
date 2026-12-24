@@ -526,6 +526,37 @@ fn explicit_confirmation_not_enter_dispatches_one_reviewed_update() {
 }
 
 #[test]
+fn uninstall_sort_menu_blocks_removal_but_not_confirmation_after_switching_to_updates() {
+    let (mut session, _fixture, id) =
+        msix::Fixture::session(devsweep_core::software::SoftwareExecutionOutcome::Removed);
+    session.activate_mode_row(Mode::Software, id);
+    apply_one(&mut session);
+    let removal = session.confirmation().unwrap();
+    session.software_activate_sort();
+    assert!(!session.confirm(removal));
+    assert!(session.take_jobs().is_empty());
+
+    session.software_open_segment(SoftwareSegment::Updates);
+    let fake = Arc::new(FakeExecutor::default());
+    session.host_executor = Some(fake.clone());
+    let HostIntent::Update { row } = update("Atlas.Editor") else {
+        unreachable!()
+    };
+    session.software_review.open_updates(vec![row], Locale::En);
+    session.sync_software_rows();
+    assert!(session.toggle_software_update("Atlas.Editor"));
+    assert!(session.preview_selected_updates());
+    apply_one(&mut session);
+    assert!(!session.confirm(removal));
+    assert!(session.confirm(session.confirmation().unwrap()));
+    apply_one(&mut session);
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(session.host_review.results[0].intent.id(), "Atlas.Editor");
+    session.software_open_segment(SoftwareSegment::Uninstall);
+    assert!(!session.software_sort_open());
+}
+
+#[test]
 fn changed_selection_canceled_preview_and_old_execution_delivery_do_not_replace_current_state() {
     let fake = Arc::new(FakeExecutor::default());
     let mut session = Session::unbacked();
@@ -607,6 +638,31 @@ fn paused_update_holds_the_slot_until_real_success_failure_or_unknown() {
         apply_one(&mut session);
         assert!(calls.try_recv().is_err());
     }
+}
+
+#[test]
+fn paused_update_repeated_enter_keeps_the_reviewed_result_without_selecting_a_row() {
+    let (mut session, calls, release) = paused_update();
+    assert_eq!(session.shell().selection(Mode::Software), None);
+    assert!(session.confirm(session.confirmation().unwrap()));
+    let job = session.take_jobs().pop().unwrap();
+    let worker = std::thread::spawn(move || job.run());
+    assert_eq!(
+        calls
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap(),
+        "Atlas.Editor"
+    );
+
+    session.apply_key(NavKey::Enter);
+    release.send("fixture-terminal").unwrap();
+    assert!(session.apply_job(worker.join().unwrap()));
+    assert_eq!(session.host_review.results[0].intent.id(), "Atlas.Editor");
+    assert_eq!(session.host_review.results[0].code, "fixture-terminal");
+    assert_eq!(session.shell().selection(Mode::Software), None);
+    assert!(session.software_review().selected_updates().is_empty());
+    assert!(session.take_jobs().is_empty());
+    assert!(calls.try_recv().is_err());
 }
 
 #[test]

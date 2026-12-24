@@ -73,7 +73,7 @@ impl Session {
 
     /// The domain gates still consume the reviewed proof and validate live state.
     pub(crate) fn confirm(&mut self, expected: Confirmation) -> bool {
-        if self.confirmation() != Some(expected) {
+        if self.software_sort_open() || self.confirmation() != Some(expected) {
             return false;
         }
         if !self.mutation_running() {
