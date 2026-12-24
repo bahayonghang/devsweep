@@ -434,7 +434,10 @@ fn ai_preview_retries_wait_for_the_retired_reader_and_timeout_releases_the_slot(
     assert_eq!(flush(&mut session), 1);
     assert_eq!(session.shell().activity(), Activity::Idle);
     assert!(session.confirmation().is_none());
-    assert_eq!(session.clean_ai().notice(), Some(CleanOutcomeNotice::Failed));
+    assert_eq!(
+        session.clean_ai().notice(),
+        Some(CleanOutcomeNotice::Failed)
+    );
     session.workers.spawn = None;
     assert!(session.clean_ai_preview());
     flush(&mut session);

@@ -5165,9 +5165,11 @@ impl Session {
         self.preview_generation = self.preview_generation.wrapping_add(1);
         let id = self.shell.begin_operation(OperationClass::ReadOnly);
         self.ai_preview_job = Some(id);
-        self.start_mail(Kind::AiPreview, id, move |cancel| MailEvent::CleanAiPreview {
-            id,
-            payload: read(cancel.as_ref()).map(Box::new).map_err(ai_failure),
+        self.start_mail(Kind::AiPreview, id, move |cancel| {
+            MailEvent::CleanAiPreview {
+                id,
+                payload: read(cancel.as_ref()).map(Box::new).map_err(ai_failure),
+            }
         })
     }
 

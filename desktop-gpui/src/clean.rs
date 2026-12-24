@@ -17,8 +17,8 @@ use anyhow::{Result, bail};
 use devsweep_core::{
     ai::{
         AiClass, AiError, AiExecuteReportV1, AiObservationV1, AiPlanV1, AiProvider,
-        AiRecoveryListV1, AiScanRequest, execute_ai, plan_ai, preview_ai_with_cancel, recovery_list,
-        restore_plan, scan_ai,
+        AiRecoveryListV1, AiScanRequest, execute_ai, plan_ai, preview_ai_with_cancel,
+        recovery_list, restore_plan, scan_ai,
     },
     execution::{TrashRunner, confirmation_digest},
     model::{ScanCoverageScope, ScanReport, Scope, TargetId, UntrustedPlan},

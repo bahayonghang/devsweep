@@ -347,9 +347,10 @@ fn write_bundle(
             format!("recovery bundle was not durable: {error}"),
         )
     })?;
-    let content_sha256 = recovery_hash(plan.provider, source, &NoopCancelObserver).map_err(|_| {
-        AiError::failed("bundle_write_failed", "failed to hash the recovery payload")
-    })?;
+    let content_sha256 =
+        recovery_hash(plan.provider, source, &NoopCancelObserver).map_err(|_| {
+            AiError::failed("bundle_write_failed", "failed to hash the recovery payload")
+        })?;
     if plan.provider.versions_only() && content_sha256 != target.content_sha256 {
         return Err(AiError::stale(
             "changed_identity",
@@ -623,14 +624,15 @@ fn verify_bundle(bundle: &LoadedBundle, cancel: &dyn CancelObserver) -> Result<(
     if !kind_matches {
         return Err(restore_refused());
     }
-    let hash = recovery_hash(bundle.manifest.provider, &bundle.payload, cancel).map_err(|error| {
-        match error {
-            HashError::Canceled => AiError::canceled(),
-            HashError::Refused(_) => {
-                AiError::unavailable("source_unavailable", "recovery payload is unavailable")
+    let hash =
+        recovery_hash(bundle.manifest.provider, &bundle.payload, cancel).map_err(|error| {
+            match error {
+                HashError::Canceled => AiError::canceled(),
+                HashError::Refused(_) => {
+                    AiError::unavailable("source_unavailable", "recovery payload is unavailable")
+                }
             }
-        }
-    })?;
+        })?;
     if hash != bundle.manifest.content_sha256 {
         return Err(restore_refused());
     }
