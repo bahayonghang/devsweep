@@ -865,6 +865,27 @@ impl CleanWorkbench {
         self.selection_changed();
     }
 
+    pub fn selected_only(&self) -> bool {
+        self.selected_only
+    }
+
+    pub fn show_selected(&mut self, only: bool) -> &str {
+        self.selected_only = only;
+        self.refresh_selection();
+        if only { "" } else { &self.query }
+    }
+
+    pub fn select_matching(&mut self) {
+        if self.phase != CleanPhase::Found || self.selected_only {
+            return;
+        }
+        let selection = Arc::make_mut(&mut self.selected);
+        for group in &self.groups {
+            selection.extend(group.selectable_ids.iter().filter(|id| id.contains(&self.query)).cloned());
+        }
+        self.selection_changed();
+    }
+
     pub fn filter(&mut self, query: &str) {
         self.query.clear();
         self.query.push_str(query);
@@ -1182,6 +1203,9 @@ impl CleanWorkbench {
     /// True when the row entered the cleanup selection. Inspect-only, protected,
     /// ignored, and non-candidate rows refuse without touching the selection.
     pub fn toggle_selected(&mut self, id: &str) -> bool {
+        if self.phase != CleanPhase::Found {
+            return false;
+        }
         let Some(row) = self.row(id) else {
             return false;
         };
@@ -1204,15 +1228,27 @@ impl CleanWorkbench {
     /// The default selection is the projection of [`Self::recommended_ids`]:
     /// one definition of "recommended" drives both this action and the tests.
     pub fn select_recommended(&mut self) -> usize {
+        if self.selected_only || self.phase != CleanPhase::Found {
+            return self.selected_count();
+        }
         for id in self.recommended_ids() {
-            Arc::make_mut(&mut self.selected).insert(id);
+            if id.contains(&self.query) {
+                Arc::make_mut(&mut self.selected).insert(id);
+            }
         }
         self.selection_changed();
         self.selected.len()
     }
 
     pub fn clear_selected(&mut self) {
-        self.selected = Arc::default();
+        if self.phase != CleanPhase::Found {
+            return;
+        }
+        if self.selected_only || self.query.is_empty() {
+            self.selected = Arc::default();
+        } else {
+            Arc::make_mut(&mut self.selected).retain(|id| !id.contains(&self.query));
+        }
         self.selection_changed();
     }
 

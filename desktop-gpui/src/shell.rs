@@ -1798,7 +1798,11 @@ impl Session {
         match result {
             JobResult::Clean(event) => self.apply_clean_mail(event),
             JobResult::CleanValidation { generation, preview } => {
-                self.clean.finish_validation(generation, preview)
+                let accepted = self.clean.finish_validation(generation, preview);
+                if accepted && self.clean.preview_matches_current() && !self.clean_ai.open() {
+                    self.clean_show_selected(true);
+                }
+                accepted
             }
             JobResult::CleanRoots { generation, result } => {
                 if self.root_check != Some(generation) {
@@ -4262,6 +4266,7 @@ impl Session {
     }
     pub fn clean_toggle_group(&mut self, id: &str) {
         self.clean.toggle_group(id);
+        self.refresh_checked_rows();
     }
 
     pub fn clean_edit_folders(&mut self) {
@@ -4413,7 +4418,9 @@ impl Session {
             return false;
         }
         self.shell.select(Mode::Clean, id.to_string());
-        self.clean.toggle_selected(id)
+        let checked = self.clean.toggle_selected(id);
+        self.refresh_checked_rows();
+        checked
     }
 
     /// Selects every conservatively recommended row in the whole report.
@@ -4426,6 +4433,27 @@ impl Session {
 
     pub fn clean_clear_selected(&mut self) {
         self.clean.clear_selected();
+        self.refresh_checked_rows();
+    }
+
+    pub fn clean_select_matching(&mut self) {
+        self.clean.select_matching();
+    }
+
+    pub fn clean_show_selected(&mut self, only: bool) {
+        if self.clean_ai.open() || self.clean.phase() != CleanPhase::Found
+            || only == self.clean.selected_only() {
+            return;
+        }
+        let query = self.clean.show_selected(only);
+        self.shell.set_row_query(Mode::Clean, query);
+        self.refresh_clean_row_ids();
+    }
+
+    fn refresh_checked_rows(&mut self) {
+        if self.clean.selected_only() {
+            self.refresh_clean_row_ids();
+        }
     }
 
     /// The AI review subview owned by this session.
@@ -4696,8 +4724,12 @@ impl Session {
             memory.rebuild_filtered_rows(|id, query| self.clean_ai.matches_query(id, query));
             memory.restore_cursor(anchor);
         } else {
+            let restoring = self.clean.selected_only();
             self.clean.filter(&query);
             self.shell.set_row_query(Mode::Clean, query);
+            if restoring {
+                self.refresh_clean_row_ids();
+            }
         }
         true
     }
@@ -4749,12 +4781,8 @@ impl Session {
                     .count();
                 ai.total_selected_count() - matching
             }
-            Mode::Clean if !query.is_empty() => self
-                .clean
-                .selected_ids()
-                .iter()
-                .filter(|id| !id.contains(query))
-                .count(),
+            Mode::Clean if !query.is_empty() => self.clean.selected_count()
+                - self.clean.groups().iter().map(|group| group.selected_count).sum::<usize>(),
             Mode::Software => self.hidden_updates,
             Mode::Optimize => self
                 .optimize_batch
@@ -4871,6 +4899,8 @@ impl Session {
         };
         let id = self.shell.begin_operation(OperationClass::ReadOnly);
         self.clean.on_scan_started(scope);
+        self.clean.filter("");
+        self.shell.set_row_query(Mode::Clean, "");
         self.clean
             .set_effective_scope(if scope == CleanScope::All && !options.include_global {
                 CleanScope::Project
@@ -4945,6 +4975,7 @@ impl Session {
         }
         self.shell.clear_row_selection(Mode::Clean);
         self.shell.set_row_query(Mode::Clean, "");
+        self.clean.filter("");
         self.refresh_clean_row_ids();
     }
 
@@ -4960,6 +4991,8 @@ impl Session {
                 .flat_map(|group| &group.outcomes)
                 .map(|outcome| outcome.target_id.as_str().to_owned())
                 .collect(),
+            None if self.clean.selected_only() => self.clean.row_ids().iter()
+                .filter(|id| self.clean.is_selected(id)).cloned().collect(),
             None => self.clean.row_ids().to_vec(),
         };
         self.shell.set_row_ids(Mode::Clean, ids);
@@ -5103,7 +5136,9 @@ impl Session {
     /// Toggles one row's ignore state. The row stays visible as inspect-only
     /// and leaves the selection and the recommendation. Returns the new state.
     pub fn clean_toggle_row_ignored(&mut self, id: &str) -> bool {
-        self.clean.toggle_ignored(id).unwrap_or_default()
+        let ignored = self.clean.toggle_ignored(id).unwrap_or_default();
+        self.refresh_checked_rows();
+        ignored
     }
 
     /// Write dirty appearance and language fields. An unchanged draft does not migrate.
@@ -8226,6 +8261,33 @@ mod tests {
                 selected_by_default: false,
             })
             .collect()
+    }
+
+    #[test]
+    fn clean_all_matches_preserves_hidden_selection_and_review_restores_search() {
+        let mut rows = page_rows(4);
+        for (row, id) in rows.iter_mut().zip(["find-A", "B", "find-C", "find-command"]) {
+            row.id = id.into();
+        }
+        rows[3].recycle_eligible = false;
+        let mut session = Session::unbacked();
+        session.install_clean_rows_for_test(rows);
+        assert!(session.clean_click_row("find-A"));
+        assert!(session.clean_click_row("B"));
+        assert!(session.clean_set_search("find-"));
+        session.clean_clear_selected();
+        assert_eq!(session.clean.selected_count(), 1);
+        assert!(session.clean.is_selected("B"));
+        session.clean_select_matching();
+        assert_eq!(session.clean.selected_count(), 3);
+        assert_eq!(session.hidden_selection_count(), 1);
+        session.clean_show_selected(true);
+        assert_eq!(session.shell.visible_row_ids(Mode::Clean), ["find-A", "B", "find-C"]);
+        assert!(!session.clean_click_row("find-C"));
+        assert_eq!(session.shell.visible_row_ids(Mode::Clean), ["find-A", "B"]);
+        session.clean_show_selected(false);
+        assert_eq!(session.search_query(), "find-");
+        assert_eq!(session.shell.visible_row_ids(Mode::Clean), ["find-A", "find-C", "find-command"]);
     }
 
     #[test]
