@@ -4,6 +4,8 @@
 //! authority. A completion applies only when its operation id is still current
 //! and has not been canceled.
 
+#[cfg(all(test, windows))]
+mod clean_receipt;
 mod confirmation;
 mod optimize_batch;
 mod workers;
@@ -1238,6 +1240,8 @@ pub struct Session {
     close_blocked: bool,
     #[cfg(all(windows, test))]
     pub(crate) activation_release: Option<std::sync::mpsc::Sender<&'static str>>,
+    #[cfg(all(test, windows))]
+    clean_receipt: Option<clean_receipt::Receipt>,
     files: Option<PreferenceFiles>,
     draft: Draft,
     desktop_blocked: bool,
@@ -1634,6 +1638,8 @@ impl Session {
             close_blocked: false,
             #[cfg(all(windows, test))]
             activation_release: None,
+            #[cfg(all(test, windows))]
+            clean_receipt: None,
             files,
             draft: Draft {
                 close_to_tray: !loaded.desktop.close_behavior.is_exit(),
@@ -1727,7 +1733,7 @@ impl Session {
     /// folder nor shrink the set the user requested.
     fn check_scan_roots(&mut self) {
         self.root_check = None;
-        if self.clean.native_fixture().is_some() {
+        if self.isolated_clean_scene() {
             return;
         }
         self.unavailable_roots.clear();
@@ -2072,7 +2078,7 @@ impl Session {
     }
 
     pub fn apply_key(&mut self, key: NavKey) {
-        if self.clean.native_fixture().is_some()
+        if self.isolated_clean_scene()
             && (self.shell.menu_open()
                 || matches!(
                     key,
@@ -2243,7 +2249,7 @@ impl Session {
     }
 
     fn software_enter(&mut self, id: &str, locale: Locale) {
-        if self.clean.native_fixture().is_some() {
+        if self.isolated_clean_scene() {
             return;
         }
         if id == "leftovers" {
@@ -2529,7 +2535,7 @@ impl Session {
     /// the same Enter activation the keyboard uses. Activation plans and
     /// previews; repeated activations are still only review requests.
     pub fn activate_mode_row(&mut self, mode: Mode, id: impl Into<String>) {
-        if self.clean.native_fixture().is_some() && mode != Mode::Clean {
+        if self.isolated_clean_scene() && mode != Mode::Clean {
             return;
         }
         if self.shell.mode() != mode || self.shell.surface() != Surface::Mode {
@@ -2544,7 +2550,7 @@ impl Session {
 
     /// Switches the one Software workspace. Repeated tab activation is a no-op.
     pub fn software_open_segment(&mut self, segment: crate::workbench::SoftwareSegment) {
-        if self.clean.native_fixture().is_some() {
+        if self.isolated_clean_scene() {
             return;
         }
         if self.shell.mode() != Mode::Software || self.shell.surface() != Surface::Mode {
@@ -3134,10 +3140,7 @@ impl Session {
     }
 
     pub fn queue_awake_poll(&mut self) -> bool {
-        if self.clean.native_fixture().is_some()
-            || self.awake_poll_job.is_some()
-            || self.host_job.is_some()
-        {
+        if self.isolated_clean_scene() || self.awake_poll_job.is_some() || self.host_job.is_some() {
             return false;
         }
         let Some(executor) = self.host_executor.clone() else {
@@ -3153,7 +3156,7 @@ impl Session {
     }
 
     fn action_executor(&self, intents: &[HostIntent]) -> Option<Arc<dyn ActionExecutor>> {
-        if self.clean.native_fixture().is_some() {
+        if self.isolated_clean_scene() {
             return None;
         }
         self.host_executor.clone().or_else(|| {
@@ -3176,7 +3179,7 @@ impl Session {
     }
 
     pub fn host_preview(&mut self, intents: Vec<HostIntent>) -> bool {
-        if self.clean.native_fixture().is_some() || self.host_action_busy() || intents.is_empty() {
+        if self.isolated_clean_scene() || self.host_action_busy() || intents.is_empty() {
             return false;
         }
         if intents.len() > 1
@@ -3217,7 +3220,7 @@ impl Session {
     }
 
     pub fn host_confirm(&mut self, confirmed: bool) -> bool {
-        if self.clean.native_fixture().is_some() || self.host_action_busy() {
+        if self.isolated_clean_scene() || self.host_action_busy() {
             return false;
         }
         let Some(executor) = self.action_executor(&self.host_review.intents) else {
@@ -3611,7 +3614,7 @@ impl Session {
         {
             return Some("invalid_identity");
         }
-        if self.clean.native_fixture().is_some() {
+        if self.isolated_clean_scene() {
             return Some("fixture_read_only");
         }
         if self.host_executor.is_none() {
@@ -3995,7 +3998,7 @@ impl Session {
     }
 
     pub fn show_mode(&mut self, mode: Mode) {
-        if self.clean.native_fixture().is_some() && mode != Mode::Clean {
+        if self.isolated_clean_scene() && mode != Mode::Clean {
             return;
         }
         if mode != self.shell.mode() {
@@ -4010,7 +4013,7 @@ impl Session {
     }
 
     pub fn toggle_menu(&mut self) {
-        if self.clean.native_fixture().is_some() {
+        if self.isolated_clean_scene() {
             return;
         }
         self.cancel_uninstall_review();
@@ -4019,7 +4022,7 @@ impl Session {
     }
 
     pub fn open_menu_item(&mut self, index: usize) {
-        if self.clean.native_fixture().is_some() {
+        if self.isolated_clean_scene() {
             return;
         }
         let before = self.shell.surface();
@@ -4066,7 +4069,7 @@ impl Session {
     }
 
     pub fn open_settings(&mut self) {
-        if self.clean.native_fixture().is_some() {
+        if self.isolated_clean_scene() {
             return;
         }
         self.cancel_uninstall_review();
@@ -4283,6 +4286,9 @@ impl Session {
     }
 
     pub fn clean_edit_folders(&mut self) {
+        if self.isolated_clean_scene() {
+            return;
+        }
         if self.shell.operation_id().is_some() || !self.clean.selected_scope().uses_projects() {
             return;
         }
@@ -4478,7 +4484,7 @@ impl Session {
 
     /// Opens the AI review subview from the Clean surface. Opening never scans.
     pub fn clean_ai_open(&mut self) -> bool {
-        if self.clean.native_fixture().is_some() || self.shell.operation_id().is_some() {
+        if self.isolated_clean_scene() || self.shell.operation_id().is_some() {
             return false;
         }
         if !self.clean_ai.open_subview() {
@@ -4816,6 +4822,14 @@ impl Session {
         }
     }
 
+    pub(crate) fn isolated_clean_scene(&self) -> bool {
+        #[cfg(all(test, windows))]
+        if self.clean_receipt.is_some() {
+            return true;
+        }
+        self.clean.native_fixture().is_some()
+    }
+
     pub fn clean_can_edit_protection(&self) -> bool {
         self.shell.operation_id().is_none()
     }
@@ -4891,7 +4905,7 @@ impl Session {
             .map(PathBuf::from)
             .collect();
         if roots.is_empty() {
-            if self.clean.phase() == CleanPhase::Landing && self.clean.native_fixture().is_none() {
+            if self.clean.phase() == CleanPhase::Landing && !self.isolated_clean_scene() {
                 self.clean
                     .require_root(devsweep_core::scan_preferences::scan_root_suggestions());
             }
@@ -4906,7 +4920,7 @@ impl Session {
         roots: Vec<PathBuf>,
         confirmed_global: bool,
     ) -> bool {
-        if self.clean.native_fixture().is_some() {
+        if self.isolated_clean_scene() {
             return false;
         }
         if self.shell.operation_id().is_some() {
@@ -4957,6 +4971,15 @@ impl Session {
             return false;
         }
         let id = self.shell.begin_operation(OperationClass::Mutating);
+        #[cfg(all(test, windows))]
+        if let Some(receipt) = self.clean_receipt.clone() {
+            return self.start_mail(Kind::CleanExecute, id, move |cancel| {
+                MailEvent::CleanExecute {
+                    id,
+                    payload: receipt.execute(start, &cancel),
+                }
+            });
+        }
         self.start_mail(Kind::CleanExecute, id, move |cancel| {
             let payload =
                 execute_clean_plan(&start.saved_plan, start.selected, &start.digest, &cancel);

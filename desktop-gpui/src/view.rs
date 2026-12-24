@@ -462,6 +462,9 @@ impl ShellView {
     }
 
     fn clean_pick_root(&mut self, current: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.session.isolated_clean_scene() {
+            return;
+        }
         let scope = self.session.clean_workbench().selected_scope();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -2785,16 +2788,19 @@ pub fn run(session: Session) {
             };
             let (width, height) = preview_window_size().unwrap_or((1240.0, 820.0));
             #[cfg(all(windows, test))]
-            let (width, height) = if session.activation_release.is_some() {
-                match std::env::var("DEVSWEEP_CONFIRM_WINDOW").as_deref() {
-                    Ok("720x560") => (720., 560.),
-                    Ok("720x820") => (720., 820.),
-                    Ok("1240x560") => (1240., 560.),
-                    _ => (width, height),
-                }
-            } else {
-                (width, height)
-            };
+            let (width, height) =
+                if session.activation_release.is_some() || session.isolated_clean_scene() {
+                    match std::env::var("DEVSWEEP_CONFIRM_WINDOW").as_deref() {
+                        Ok("720x560") => (720., 560.),
+                        Ok("720x820") => (720., 820.),
+                        Ok("1240x560") => (1240., 560.),
+                        _ => (width, height),
+                    }
+                } else {
+                    (width, height)
+                };
+            #[cfg(windows)]
+            let isolated_clean = session.isolated_clean_scene();
             let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
             let window = cx
                 .open_window(
@@ -2845,7 +2851,7 @@ pub fn run(session: Session) {
                         });
                         // The window never blocks its UI thread on host reads.
                         #[cfg(windows)]
-                        let enable_workers = !tray_panel::fixture_enabled();
+                        let enable_workers = !isolated_clean && !tray_panel::fixture_enabled();
                         #[cfg(not(windows))]
                         let enable_workers = true;
                         if enable_workers {
@@ -2918,7 +2924,9 @@ pub fn run(session: Session) {
                 })
                 .expect("focus shell");
             #[cfg(windows)]
-            tray_panel::install(window, cx);
+            if !isolated_clean {
+                tray_panel::install(window, cx);
+            }
         });
 }
 

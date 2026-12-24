@@ -65,11 +65,28 @@ impl ShellView {
         let row_height = (window.viewport_size().height - window.rem_size() * 24.0)
             .max(window.rem_size() * 10.0);
         let mut page = div().flex().flex_col().gap(ui::SPACE_3);
-        let mut actions = vec![ui::any(ai)];
+        let isolated = self.session.isolated_clean_scene();
+        if isolated && self.session.clean_workbench().native_fixture().is_none() {
+            page = page.child(ui::banner(
+                t,
+                Tone::Info,
+                copy::pick(
+                    locale,
+                    "Synthetic projects · counts only, no files will move",
+                    "合成项目演练 · 只计数，不移动文件",
+                ),
+            ));
+        }
+        let mut actions = if isolated {
+            Vec::new()
+        } else {
+            vec![ui::any(ai)]
+        };
         if matches!(
             phase,
             CleanPhase::Found | CleanPhase::AllClean | CleanPhase::Completed | CleanPhase::Failed
-        ) && !(phase == CleanPhase::Found && self.session.clean_workbench().reviewing())
+        ) && !isolated
+            && !(phase == CleanPhase::Found && self.session.clean_workbench().reviewing())
         {
             if self
                 .session
@@ -1259,7 +1276,7 @@ impl ShellView {
                     },
                 ))
             })
-            .when(!only && workbench.native_fixture().is_none(), |bar| {
+            .when(!only && !self.session.isolated_clean_scene(), |bar| {
                 bar.child(action(
                     t,
                     "clean-retry",
