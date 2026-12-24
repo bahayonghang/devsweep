@@ -111,6 +111,42 @@ fn refused_outputs(home: &Path, command: impl Fn() -> Command) {
 }
 
 #[test]
+fn closed_merged_streams_preserve_preflight_exit_without_dispatch() {
+    let temp = isolated();
+    let home = temp.path();
+    let sentinel = home.join("existing");
+    fs::write(&sentinel, b"keep").unwrap();
+    for format in ["human", "json"] {
+        let run = |output: &[&str]| {
+            let (reader, writer) = io::pipe().unwrap();
+            drop(reader);
+            cli(home)
+                .args(["clean", "protect", "add", "--confirm", "--path"])
+                .arg(home)
+                .args(["--format", format])
+                .args(output)
+                .stdout(writer.try_clone().unwrap())
+                .stderr(writer)
+                .status()
+                .unwrap()
+                .code()
+        };
+        #[cfg(windows)]
+        assert_eq!(run(&[]), Some(0), "{format}: known closed stdout");
+        assert_eq!(run(&["--output", "existing"]), Some(6), "{format}");
+        assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
+        assert!(!home.join("DevSweep/audit").exists());
+        let listed = cli(home)
+            .args(["clean", "protect", "list", "--format", "json"])
+            .output()
+            .unwrap();
+        assert!(listed.status.success());
+        let doc: Value = serde_json::from_slice(&listed.stdout).unwrap();
+        assert_eq!(doc["data"]["count"], 0);
+    }
+}
+
+#[test]
 fn configuration_edits_cannot_use_their_own_files_as_results() {
     let roots = Path::new("DevSweep/settings/clean-scan-roots-v1.json");
     let protections = if cfg!(target_os = "macos") {
