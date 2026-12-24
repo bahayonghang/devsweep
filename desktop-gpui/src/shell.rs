@@ -5388,6 +5388,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("inner")).expect("inner");
         std::fs::write(root.join("inner").join("keep.bin"), b"keep").expect("file");
+        std::fs::write(root.join("outside.bin"), b"outside").expect("sibling file");
 
         let mut session = Session::unbacked();
         session.show_mode(Mode::Analyze);
@@ -5402,7 +5403,13 @@ mod tests {
             .find(|node| node.name == "inner")
             .map(|node| node.id)
             .expect("inner node");
-        session.activate_mode_row(Mode::Analyze, inner.to_string());
+        let sibling = session.analyze_window().unwrap().first_file_id().unwrap();
+        session.analyze_mark(sibling, false);
+        assert!(session.focus_visible_row(&inner.to_string()));
+        session.apply_key(NavKey::Enter);
+        assert!(session.take_jobs().is_empty());
+        assert_eq!(session.analyze_board().unwrap().recycle_ids(), [sibling]);
+        assert!(session.confirmation().is_none());
         assert_eq!(session.analyze_window().expect("window").parent_id(), inner);
         assert!(session.analyze_can_go_up());
 
@@ -5412,6 +5419,7 @@ mod tests {
         assert_ne!(window.parent_id(), inner);
         assert_eq!(window.snapshot(), &snapshot_before, "Up must not rescan");
         assert_eq!(window.board().list_selection(), Some(inner));
+        assert_eq!(window.board().recycle_ids(), [sibling]);
         assert!(!session.analyze_can_go_up());
         assert!(!session.analyze_go_up());
         assert!(root.join("inner").join("keep.bin").is_file());

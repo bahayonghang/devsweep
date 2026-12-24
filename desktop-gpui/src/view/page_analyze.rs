@@ -7,7 +7,18 @@ use super::*;
 use crate::analyze::{
     MAP_LIMIT, NodeFace, TREEMAP_HEIGHT as TREEMAP_H, TREEMAP_WIDTH as TREEMAP_W,
 };
-use devsweep_core::analysis::{AnalyzeEvidence, AnalyzeNodeKind};
+use devsweep_core::analysis::{AnalyzeEvidence, AnalyzeNodeKind, AnalyzeNodeV1};
+
+fn category(locale: copy::Locale, node: &AnalyzeNodeV1) -> (usize, &'static str) {
+    if node.clean_rule_id.is_some() {
+        return (1, copy::mode_name(locale, "clean"));
+    }
+    match node.kind {
+        AnalyzeNodeKind::Directory => (0, copy::pick(locale, "Folder", "文件夹")),
+        AnalyzeNodeKind::File => (6, copy::pick(locale, "File", "文件")),
+        AnalyzeNodeKind::Reparse => (5, copy::pick(locale, "Link", "链接")),
+    }
+}
 
 fn observed_size(locale: copy::Locale, bytes: u64, evidence: AnalyzeEvidence) -> String {
     match evidence {
@@ -25,6 +36,16 @@ fn map_coverage(locale: copy::Locale, view: &crate::analyze::Projection) -> Stri
     let other = view.ids.len() - drawn;
     let zero = view.zero;
     let unknown = view.unknown;
+    if drawn == 0 {
+        return match locale {
+            copy::Locale::En => format!(
+                "No positive sizes to draw (limit {MAP_LIMIT}). Use the list: {other} not drawn · {zero} zero · {unknown} unknown."
+            ),
+            copy::Locale::ZhCn => format!(
+                "没有正数容量可绘制（上限 {MAP_LIMIT} 项）。请查看列表：未画 {other} 项，零值 {zero} 项，未知 {unknown} 项。"
+            ),
+        };
+    }
     let total = observed_size(
         locale,
         view.drawn_bytes,
@@ -395,10 +416,12 @@ impl ShellView {
                 ),
             );
         }
-        // The open folder is named once, here; the detail row below keeps
-        // only the up button and the size and completeness tags.
+        // The full path belongs in the scrollable body, not fixed chrome.
         let status = Some(match self.session.analyze_window() {
-            Some(window) => ui::display_path_text(&window.breadcrumb()),
+            Some(window) if window.largest_active() => {
+                copy::pick(locale, "Largest files", "最大文件").to_owned()
+            }
+            Some(_) => copy::pick(locale, "Folder", "文件夹").to_owned(),
             None => copy::analyze_locations_status(locale, self.session.analyze_roots().len()),
         });
         let bar = page_bar(t, status, None, actions);
@@ -560,7 +583,9 @@ impl ShellView {
                         .id(ElementId::Name(id.clone()))
                         .accessibility_id(id)
                         .role(gpui::Role::Button)
-                        .aria_label(SharedString::from(format!("{name} {size} {description}")))
+                        .aria_label(SharedString::from(format!(
+                            "{name} {size} {caption} {description}"
+                        )))
                         .keyboard_focus(t)
                         .cursor_pointer()
                         .w(rems(19.))
@@ -572,8 +597,16 @@ impl ShellView {
                             let fill = t.control_fill.color();
                             move |s| s.bg(fill)
                         })
-                        .child(ui::two_line(t, name, format!("{size} · {caption}")))
+                        .child(div().text_size(ui::TYPE_BODY).child(name))
+                        .child(ui::muted(t, format!("{size} · {caption}")))
                         .child(ui::muted(t, description))
+                        .on_a11y_action(
+                            gpui::AccessibleAction::Click,
+                            on_view_a11y(cx, move |this, cx| {
+                                this.session.review_overview_row(index);
+                                cx.notify();
+                            }),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.session.review_overview_row(index);
                             cx.notify();
@@ -884,18 +917,27 @@ impl ShellView {
                 .into_any_element();
         }
         let node = |id: u32| window.board().node(id);
-        let parent_id = window.parent_id();
-        let parent_bytes = node(parent_id).map(|n| n.bytes).unwrap_or(0);
         let selected = window.board().list_selection();
         let can_go_up = self.session.analyze_can_go_up();
         let largest = window.largest_active();
         let ranked = window.largest();
         let projection = window.projection();
         let wide = host.viewport_size().width >= host.rem_size() * 57.;
+        let map_title = if largest {
+            copy::pick(locale, "Largest files by size", "最大文件占用")
+        } else {
+            copy::analyze_treemap_title(locale)
+        };
+        let list_title = if largest {
+            copy::pick(locale, "Largest files", "最大文件")
+        } else {
+            copy::analyze_list_title(locale)
+        };
+        let mut legend = [None; 7];
         let mut canvas = div()
             .id("analyze-treemap")
             .role(gpui::Role::Group)
-            .aria_label(copy::analyze_treemap_title(locale))
+            .aria_label(map_title)
             .relative()
             .w_full()
             .h(px(TREEMAP_H))
@@ -914,23 +956,19 @@ impl ShellView {
                 || child.name.clone(),
                 |rule| format!("{} · {rule}", child.name),
             );
-            let hue = match child.kind {
-                AnalyzeNodeKind::Directory | AnalyzeNodeKind::File => {
-                    t.category(if child.kind == AnalyzeNodeKind::Directory {
-                        0
-                    } else {
-                        6
-                    })
-                }
-                AnalyzeNodeKind::Reparse => t.category(5),
-            };
-            let drillable = child.kind == AnalyzeNodeKind::Directory;
+            let (color, label) = category(locale, child);
+            legend[color] = Some(label);
+            let hue = t.category(color);
+            let tint = t.tint(hue, 0x40);
             let (w, h) = (rect.width, rect.height);
             let mut tile = div()
                 .id(gpui::ElementId::named_usize("analyze-tile", id as usize))
                 .accessibility_id(SharedString::from(format!("analyze-tile-{id}")))
                 .role(gpui::Role::Button)
-                .aria_label(SharedString::from(format!("{tile_label} {size}")))
+                .aria_label(SharedString::from(format!(
+                    "{label} · {tile_label} · {size}"
+                )))
+                .aria_selected(is_selected)
                 .absolute()
                 .left(gpui::relative(rect.x / TREEMAP_W))
                 .top(px(rect.y))
@@ -943,12 +981,25 @@ impl ShellView {
                 .when(w >= 54.0 * text_scale, |tile| tile.px(ui::SPACE_1))
                 .bg(t.tint(hue, if is_selected { 0x30 } else { 0x18 }))
                 .when(w > 4. && h > 2., |tile| tile.border_1())
-                .border_color(if is_selected { rgb(t.ink) } else { rgb(hue) })
+                .border_color(if selected == Some(id) {
+                    rgb(t.input)
+                } else if is_selected {
+                    rgb(t.ink)
+                } else {
+                    rgb(hue)
+                })
                 .cursor_pointer()
                 .hover(|s| s.border_color(rgb(t.ink)))
                 .keyboard_focus(t)
+                .active(move |s| s.bg(tint))
+                .on_a11y_action(
+                    gpui::AccessibleAction::Click,
+                    on_view_a11y(cx, move |this, cx| {
+                        this.activate_analyze_node(id, cx);
+                    }),
+                )
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                    this.analyze_node_click(id, event, drillable, cx);
+                    this.analyze_node_click(id, event, cx);
                 }));
             tile = self.analyze_menu_target(tile, t, (id, true), host, cx);
             if w >= 54.0 * text_scale && h >= 22.0 * text_scale {
@@ -976,21 +1027,18 @@ impl ShellView {
             .id("analyze-list")
             .track_scroll(&self.paging.rows)
             .role(gpui::Role::List)
-            .aria_label(copy::analyze_list_title(locale))
+            .aria_label(list_title)
             .max_h(rems(24.0))
             .overflow_y_scroll()
             .flex()
             .flex_col();
         let shell = self.session.shell();
-        for index in shell.row_page(Mode::Analyze).range() {
-            let key = &shell.filtered_row_ids(Mode::Analyze)[index];
+        let now = std::time::SystemTime::now();
+        for key in shell.visible_row_ids(Mode::Analyze) {
             let child = node(key.parse().expect("snapshot node id")).expect("retained node");
             let id = child.id;
             let size = observed_size(locale, child.bytes, child.evidence);
-            let unused = match devsweep_core::analysis::unused_days(
-                child.last_accessed_ms,
-                std::time::SystemTime::now(),
-            ) {
+            let unused = match devsweep_core::analysis::unused_days(child.last_accessed_ms, now) {
                 Some(days) => match locale {
                     copy::Locale::En => format!("Unused: {days} d"),
                     copy::Locale::ZhCn => format!("{days} 天未访问"),
@@ -998,13 +1046,13 @@ impl ShellView {
                 None => copy::pick(locale, "Last access unknown", "上次访问未知").to_owned(),
             };
             let name = if largest {
-                ui::display_path_text(&ranked.files[index].path)
+                window.display_path(id)
             } else {
                 child.name.clone()
             };
             let face = window.board().face(id).unwrap_or(NodeFace::Present);
             let is_selected = window.board().is_checked(id);
-            let share = child.bytes as f32 / parent_bytes.max(1) as f32;
+            let (color, label) = category(locale, child);
             let icon = match child.kind {
                 AnalyzeNodeKind::Directory => "folder",
                 AnalyzeNodeKind::File => "rules",
@@ -1028,15 +1076,21 @@ impl ShellView {
             )
             .accessibility_id(element_id)
             .aria_label(SharedString::from(format!(
-                "{} {} {} {}",
+                "{label} · {} {} {} {}",
                 name,
                 size,
                 unused,
                 copy::analyze_face_label(locale, face.as_str())
             )))
-            .py(ui::SPACE_1)
+            .flex_shrink_0()
+            .on_a11y_action(
+                gpui::AccessibleAction::Click,
+                on_view_a11y(cx, move |this, cx| {
+                    this.activate_analyze_node(id, cx);
+                }),
+            )
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                this.analyze_node_click(id, event, drillable, cx);
+                this.analyze_node_click(id, event, cx);
             }))
             .child(
                 ui::checkbox(t, is_selected, window.board().eligible(id))
@@ -1052,6 +1106,13 @@ impl ShellView {
                     .when(window.board().eligible(id), |check| {
                         check
                             .keyboard_focus(t)
+                            .on_a11y_action(
+                                gpui::AccessibleAction::Click,
+                                on_view_a11y(cx, move |this, cx| {
+                                    this.session.analyze_mark(id, false);
+                                    cx.notify();
+                                }),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.session.analyze_mark(id, false);
@@ -1069,49 +1130,50 @@ impl ShellView {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
+                    .child(div().text_size(ui::TYPE_BODY).truncate().child(name))
                     .child(
                         div()
                             .flex()
-                            .flex_row()
+                            .flex_wrap()
                             .items_center()
                             .gap(ui::SPACE_1)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(ui::TYPE_BODY)
-                                    .child(SharedString::from(name)),
-                            )
-                            .when_some(face_badge, |d, (label, tone)| {
-                                d.child(ui::badge(t, label, tone))
+                            .child(ui::legend_key(t, t.category(color), label))
+                            .when_some(face_badge, |row, (text, tone)| {
+                                row.child(ui::badge(t, text, tone))
                             })
                             .child(
                                 div()
-                                    .flex_shrink_0()
+                                    .text_size(ui::TYPE_META)
                                     .text_color(rgb(t.muted))
-                                    .child(SharedString::from(unused)),
+                                    .child(unused),
                             )
                             .child(
                                 div()
-                                    .flex_shrink_0()
+                                    .ml_auto()
                                     .text_size(ui::TYPE_BODY)
                                     .font_features(ui::tabular_numerals())
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(SharedString::from(size)),
+                                    .child(size),
                             ),
                     )
-                    .child(ui::meter(t, share, t.input))
                     .when_some(child.clean_rule_id.as_ref(), |row, rule| {
                         row.child(
                             ui::button(
                                 t,
                                 ElementId::named_usize("analyze-clean-handoff", id as usize),
-                                format!(
-                                    "{} · {rule}",
-                                    copy::pick(locale, "Review in Clean", "前往清理审阅")
-                                ),
+                                copy::pick(locale, "Review in Clean", "前往清理审阅"),
                                 ButtonKind::Ghost,
+                            )
+                            .aria_label(format!(
+                                "{} · {rule}",
+                                copy::pick(locale, "Review in Clean", "前往清理审阅")
+                            ))
+                            .on_a11y_action(
+                                gpui::AccessibleAction::Click,
+                                on_view_a11y(cx, |this, cx| {
+                                    this.session.analyze_open_clean();
+                                    cx.notify();
+                                }),
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
@@ -1129,26 +1191,47 @@ impl ShellView {
         }
 
         let detail = selected.and_then(node).map(|chosen| {
-            let mut card =
-                ui::card(t)
-                    .id("analyze-selection")
-                    .gap(ui::SPACE_1)
-                    .child(ui::two_line(
-                        t,
-                        ui::display_path_text(&chosen.name),
-                        observed_size(locale, chosen.bytes, chosen.evidence),
-                    ));
+            let path = window.display_path(chosen.id);
+            let size = observed_size(locale, chosen.bytes, chosen.evidence);
+            let (color, label) = category(locale, chosen);
+            let reason = if chosen.clean_rule_id.is_some() {
+                copy::pick(locale, "Start a new Clean review. No checks, plan or approval carry over.",
+                    "请在清理中重新复核。勾选、计划和确认摘要不会沿用。")
+            } else if chosen.id == 0 {
+                copy::pick(locale, "The scan root is read-only.", "扫描根目录只可查看。")
+            } else if chosen.kind == AnalyzeNodeKind::Reparse {
+                copy::pick(locale, "Links are not followed or moved.", "不跟随或移动重解析点。")
+            } else if chosen.evidence != AnalyzeEvidence::Complete {
+                copy::pick(locale, "Incomplete evidence. Rescan before selecting.", "证据不完整，重新扫描后再选择。")
+            } else if !window.board().eligible(chosen.id) {
+                copy::pick(locale, "Contains Clean-managed items. Review them in Clean.", "包含清理管辖的项目，请前往清理复核。")
+            } else {
+                copy::pick(locale, "Preview checks protection and overlapping paths. Protected items cannot be moved.",
+                    "预览会核对保护和路径重叠。受保护项不能移动。")
+            };
+            let mut card = div().id("analyze-selection")
+                .accessibility_id("analyze-selection")
+                .role(gpui::Role::Group)
+                .aria_label(format!("{label} · {path} · {size} · {reason}"))
+                .flex().flex_col().min_w_0().gap(ui::SPACE_1)
+                .child(div().flex().items_center().gap(ui::SPACE_1).flex_wrap()
+                    .child(ui::legend_key(t, t.category(color), label))
+                    .child(div().font_features(ui::tabular_numerals()).child(size)))
+                .child(div().text_size(ui::TYPE_BODY).child(path))
+                .child(ui::muted(t, reason));
             if let Some(rule) = chosen.clean_rule_id.as_deref() {
-                card = card.child(
+                card = card.child(ui::muted(t, rule.to_owned())).child(
                     ui::button(
                         t,
                         "analyze-clean-review",
-                        format!(
-                            "{} · {rule}",
-                            copy::pick(locale, "Review in Clean", "前往清理审阅")
-                        ),
+                        copy::pick(locale, "Review in Clean", "前往清理审阅"),
                         ButtonKind::Secondary,
                     )
+                    .accessibility_id("analyze-clean-review")
+                    .on_a11y_action(gpui::AccessibleAction::Click, on_view_a11y(cx, |this, cx| {
+                        this.session.analyze_open_clean();
+                        cx.notify();
+                    }))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.session.analyze_open_clean();
                         cx.notify();
@@ -1188,31 +1271,26 @@ impl ShellView {
         let list_card = ui::card(t)
             .min_w_0()
             .gap(ui::SPACE_1)
-            .when(wide, |card| card.w(gpui::relative(0.40)).flex_shrink_0())
+            .when(wide, |card| card.w(gpui::relative(0.48)).flex_shrink_0())
             .when(!wide, |card| card.w_full())
-            .child(ui::card_header(
-                t,
-                if largest {
-                    copy::pick(locale, "Largest files", "最大文件")
-                } else {
-                    copy::analyze_list_title(locale)
-                },
-            ))
+            .child(ui::card_header(t, list_title))
             .when(largest, |card| {
                 card.child(ui::muted(
                     t,
                     match locale {
                         copy::Locale::En => format!(
-                            "{} of {} retained files at least {}.",
+                            "Across the snapshot: {} of {} files at least {} (limit {}).",
                             ranked.files.len(),
                             ranked.matching_files,
-                            ui::bytes(ranked.min_bytes)
+                            ui::bytes(ranked.min_bytes),
+                            ranked.limit
                         ),
                         copy::Locale::ZhCn => format!(
-                            "仅限快照中保留且至少为 {} 的文件，显示 {} / {} 项。",
+                            "整个快照中至少 {} 的文件：显示 {} / {} 项（上限 {}）。",
                             ui::bytes(ranked.min_bytes),
                             ranked.files.len(),
-                            ranked.matching_files
+                            ranked.matching_files,
+                            ranked.limit
                         ),
                     },
                 ))
@@ -1230,36 +1308,45 @@ impl ShellView {
             .gap(ui::SPACE_2)
             .when(wide, |card| card.flex_1())
             .when(!wide, |card| card.w_full())
-            .child(ui::card_header(
-                t,
-                if largest {
-                    copy::pick(locale, "Largest files by size", "最大文件占用")
-                } else {
-                    copy::analyze_treemap_title(locale)
-                },
-            ))
-            .child(ui::muted(t, map_coverage(locale, projection)))
-            .when(!projection.cells.is_empty(), |card| card.child(canvas))
-            .when(projection.cells.is_empty(), |card| {
-                card.child(ui::muted(
-                    t,
-                    copy::pick(
-                        locale,
-                        "No positive measured sizes. Use the list to inspect retained items.",
-                        "没有正数容量证据，请在列表中查看保留项。",
-                    ),
-                ))
+            .children(detail)
+            .child(ui::card_header(t, map_title))
+            .child({
+                let coverage = SharedString::from(map_coverage(locale, projection));
+                ui::muted(t, coverage.clone())
+                    .id("analyze-map-coverage")
+                    .accessibility_id("analyze-map-coverage")
+                    .role(gpui::Role::Status)
+                    .aria_label(coverage)
+                    .font_features(ui::tabular_numerals())
             })
-            .children(detail);
-        let complete = snapshot.completeness
-            == devsweep_core::analysis::AnalyzeCompleteness::Complete
-            && snapshot
-                .root_node()
-                .is_some_and(|n| n.evidence == devsweep_core::analysis::AnalyzeEvidence::Complete);
+            .when(!projection.cells.is_empty(), |card| {
+                card.child(div().flex().flex_wrap().gap(ui::SPACE_2).children(
+                    legend.into_iter().enumerate().filter_map(|(color, label)| {
+                        label.map(|label| ui::legend_key(t, t.category(color), label))
+                    }),
+                ))
+                .child(canvas)
+            });
+        let complete = ranked.scan_complete();
+        let location = SharedString::from(if largest {
+            window.display_path(0)
+        } else {
+            window.breadcrumb()
+        });
         div()
             .flex()
             .flex_col()
             .gap(ui::SPACE_3)
+            .child(
+                div()
+                    .id("analyze-location")
+                    .accessibility_id("analyze-location")
+                    .role(gpui::Role::Group)
+                    .aria_label(location.clone())
+                    .min_w_0()
+                    .text_size(ui::TYPE_BODY)
+                    .child(location),
+            )
             .child(
                 div()
                     .flex()
@@ -1293,6 +1380,15 @@ impl ShellView {
                             } else {
                                 "analyze-folder"
                             })
+                            .aria_selected(show == largest)
+                            .on_a11y_action(
+                                gpui::AccessibleAction::Click,
+                                on_view_a11y(cx, move |this, cx| {
+                                    this.session.analyze_show_largest(show);
+                                    this.paging.request_focus = true;
+                                    cx.notify();
+                                }),
+                            )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.session.analyze_show_largest(show);
@@ -1311,6 +1407,14 @@ impl ShellView {
                                 copy::pick(locale, "Up", "上一级"),
                                 ButtonKind::Ghost,
                             )
+                            .accessibility_id("analyze-up")
+                            .on_a11y_action(
+                                gpui::AccessibleAction::Click,
+                                on_view_a11y(cx, |this, cx| {
+                                    this.paging.request_focus = this.session.analyze_go_up();
+                                    cx.notify();
+                                }),
+                            )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.paging.request_focus = this.session.analyze_go_up();
                                 cx.notify();
@@ -1325,6 +1429,18 @@ impl ShellView {
                             copy::pick(locale, "Partial snapshot", "快照不完整")
                         },
                         Tone::Neutral,
+                    ))
+                    .child(ui::muted(
+                        t,
+                        match locale {
+                            copy::Locale::En => format!(
+                                "{} nodes retained, including the root",
+                                snapshot.nodes.len()
+                            ),
+                            copy::Locale::ZhCn => {
+                                format!("快照保留 {} 个节点（含根目录）", snapshot.nodes.len())
+                            }
+                        },
                     )),
             )
             .child(
@@ -1339,22 +1455,20 @@ impl ShellView {
             .into_any_element()
     }
 
-    fn analyze_node_click(
-        &mut self,
-        id: u32,
-        event: &gpui::ClickEvent,
-        drillable: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn analyze_node_click(&mut self, id: u32, event: &gpui::ClickEvent, cx: &mut Context<Self>) {
         let mods = event.modifiers();
-        if mods.control || mods.shift {
-            self.session.analyze_mark(id, mods.shift);
-        } else if drillable {
-            self.session
-                .activate_mode_row(Mode::Analyze, id.to_string());
-        } else {
-            self.session.analyze_select(id);
+        if !mods.control && !mods.shift {
+            self.activate_analyze_node(id, cx);
+            return;
         }
+        self.session.analyze_mark(id, mods.shift);
+        self.paging.request_focus = true;
+        cx.notify();
+    }
+
+    fn activate_analyze_node(&mut self, id: u32, cx: &mut Context<Self>) {
+        self.session
+            .activate_mode_row(Mode::Analyze, id.to_string());
         self.paging.request_focus = true;
         cx.notify();
     }
@@ -1427,6 +1541,19 @@ impl ShellView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unmeasured_snapshot_has_no_byte_denominator_in_either_locale() {
+        let view = crate::analyze::Projection::new(std::iter::empty());
+        for (locale, explanation) in [
+            (copy::Locale::En, "No positive"),
+            (copy::Locale::ZhCn, "没有正数"),
+        ] {
+            let caption = map_coverage(locale, &view);
+            assert!(caption.contains(explanation), "{caption}");
+            assert!(!caption.contains("0 B"), "{caption}");
+        }
+    }
 
     #[test]
     fn observed_sizes_distinguish_zero_unknown_and_lower_bound_in_both_languages() {
