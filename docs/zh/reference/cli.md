@@ -42,6 +42,7 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 | 命令 | 选项和默认值 |
 | --- | --- |
 | `clean scan` | 可重复 `--root <PATH>`（默认 `.`）；`--scope <projects|global|all|downloads>`（默认 `all`）；可选 `--rescan-target <TARGET_ID>`；`--format <human|json>`；可选 `--output`。重新测量要求一个 root 且 scope 包含 projects。 |
+| `clean review` | 必需 `--observation <FILE>`。可选 `--project <PATH>`（项目根绝对路径）、`--offset <N>`（默认 `0`）、`--limit <N>`（`1..1000`，默认 `100`）、`--format <human\|json>`（默认 `human`）和 `--output <FILE>`（只新建文件，不能与输入同路径）。 |
 | `clean plan` | 必需 `--observation <FILE>`、一个或多个 `--select <TARGET_ID>` 和新建的 `--output <FILE>`；只生成版本化计划。 |
 | `clean preview` | 必需 `--plan <FILE>`；`--format <human|json>`；可选 `--output`。 |
 | `clean execute` | 必需 `--plan <FILE>`、`--preview-digest sha256:<64 位小写十六进制>` 和 `--confirm`；`--format <human|json>`；可选 `--output`。 |
@@ -52,7 +53,16 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 
 ### 从扫描报告选取目标
 
-`clean plan --observation` 接受 `clean.scan` V1 JSON 信封，也可以直接读取其中的 V1 扫描报告。报告内的清理计划须为 V2。部分报告和缺少覆盖记录的旧报告仍可读取。扫描中的预览不能用作报告。
+`clean review` 和 `clean plan` 的 `--observation` 都接受 `clean.scan` V1 JSON 信封，也可以直接读取其中的 V1 扫描报告。报告内的清理计划须为 V2。部分报告和缺少覆盖记录的旧报告仍可读取。扫描中的预览不能用作报告。
+
+`clean review` 离线读文件。`--project` 按当前平台的路径规则精确匹配报告中的完整项目根，不解析链接。不能用相对路径，也不能越过文件系统根目录。先排除全局项、同名或前缀相似的其他项目及嵌套项目，再按报告顺序分页。偏移超过末尾时返回空页。即使当前页为空，部分报告也退出 5，完整报告退出 0。仅人读输出可用 `--language`。详见[审阅页格式](/zh/reference/plan-and-report#离线审阅页)。
+
+```powershell
+devsweep clean review --observation scan.json --project C:\code\app --offset 100 --limit 50
+devsweep clean review --observation scan.json --format json --output page.json
+```
+
+创建计划时仍将 `scan.json` 交给 `clean plan`，不能用 `page.json` 代替。
 
 按希望保存的顺序重复传入 `--select`。新的 V2 计划只包含这些 ID。未知 ID、重复选择和仅检查项都会被拒绝。若报告内多行共用同一 ID，请重新扫描。DevSweep 会先校验所选动作和路径，再新建计划文件，不会覆盖已有计划。
 
@@ -179,8 +189,9 @@ NDJSON 每行是一个完整的版本化事件，含 operation id 和单调递�
 <!-- cli-contract-manifest:start -->
 ```text
 devsweep|subcommands=analyze,clean,completion,doctor,history,optimize,software,status|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--version[action=version;names=-;required=false;default=-;values=-;range=-]|constraints=bare_stdin_stdout_tty,language_session_only
-devsweep clean|subcommands=ai,execute,plan,preview,protect,roots,rules,scan|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-]|constraints=language_human,create_new
+devsweep clean|subcommands=ai,execute,plan,preview,protect,review,roots,rules,scan|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-]|constraints=language_human,create_new
 devsweep clean scan|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--rescan-target[action=set;names=TARGET_ID;required=false;default=-;values=-;range=-];--root[action=append;names=PATH;required=false;default=.;values=-;range=-];--saved-roots[action=set_true;names=-;required=false;default=-;values=-;range=-];--scope[action=set;names=SCOPE;required=false;default=all;values=projects,global,all,downloads;range=-]|constraints=language_human,create_new,rescan_single_project_root,root_saved_roots_conflict,downloads_known_folder
+devsweep clean review|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--limit[action=set;names=N;required=false;default=100;values=-;range=1..1000];--observation[action=set;names=FILE;required=true;default=-;values=-;range=-];--offset[action=set;names=N;required=false;default=0;values=-;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--project[action=set;names=PATH;required=false;default=-;values=-;range=-]|constraints=language_human,create_new,input_output_distinct,exact_absolute_project,filter_before_paging
 devsweep clean plan|subcommands=-|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--observation[action=set;names=FILE;required=true;default=-;values=-;range=-];--output[action=set;names=FILE;required=true;default=-;values=-;range=-];--select[action=append;names=TARGET_ID;required=true;default=-;values=-;range=-]|constraints=plan_only,no_language,no_format,create_new,input_output_distinct
 devsweep clean preview|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--plan[action=set;names=FILE;required=true;default=-;values=-;range=-]|constraints=language_human,create_new,input_output_distinct
 devsweep clean execute|subcommands=-|options=--confirm[action=set_true;names=-;required=true;default=-;values=-;range=-];--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--plan[action=set;names=FILE;required=true;default=-;values=-;range=-];--preview-digest[action=set;names=DIGEST;required=true;default=-;values=-;range=-]|constraints=language_human,create_new,input_output_distinct,digest_confirm,no_prompt

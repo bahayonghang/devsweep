@@ -22,6 +22,17 @@ DevSweep 使用版本化 JSON 文档，使扫描结果可以先被复核，再�
 把该文件交给 `clean plan --observation`。不要把它传给 `clean preview` 或
 `clean execute`。
 
+## 离线审阅页
+
+`clean review --observation FILE --format json` 输出 V1 `clean.review` 信封。
+`outcome` 为 `succeeded` 或 `partial`，表示整份报告的状态，不只看当前页。`data` 包含：
+
+- `report` 和 `matched` 分别汇总所有目标和所有匹配项，翻页时不变。两者都给出总数 `count`、动作分类计数 `recycle`、`command`、`inspect_only` 和容量汇总 `totals`（`verified_bytes`、`partial_lower_bound_bytes`、`unknown_target_count`）。`report` 另含 `completeness`、`diagnostics` 和 `coverage`。覆盖记录为 `null` 表示缺少覆盖证据。
+- `offset` 和 `limit` 表示请求的分页范围，`returned` 是 `rows` 的实际行数。每行列出完整 `id`、`scope`（项目项含 `root`）、已知的 `path`、`rule_id`、`risk`、`action`、`evidence` 和 `sizing_warnings`。动作类别为 `recycle`、`command` 或 `inspect_only`。
+- 每行的 `size_confidence` 说明 `estimated_bytes` 的含义。`verified` 含实测零字节，`lower_bound` 是正数下界，`unknown` 的字节数为 `null`。
+
+审阅页不含清理意图、命令行、默认选择或预览摘要，不能替代 `clean plan` 需要的扫描文件。
+
 ## 清理计划
 
 `clean plan --observation FILE --select TARGET_ID --output FILE` 会写出一份新的

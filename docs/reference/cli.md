@@ -49,6 +49,7 @@ folder has its own failed coverage row. An explicit `--root` conflicts with
 | Command | Options and defaults |
 | --- | --- |
 | `clean scan` | Repeat `--root <PATH>` (default `.`); `--scope <projects|global|all|downloads>` (default `all`); optional `--rescan-target <TARGET_ID>`; `--format <human|json>`; optional `--output`. A rescan requires one root and a project-containing scope. |
+| `clean review` | Required `--observation <FILE>`. Optional `--project <PATH>` (absolute project root), `--offset <N>` (default `0`), `--limit <N>` (`1..1000`, default `100`), `--format <human\|json>` (default `human`) and create-new `--output <FILE>` distinct from the input. |
 | `clean plan` | Required `--observation <FILE>`, one or more `--select <TARGET_ID>`, and create-new `--output <FILE>`. Emits only a versioned plan. |
 | `clean preview` | Required `--plan <FILE>`; `--format <human|json>`; optional `--output`. |
 | `clean execute` | Required `--plan <FILE>`, `--preview-digest sha256:<64-lowercase-hex>`, and `--confirm`; `--format <human|json>`; optional `--output`. |
@@ -59,9 +60,26 @@ folder has its own failed coverage row. An explicit `--root` conflicts with
 
 ### Choosing targets from a scan
 
-`clean plan --observation` accepts a saved `clean.scan` V1 JSON envelope or its
-bare Scan Report V1, both with a V2 Cleanup Plan. Partial reports and older
-reports without coverage are supported. A scan preview is not a report.
+`clean review` and `clean plan` accept the same `--observation`: a saved
+`clean.scan` V1 JSON envelope or its bare Scan Report V1, both with a V2
+Cleanup Plan. Partial reports and older reports without coverage are supported.
+A Scan Preview is not a report.
+
+`clean review` reads the file offline. `--project` matches the entire recorded
+project root using platform path rules, without resolving links. Relative
+paths and paths that climb above the filesystem root are invalid. The filter
+excludes global targets, similarly named projects and nested projects. It
+runs before paging in report order. An offset past the end returns an empty
+page. Even then, a partial report exits 5 and a complete report exits 0.
+Use `--language` only with human output. See the
+[page format](/reference/plan-and-report#offline-review-page).
+
+```powershell
+devsweep clean review --observation scan.json --project C:\code\app --offset 100 --limit 50
+devsweep clean review --observation scan.json --format json --output page.json
+```
+
+Use `scan.json`, not `page.json`, as the observation for `clean plan`.
 
 Repeat `--select` in the order you want the targets saved. Only those IDs go
 into the new V2 plan. Unknown IDs, repeated selections and Inspect Only targets
@@ -201,8 +219,9 @@ language references. Do not edit it independently.
 <!-- cli-contract-manifest:start -->
 ```text
 devsweep|subcommands=analyze,clean,completion,doctor,history,optimize,software,status|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--version[action=version;names=-;required=false;default=-;values=-;range=-]|constraints=bare_stdin_stdout_tty,language_session_only
-devsweep clean|subcommands=ai,execute,plan,preview,protect,roots,rules,scan|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-]|constraints=language_human,create_new
+devsweep clean|subcommands=ai,execute,plan,preview,protect,review,roots,rules,scan|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-]|constraints=language_human,create_new
 devsweep clean scan|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--rescan-target[action=set;names=TARGET_ID;required=false;default=-;values=-;range=-];--root[action=append;names=PATH;required=false;default=.;values=-;range=-];--saved-roots[action=set_true;names=-;required=false;default=-;values=-;range=-];--scope[action=set;names=SCOPE;required=false;default=all;values=projects,global,all,downloads;range=-]|constraints=language_human,create_new,rescan_single_project_root,root_saved_roots_conflict,downloads_known_folder
+devsweep clean review|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--limit[action=set;names=N;required=false;default=100;values=-;range=1..1000];--observation[action=set;names=FILE;required=true;default=-;values=-;range=-];--offset[action=set;names=N;required=false;default=0;values=-;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--project[action=set;names=PATH;required=false;default=-;values=-;range=-]|constraints=language_human,create_new,input_output_distinct,exact_absolute_project,filter_before_paging
 devsweep clean plan|subcommands=-|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--observation[action=set;names=FILE;required=true;default=-;values=-;range=-];--output[action=set;names=FILE;required=true;default=-;values=-;range=-];--select[action=append;names=TARGET_ID;required=true;default=-;values=-;range=-]|constraints=plan_only,no_language,no_format,create_new,input_output_distinct
 devsweep clean preview|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--plan[action=set;names=FILE;required=true;default=-;values=-;range=-]|constraints=language_human,create_new,input_output_distinct
 devsweep clean execute|subcommands=-|options=--confirm[action=set_true;names=-;required=true;default=-;values=-;range=-];--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--plan[action=set;names=FILE;required=true;default=-;values=-;range=-];--preview-digest[action=set;names=DIGEST;required=true;default=-;values=-;range=-]|constraints=language_human,create_new,input_output_distinct,digest_confirm,no_prompt

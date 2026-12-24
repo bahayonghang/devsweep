@@ -2,12 +2,21 @@
 
 use std::fmt::Write;
 
-use devsweep_core::model::{CleanupIntent, ScanReport, ScanTotals};
+use devsweep_core::{
+    filesystem::project_root_key,
+    model::{
+        CleanupIntent, Evidence, ScanCoverageStatus, ScanReport, ScanTotals, Scope, UntrustedTarget,
+    },
+};
+use serde_json::{Value, json};
 
-use super::{ApplicationError, CleanScope, human_message, presentation};
+use super::{
+    ApplicationError, CleanScope, Cli, ExitClass, ResultFormat, human_message, presentation,
+};
+use crate::application::cli::CleanReviewCommand;
 use crate::i18n::{CatalogueError, Locale, format_binary_bytes, sanitize_terminal_data};
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default, serde::Serialize)]
 struct Summary {
     count: usize,
     recycle: usize,
@@ -17,6 +26,12 @@ struct Summary {
 }
 
 impl Summary {
+    fn record(&mut self, target: &UntrustedTarget) {
+        self.count_action(&target.intent);
+        self.totals
+            .record_size(target.estimated_bytes, target.size_complete);
+    }
+
     fn count_action(&mut self, intent: &CleanupIntent) {
         self.count += 1;
         match intent {
@@ -56,6 +71,234 @@ impl Summary {
     }
 }
 
+struct Page<'a> {
+    report: Summary,
+    matched: Summary,
+    rows: Vec<&'a UntrustedTarget>,
+}
+
+impl<'a> Page<'a> {
+    fn select(
+        report: &'a ScanReport,
+        command: &CleanReviewCommand,
+    ) -> Result<Self, ApplicationError> {
+        let mut all = Summary::default();
+        let mut matched = Summary::default();
+        let mut rows = Vec::new();
+        for target in &report.plan.targets {
+            all.record(target);
+            let position = if let Some(filter) = &command.project {
+                let Scope::Project { root } = &target.scope else {
+                    continue;
+                };
+                let owner = project_root_key(root).map_err(|error| {
+                    ApplicationError::failed("invalid_observation", error.to_string())
+                })?;
+                if owner != *filter {
+                    continue;
+                }
+                matched.record(target);
+                matched.count
+            } else {
+                all.count
+            };
+            // Compare the one-based position directly to avoid offset + limit overflow.
+            if position as u64 > command.offset && rows.len() < command.limit as usize {
+                rows.push(target);
+            }
+        }
+        if command.project.is_none() {
+            matched = all;
+        }
+        Ok(Self {
+            report: all,
+            matched,
+            rows,
+        })
+    }
+
+    fn json(&self, report: &ScanReport, command: &CleanReviewCommand) -> Value {
+        let health = &report.health;
+        let mut summary = json!(self.report);
+        summary["completeness"] = json!(health.completeness);
+        summary["coverage"] = json!((!health.coverage.is_empty()).then_some(&health.coverage));
+        summary["diagnostics"] = json!(health.diagnostics);
+        let mut page = json!({
+            "matched":self.matched, "offset":command.offset,
+            "limit":command.limit, "returned":self.rows.len(),
+        });
+        page["report"] = summary;
+        page["rows"] = self.rows.iter().map(|target| row_json(target)).collect();
+        page
+    }
+}
+
+fn row_json(target: &UntrustedTarget) -> Value {
+    let action = match target.intent {
+        CleanupIntent::TrashProjectArtifact { .. } => "recycle",
+        CleanupIntent::RunBuiltInAction { .. } => "command",
+        CleanupIntent::InspectOnly { .. } => "inspect_only",
+    };
+    let (bytes, confidence) = match (target.size_complete, target.estimated_bytes) {
+        (true, n) => (Some(n), "verified"),
+        (false, 0) => (None, "unknown"),
+        (false, n) => (Some(n), "lower_bound"),
+    };
+    let mut row = json!({
+        "id":target.id, "scope":target.scope, "path":target.path,
+        "rule_id":target.rule_id, "risk":target.risk, "action":action,
+        "estimated_bytes":bytes, "size_confidence":confidence,
+        "sizing_warnings":target.sizing_warnings,
+    });
+    row["evidence"] = target
+        .evidence
+        .iter()
+        .map(|fact| match fact {
+            // Historical reports can include command lines even in discovery evidence.
+            Evidence::OfficialCommand { .. } => json!({"type":"official_command"}),
+            Evidence::MarkerFile { .. }
+            | Evidence::KnownCacheDir { .. }
+            | Evidence::RuleMatched { .. }
+            | Evidence::ProjectOccupancy { .. }
+            | Evidence::UserConfigured => json!(fact),
+        })
+        .collect();
+    row
+}
+
+pub(super) fn run(
+    cli: &Cli,
+    command: &CleanReviewCommand,
+    locale: Locale,
+) -> Result<(), ApplicationError> {
+    let report = super::load_scan_report(&command.observation)?;
+    let page = Page::select(&report, command)?;
+    let complete = report.health.is_complete();
+    if cli.result_format() == ResultFormat::Human {
+        let mut text = presentation::clean::scan_report(locale, &report).map_err(render_error)?;
+        write!(text, "\n{}", human_message(locale, "clean.v1.review.whole")).unwrap();
+        page.report
+            .append(&mut text, locale)
+            .map_err(render_error)?;
+        append_coverage(&mut text, locale, &report);
+        write!(
+            text,
+            "\n{}",
+            human_message(locale, "clean.v1.review.matched")
+        )
+        .unwrap();
+        if let Some(project) = &command.project {
+            write!(text, ": {}", sanitize_terminal_data(project)).unwrap();
+        }
+        page.matched
+            .append(&mut text, locale)
+            .map_err(render_error)?;
+        let heading = presentation::render(
+            locale,
+            "clean.v1.review.page",
+            &[
+                ("offset", &command.offset.to_string()),
+                ("limit", &command.limit.to_string()),
+                ("returned", &page.rows.len().to_string()),
+            ],
+            None,
+        )
+        .map_err(render_error)?;
+        write!(text, "\n{heading}").unwrap();
+        if !page.rows.is_empty() {
+            write!(
+                text,
+                "\n{}",
+                human_message(locale, "clean.v1.detail.columns")
+            )
+            .unwrap();
+        }
+        for row in page.rows {
+            super::append_target(&mut text, locale, row);
+            append_evidence(&mut text, locale, row);
+        }
+        super::write_human(cli, &text)?;
+    } else {
+        super::write_envelope(
+            cli,
+            "clean.review",
+            if complete { "succeeded" } else { "partial" },
+            page.json(&report, command),
+        )?;
+    }
+    if !complete {
+        return Err(ApplicationError::after_output(
+            ExitClass::Partial,
+            "partial_scan",
+            human_message(locale, "clean.v1.scan.partial"),
+        ));
+    }
+    Ok(())
+}
+
+fn append_evidence(text: &mut String, locale: Locale, target: &UntrustedTarget) {
+    match &target.scope {
+        Scope::Global => write!(
+            text,
+            "\n  {}",
+            human_message(locale, "clean.v1.scope.global")
+        ),
+        Scope::Project { root } => write!(
+            text,
+            "\n  {}: {}",
+            human_message(locale, "clean.v1.review.project"),
+            sanitize_terminal_data(&root.to_string_lossy())
+        ),
+    }
+    .unwrap();
+    for fact in &target.evidence {
+        match fact {
+            Evidence::MarkerFile { path } => write!(
+                text,
+                "\n  {}: {}",
+                human_message(locale, "clean.v1.review.marker"),
+                sanitize_terminal_data(&path.to_string_lossy())
+            ),
+            Evidence::RuleMatched { rule_id } => write!(
+                text,
+                "\n  {}: {}",
+                human_message(locale, "clean.v1.review.rule"),
+                sanitize_terminal_data(rule_id)
+            ),
+            Evidence::KnownCacheDir { source, path } => write!(
+                text,
+                "\n  {}: {} | {}",
+                human_message(locale, "clean.v1.review.cache"),
+                sanitize_terminal_data(source),
+                sanitize_terminal_data(&path.to_string_lossy())
+            ),
+            Evidence::OfficialCommand { .. } => write!(
+                text,
+                "\n  {}",
+                human_message(locale, "clean.v1.review.probe")
+            ),
+            Evidence::UserConfigured => write!(
+                text,
+                "\n  {}",
+                human_message(locale, "clean.v1.review.configured")
+            ),
+            // The shared target line already explains the owner refusal.
+            Evidence::ProjectOccupancy { .. } => continue,
+        }
+        .unwrap();
+    }
+    for warning in &target.sizing_warnings {
+        write!(
+            text,
+            "\n  {} ({:?}): {}",
+            human_message(locale, "clean.v1.review.warning"),
+            warning.kind,
+            sanitize_terminal_data(&warning.detail)
+        )
+        .unwrap();
+    }
+}
+
 fn render_error(error: CatalogueError) -> ApplicationError {
     ApplicationError::failed("catalogue_render_failed", error.to_string())
 }
@@ -63,6 +306,7 @@ fn render_error(error: CatalogueError) -> ApplicationError {
 pub(super) fn scan_summary(
     locale: Locale,
     scope: CleanScope,
+    requested_roots: usize,
     report: &ScanReport,
 ) -> Result<String, ApplicationError> {
     let mut text = presentation::clean::scan_report(locale, report).map_err(render_error)?;
@@ -79,6 +323,35 @@ pub(super) fn scan_summary(
         human_message(locale, requested)
     )
     .unwrap();
+    if matches!(scope, CleanScope::Projects | CleanScope::All) {
+        write!(
+            text,
+            " | {}: {requested_roots}",
+            human_message(locale, "clean.v1.summary.roots")
+        )
+        .unwrap();
+    }
+    if !report.health.coverage.is_empty() {
+        let checked = report
+            .health
+            .coverage
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.status,
+                    ScanCoverageStatus::Complete | ScanCoverageStatus::Empty
+                )
+            })
+            .count();
+        let other = report.health.coverage.len() - checked;
+        write!(
+            text,
+            "\n{}: {checked} | {}: {other}",
+            human_message(locale, "clean.v1.coverage.complete"),
+            human_message(locale, "clean.v1.summary.other")
+        )
+        .unwrap();
+    }
     let mut summary = Summary {
         totals: report.health.totals,
         ..Summary::default()

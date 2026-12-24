@@ -40,6 +40,7 @@ pub(super) fn run(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
     match cli.command.as_ref() {
         Some(Command::Clean(group)) => match &group.command {
             CleanCommand::Scan(command) => run_scan(command, locale, cli),
+            CleanCommand::Review(command) => clean_review::run(cli, command, locale),
             CleanCommand::Plan(command) => run_plan(command, locale),
             CleanCommand::Preview(command) => run_preview(command, locale, cli),
             CleanCommand::Execute(command) => run_execute(command, locale, cli),
@@ -90,7 +91,7 @@ fn run_scan(command: &CleanScanCommand, locale: Locale, cli: &Cli) -> Result<(),
             .full_scan_report(&options, &mut progress)
             .map_err(|error| map_anyhow("scan_failed", error))?
     };
-    emit_scan(cli, locale, command.scope, &report)?;
+    emit_scan(cli, locale, command.scope, options.roots.len(), &report)?;
     if !report.health.is_complete() {
         return Err(ApplicationError::after_output(
             ExitClass::Partial,
@@ -361,11 +362,12 @@ fn emit_scan(
     cli: &Cli,
     locale: Locale,
     scope: CleanScope,
+    requested_roots: usize,
     report: &ScanReport,
 ) -> Result<(), ApplicationError> {
     match cli.result_format() {
         ResultFormat::Human => {
-            let mut text = clean_review::scan_summary(locale, scope, report)?;
+            let mut text = clean_review::scan_summary(locale, scope, requested_roots, report)?;
             text.push_str(&render_targets(locale, &report.plan));
             write_human(cli, &text)
         }

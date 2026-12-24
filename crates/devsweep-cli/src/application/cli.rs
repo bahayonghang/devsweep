@@ -98,6 +98,11 @@ pub(super) struct CommandGroup<T: clap::Subcommand> {
 pub(super) enum CleanCommand {
     /// Scan project and global cleanup targets.
     Scan(CleanScanCommand),
+    /// Review a saved Scan Report offline, without scanning or creating a plan.
+    #[command(
+        after_help = "Use the original scan, not this page, for clean plan. Input and output must differ.\nA partial report exits 5 even on an empty page.\n\nExample:\n  devsweep clean review --observation scan.json --offset 100 --limit 50"
+    )]
+    Review(CleanReviewCommand),
     /// Create a saved cleanup plan from an observation.
     Plan(CleanPlanCommand),
     /// Preview only the selected targets in a saved plan and calculate its live digest.
@@ -141,6 +146,24 @@ pub(super) enum CleanScope {
     Global,
     All,
     Downloads,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct CleanReviewCommand {
+    /// Saved Scan Report or clean.scan V1 envelope.
+    #[arg(long, value_name = "FILE", value_parser = parse_regular_path)]
+    pub(super) observation: PathBuf,
+    /// Match this exact absolute project root before paging (no global targets).
+    #[arg(long, value_name = "PATH", value_parser = parse_project_root)]
+    pub(super) project: Option<String>,
+    /// Skip this many matching rows in report order, starting at zero.
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    pub(super) offset: u64,
+    /// Maximum rows to return (1..1000).
+    #[arg(id = "review_limit", long = "limit", value_name = "N", value_parser = clap::value_parser!(u32).range(1..=1000), default_value_t = 100)]
+    pub(super) limit: u32,
+    #[command(flatten)]
+    pub(super) output: SnapshotOutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -1135,6 +1158,11 @@ impl Cli {
                         return Err("--rescan-target requires exactly one --root and a scope containing projects".to_string());
                     }
                 }
+                CleanCommand::Review(command) => {
+                    if let Some(output) = command.output.output.as_deref() {
+                        reject_same_path(&command.observation, output)?;
+                    }
+                }
                 CleanCommand::Plan(command) => {
                     reject_same_path(&command.observation, &command.output)?
                 }
@@ -1363,6 +1391,7 @@ impl Cli {
             Command::Completion { .. } => Some("completion"),
             Command::Clean(group) => Some(match &group.command {
                 CleanCommand::Scan(_) => "clean.scan",
+                CleanCommand::Review(_) => "clean.review",
                 CleanCommand::Plan(_) => "clean.plan",
                 CleanCommand::Preview(_) => "clean.preview",
                 CleanCommand::Execute(_) => "clean.execute",
@@ -1485,6 +1514,7 @@ impl Cli {
             None | Some(Command::Completion { .. }) => ResultFormat::Human,
             Some(Command::Clean(group)) => match &group.command {
                 CleanCommand::Scan(command) => command.output.format.into(),
+                CleanCommand::Review(command) => command.output.format.into(),
                 CleanCommand::Plan(_) => ResultFormat::PlanJson,
                 CleanCommand::Preview(command) => command.output.format.into(),
                 CleanCommand::Execute(command) => command.output.format.into(),
@@ -1606,6 +1636,13 @@ impl Cli {
             Command::Completion { .. } => None,
             Command::Clean(group) => match &group.command {
                 CleanCommand::Scan(command) => command.output.output.as_deref(),
+                // A validation error is itself a JSON result. Never write that error
+                // to a conflicting (possibly still absent) observation path.
+                CleanCommand::Review(command) => command
+                    .output
+                    .output
+                    .as_deref()
+                    .filter(|output| reject_same_path(&command.observation, output).is_ok()),
                 CleanCommand::Plan(command) => Some(command.output.as_path()),
                 CleanCommand::Preview(command) => command.output.output.as_deref(),
                 CleanCommand::Execute(command) => command.output.output.as_deref(),
@@ -1736,6 +1773,7 @@ impl Cli {
             Some(Command::Completion { .. }) => false,
             Some(Command::Clean(group)) => match &group.command {
                 CleanCommand::Scan(command) => command.output.format == SnapshotFormat::Human,
+                CleanCommand::Review(command) => command.output.format == SnapshotFormat::Human,
                 CleanCommand::Preview(command) => command.output.format == SnapshotFormat::Human,
                 CleanCommand::Execute(command) => command.output.format == SnapshotFormat::Human,
                 CleanCommand::Roots(group) | CleanCommand::Protect(group) => match &group.command {
@@ -2030,6 +2068,11 @@ pub(super) fn chinese_help_for(args: &[std::ffi::OsString]) -> Option<String> {
         help.push_str(constraint);
         help.push('\n');
     }
+    if path == ["clean", "review"] {
+        help.push_str(
+            "\n示例：\n  devsweep clean review --observation scan.json --offset 100 --limit 50\n",
+        );
+    }
     if path == ["clean", "preview"] {
         help.push_str(
             "\n预览不执行清理。请核对已核实字节数、部分测量下界和大小未知的目标数。\n\
@@ -2070,6 +2113,7 @@ fn chinese_command_description(path: &[String]) -> &'static str {
         "completion" => "将指定 Shell 的补全脚本写到标准输出。",
         "clean" => "检查和规划文件系统清理。",
         "clean scan" => "扫描项目与全局清理目标。",
+        "clean review" => "离线分页审阅已保存的扫描报告，不重新扫描或创建计划。",
         "clean plan" => "根据观察文档创建保存的清理计划。",
         "clean preview" => "只预览已保存计划中的已选目标，并计算实时摘要。",
         "clean execute" => "在明确确认后执行保存的清理计划。",
@@ -2176,6 +2220,9 @@ fn chinese_argument_description(id: &str) -> &'static str {
         "format" => "结果格式",
         "output" => "新建输出文件",
         "observation" => "保存的观察 JSON 文件",
+        "project" => "按报告中的项目根绝对路径精确匹配，排除全局项",
+        "offset" => "按报告顺序跳过的匹配行数，从零开始",
+        "review_limit" => "本页最多返回的行数",
         "select" => "按命令行顺序选择一个或多个稳定 ID",
         "plan" => "保存的版本化计划 JSON 文件",
         "preview_digest" => "实时预览输出的 sha256 摘要",
@@ -2239,7 +2286,9 @@ fn chinese_numeric_range(id: &str) -> Option<&'static str> {
         "process_limit" => Some("1..100"),
         "interval" => Some("1..60"),
         "duration_ms" => Some("1..43200000"),
-        "limit" | "child_limit" | "largest_limit" | "compare_limit" => Some("1..1000"),
+        "limit" | "child_limit" | "largest_limit" | "compare_limit" | "review_limit" => {
+            Some("1..1000")
+        }
         _ => None,
     }
 }
@@ -2248,6 +2297,10 @@ fn chinese_context_constraints(path: &[String]) -> &'static [&'static str] {
     match path.join(" ").as_str() {
         "" => &["直接运行 devsweep 仅在标准输入与标准输出都是 TTY 时打开 TUI。"],
         "clean scan" => &["--rescan-target 要求恰好一个 --root，且 scope 必须包含 projects。"],
+        "clean review" => &[
+            "先筛选再分页。部分报告即使当前页为空也退出 5。",
+            "输入与输出路径必须不同。clean plan 只接受原始扫描报告，不接受审阅页。",
+        ],
         "clean plan"
         | "software plan"
         | "optimize plan"
@@ -2356,6 +2409,10 @@ fn parse_enabled(value: &str) -> Result<bool, String> {
     }
 }
 
+fn parse_project_root(value: &str) -> Result<String, String> {
+    devsweep_core::filesystem::project_root_key(Path::new(value)).map_err(|error| error.to_string())
+}
+
 fn parse_regular_path(value: &str) -> Result<PathBuf, String> {
     if value == "-" {
         return Err("'-' is not a file sentinel; omit --output to use stdout".to_string());
@@ -2420,6 +2477,7 @@ mod tests {
         let digest = format!("sha256:{}", "a".repeat(64));
         let cases = vec![
             vec!["devsweep", "clean", "scan"],
+            vec!["devsweep", "clean", "review", "--observation", "o.json"],
             vec![
                 "devsweep",
                 "clean",
@@ -3372,6 +3430,9 @@ mod tests {
                 "completion" => "script_stdout,no_language",
                 "clean scan" => {
                     "language_human,create_new,rescan_single_project_root,root_saved_roots_conflict,downloads_known_folder"
+                }
+                "clean review" => {
+                    "language_human,create_new,input_output_distinct,exact_absolute_project,filter_before_paging"
                 }
                 "clean plan"
                 | "software plan"
