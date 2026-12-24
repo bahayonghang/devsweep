@@ -4617,6 +4617,9 @@ impl Session {
     /// the projection filters the user-visible relative path instead and hands
     /// the surviving ids to the shell table.
     fn reload_clean_ai_rows(&mut self) {
+        if !self.clean_ai.open() {
+            return;
+        }
         let memory = &mut self.shell.memories[Mode::Clean.index()];
         let anchor = memory.take_anchor();
         memory.row_set_installs += 1;
@@ -4763,10 +4766,14 @@ impl Session {
         }
     }
 
-    /// Loads Clean rows from the saved project scan roots with the shared
-    /// report pipeline. Empty roots ask for the first-use root setup instead.
+    /// F9 belongs to the ordinary Clean page, not an overlay or the AI review.
     pub fn request_project_rows(&mut self) -> bool {
-        self.request_project_scan()
+        self.shell.mode() == Mode::Clean
+            && self.shell.surface() == Surface::Mode
+            && !self.shell.menu_open()
+            && !self.shell.screen_covered()
+            && !self.clean_ai.open()
+            && self.request_project_scan()
     }
 
     fn request_project_scan(&mut self) -> bool {
@@ -4883,12 +4890,19 @@ impl Session {
     }
 
     fn reset_clean_row_view(&mut self) {
+        if self.clean_ai.open() {
+            return;
+        }
         self.shell.clear_row_selection(Mode::Clean);
         self.shell.set_row_query(Mode::Clean, "");
         self.refresh_clean_row_ids();
     }
 
     fn refresh_clean_row_ids(&mut self) {
+        // The two workbenches retain their own results but share one row window.
+        if self.clean_ai.open() {
+            return;
+        }
         let ids = match self.clean.execution() {
             Some(execution) => execution
                 .groups
@@ -8285,6 +8299,34 @@ mod tests {
     }
 
     #[test]
+    fn project_shortcut_only_scans_from_the_foreground_clean_page() {
+        let root = isolated_pytest_project();
+        let mut session = Session::unbacked();
+        session.set_scan_roots(vec![root.display().to_string()]);
+        session.toggle_menu();
+        assert!(!session.request_project_rows());
+        session.toggle_menu();
+        session.open_settings();
+        assert!(!session.request_project_rows());
+        session.apply_key(NavKey::Escape);
+        session.begin_clean_screen();
+        assert!(!session.request_project_rows());
+        session.apply_key(NavKey::Escape);
+        session.show_mode(Mode::Status);
+        assert!(!session.request_project_rows());
+        assert_eq!(session.shell().activity(), Activity::Idle);
+
+        session.show_mode(Mode::Clean);
+        assert!(session.request_project_rows());
+        session.show_mode(Mode::Status);
+        assert!(drain_until_idle(&mut session) > 0);
+        assert!(session.shell().visible_row_ids(Mode::Status).is_empty());
+        session.show_mode(Mode::Clean);
+        assert!(!session.shell().visible_row_ids(Mode::Clean).is_empty());
+        cleanup(&root);
+    }
+
+    #[test]
     fn page_navigation_in_ai_keeps_the_path_match_and_rejects_sensitive_rows() {
         use crate::clean_ai::{AiCategory, isolated_ai_review_home};
         let home = isolated_ai_review_home();
@@ -8293,13 +8335,20 @@ mod tests {
             fs::create_dir(&dir).unwrap();
             fs::write(dir.join("data.bin"), b"test").unwrap();
         }
+        let root = isolated_pytest_project();
         let mut session = Session::unbacked();
+        session.set_scan_roots(vec![root.display().to_string()]);
         assert!(session.clean_ai_open());
         assert!(session.clean_ai_scan_home(home.clone()));
         assert!(drain_until_idle(&mut session) > 0);
         let ids = session.clean_ai().active_row_ids().to_vec();
         assert_eq!(ids.len(), 100);
         assert!(session.scroll_rows(48));
+        let started = session.request_project_rows();
+        drain_until_idle(&mut session);
+        cleanup(&root);
+        assert_eq!(session.shell().row_page(Mode::Clean).range(), 48..96);
+        assert!(!started, "F9 must not dispatch a project scan in AI review");
         assert_eq!(session.shell().visible_row_ids(Mode::Clean), &ids[48..96]);
         let id = ids[48..96]
             .iter()
