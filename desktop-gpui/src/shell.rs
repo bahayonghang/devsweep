@@ -2023,7 +2023,9 @@ impl Session {
                 }
                 self.diagnostics_job = None;
                 if self.shell.surface() != Surface::Diagnostics {
-                    return false;
+                    // The shell still needs to clear its busy indicator after Back.
+                    self.diagnostics_failure = None;
+                    return true;
                 }
                 if report.is_none() && self.diagnostics_failure.is_none() {
                     self.diagnostics_failure = Some(workers::Fault::Interrupted);

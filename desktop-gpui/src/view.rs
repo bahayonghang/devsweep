@@ -1321,6 +1321,7 @@ impl ShellView {
                     .border_1()
                     .border_color(ui::NO_EDGE)
                     .keyboard_focus(t)
+                    .track_focus(&self.support.menu_items[index])
                     .when(highlighted, |row| row.bg(t.control_fill.color()))
                     .when(!highlighted, |row| row.hover(move |s| s.bg(hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2946,7 +2947,11 @@ pub fn run(session: Session) {
                             .detach();
                             cx.on_focus_lost(window, |this, window, cx| {
                                 if window.focused(cx).is_none() {
-                                    window.focus(&this.focus_handle, cx);
+                                    if this.session.shell().surface() == Surface::Mode {
+                                        window.focus(&this.focus_handle, cx);
+                                    } else {
+                                        window.focus(&this.support.back, cx);
+                                    }
                                 }
                             })
                             .detach();
