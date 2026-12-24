@@ -107,8 +107,12 @@ explicitly adds cleanup support.
 - [Action output](https://github.com/bahayonghang/devsweep/issues/39): after
   decoding all CLI inputs (including the Software leftover plan and inventory)
   and before mutation, execution audit or external dispatch,
-  call `preflight_action_output`. Inspect the leaf without following symlinks
-  and require an inspectable parent directory. Do not reserve an empty file.
+  call `preflight_action_output` or `preflight_action_files` for plan-dependent
+  paths. Inspect the leaf without following symlinks and require an inspectable
+  parent directory. Do not reserve an empty file. Refuse results inside selected
+  cleanup paths, not unselected targets or siblings. Resolve existing parent
+  aliases and compare missing names by component, including canonical Unicode
+  equivalence on macOS but not Windows or Linux.
   Check stdout only without a named destination. Windows can detect an already
   closed pipe and stop before dispatch with exit 0; other platforms detect
   closure at write time only.

@@ -42,6 +42,14 @@ impl ProposedFile {
         Ok(Self(normalize_path_for_compare(&absolute)))
     }
 
+    /// Moving the source would take the result path or one of its parents.
+    pub(crate) fn is_within(&self, source: &std::path::Path) -> bool {
+        match Self::new(source) {
+            Ok(source) => source.conflicts_on(&self.0, std::env::consts::OS),
+            Err(_) => true,
+        }
+    }
+
     /// A destination may need this name for itself or as a directory.
     pub fn conflicts_with(&self, destination: &std::path::Path) -> bool {
         // Match new()'s Win32 resolution before canonicalization strips verbatim

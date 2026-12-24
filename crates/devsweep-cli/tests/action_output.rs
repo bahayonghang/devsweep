@@ -365,6 +365,65 @@ fn clean_execute_reserves_its_journal_lock_and_required_directories() {
     assert_eq!(fs::read(cache.join("keep")).unwrap(), b"fixture");
 }
 
+#[test]
+fn clean_execute_keeps_results_outside_selected_sources_only() {
+    let dir = isolated();
+    let home = dir.path();
+    let project = home.join("project");
+    let selected = project.join("node_modules");
+    let nested = selected.join("pkg");
+    let sibling = project.join("node_modules-old");
+    let unselected = project.join(".pytest_cache");
+    for path in [&nested, &sibling, &unselected] {
+        fs::create_dir_all(path).unwrap();
+    }
+    fs::write(project.join("package.json"), "{}").unwrap();
+    fs::write(project.join("pyproject.toml"), "").unwrap();
+    let keep = nested.join("keep");
+    fs::write(&keep, b"fixture").unwrap();
+    let link = sibling.join("linked");
+    fs::hard_link(&keep, &link).unwrap();
+    let scan = cli(home)
+        .args(["clean", "scan", "--scope", "projects", "--root"])
+        .arg(&project)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    let mut doc: Value = serde_json::from_slice(&scan.stdout).unwrap();
+    let plan = &mut doc["data"]["plan"];
+    let targets = plan["targets"].as_array_mut().unwrap();
+    assert_eq!(targets.len(), 2, "{targets:?}");
+    for target in targets {
+        target["selected_by_default"] = (target["rule_id"] == "node.node_modules").into();
+    }
+    fs::write(home.join("plan"), serde_json::to_vec(plan).unwrap()).unwrap();
+    let execute = || unconfirmed_digest_action(home, "clean execute");
+    refuses_action_file(&mut execute(), &selected.join("result"));
+    refuses_action_file(execute().args(["--format", "json"]), &nested.join("result"));
+    #[cfg(windows)]
+    refuses_action_file(&mut execute(), Path::new("project/NODE_MODULES/pkg/result"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&nested, home.join("alias")).unwrap();
+        refuses_action_file(&mut execute(), Path::new("alias/result"));
+    }
+    for existing in [&selected, &keep, &link] {
+        let out = execute().arg("--output").arg(existing).output().unwrap();
+        assert_eq!(out.status.code(), Some(6), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("output_exists"));
+    }
+    for other in [sibling, unselected] {
+        let output = other.join("result");
+        let out = execute().arg("--output").arg(&output).output().unwrap();
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("stale_confirmation"));
+        assert!(!output.exists());
+    }
+    assert_eq!(fs::read(&keep).unwrap(), b"fixture");
+    assert_eq!(fs::read(&link).unwrap(), b"fixture");
+    assert!(!home.join("DevSweep/audit").exists());
+}
+
 // Never supply a matching digest, even when testing preflight on a valid plan.
 fn unconfirmed_digest_action(home: &Path, args: &str) -> Command {
     let mut cmd = cli(home);

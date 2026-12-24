@@ -59,6 +59,11 @@ take precedence. For example, passing the same new path to `--backup` and
 On macOS, a new backup and result name that differ only in Unicode
 composition (such as `é` versus `e` plus a combining accent) also conflict.
 
+For `clean execute`, save results outside the selected cleanup paths. For
+example, when moving `.pytest_cache`, choose a file beside it, not
+`.pytest_cache/result.json`. A directory alias does not bypass this check.
+Unselected targets do not block output.
+
 `software leftovers execute` reads both the plan and `--inventory` first.
 A missing or malformed inventory still exits 6 if the stdout reader has closed.
 
