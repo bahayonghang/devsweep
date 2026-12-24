@@ -157,6 +157,57 @@ fn configuration_edits_do_not_change_the_list_or_append_audit_on_refusal() {
     }
 }
 
+fn leftover_plan() -> Value {
+    json!({"version":1,"software_id":"fixture",
+        "identity":{"source":"msix","package_full_name":"Example_1.0.0.0_x64__publisher"},
+        "uninstall_operation_id":"fixture","selected_candidate_ids":["fixture"]})
+}
+
+#[test]
+fn leftover_preflight_follows_confirmation_and_plan_but_precedes_inventory_lookup() {
+    let dir = isolated();
+    let home = dir.path();
+    let digest = format!("sha256:{}", "0".repeat(64));
+    let action = || {
+        let mut cmd = cli(home);
+        cmd.args([
+            "software",
+            "leftovers",
+            "execute",
+            "--inventory",
+            "missing",
+            "--plan",
+            "plan",
+            "--preview-digest",
+            &digest,
+        ]);
+        cmd
+    };
+    let plan = home.join("plan");
+    fs::write(&plan, serde_json::to_vec(&leftover_plan()).unwrap()).unwrap();
+    let unauthorized = action().args(["--output", "new"]).output().unwrap();
+    assert_eq!(unauthorized.status.code(), Some(2));
+    assert!(!home.join("new").exists());
+
+    let confirmed = || {
+        let mut cmd = action();
+        cmd.arg("--confirm");
+        cmd
+    };
+    let missing = confirmed().args(["--output", "new"]).output().unwrap();
+    assert_eq!(missing.status.code(), Some(6));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("inventory_read_failed"));
+    assert!(!home.join("new").exists());
+    refused_outputs(home, confirmed);
+
+    fs::write(&plan, b"{").unwrap();
+    let invalid = confirmed().args(["--output", "existing"]).output().unwrap();
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid_plan"));
+    assert_eq!(fs::read(home.join("existing")).unwrap(), b"\0sentinel\xff");
+    assert!(!home.join("DevSweep/audit").exists());
+}
+
 #[test]
 fn action_inputs_are_decoded_before_preflight_but_no_executor_or_audit_starts() {
     use devsweep_core::optimize::{MaintenancePlanV2, plan_operation};
@@ -223,9 +274,7 @@ fn action_inputs_are_decoded_before_preflight_but_no_executor_or_audit_starts() 
         ),
         (
             "software leftovers execute --inventory inventory",
-            json!({"version":1,"software_id":"fixture",
-            "identity":{"source":"msix","package_full_name":"Example_1.0.0.0_x64__publisher"},
-            "uninstall_operation_id":"fixture","selected_candidate_ids":["fixture"]}),
+            leftover_plan(),
         ),
         (
             "software leftovers registry-execute --key DevSweepResidue --backup backup",

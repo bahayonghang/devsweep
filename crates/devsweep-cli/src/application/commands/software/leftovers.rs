@@ -78,8 +78,8 @@ pub(super) fn run_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    let inventory = super::inventory::load_inventory(&command.inventory)?;
     preflight_action_output(cli.output_path())?;
+    let inventory = super::inventory::load_inventory(&command.inventory)?;
     let report = execute_software_leftover_plan(
         &inventory,
         &plan,
