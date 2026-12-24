@@ -366,6 +366,9 @@ fn load_scan_report(path: &Path) -> Result<ScanReport, ApplicationError> {
     let mut totals = devsweep_core::model::ScanTotals::default();
     for target in &report.plan.targets {
         let id = target.id.as_str();
+        if id.trim().is_empty() {
+            return Err(invalid("cleanup target id must not be empty"));
+        }
         if !ids.insert(id) {
             return Err(ApplicationError::failed(
                 "ambiguous_target",

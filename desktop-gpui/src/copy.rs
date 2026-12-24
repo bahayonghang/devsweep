@@ -2296,33 +2296,185 @@ pub fn software_empty_status(locale: Locale) -> &'static str {
     pick(locale, "No entries", "没有条目")
 }
 
-/// Display name of one Optimize catalogue id. Unknown ids show the id.
+/// Presentation only. A task's impact or guidance never grants permission to run it.
+pub(crate) struct OptimizeTask<'a> {
+    pub title: &'a str,
+    pub detail: &'static str,
+    pub confirm: Option<&'static str>,
+    pub destructive: bool,
+}
+
 #[must_use]
-pub fn optimize_task_title(locale: Locale, id: &str) -> String {
-    let (en, zh) = match id {
-        "dns.flush" => ("Flush DNS cache", "刷新 DNS 缓存"),
-        "settings.storage_recommendations" => ("Storage recommendations", "存储建议"),
-        "settings.search" => ("Search indexing settings", "搜索索引设置"),
-        "settings.energy_recommendations" => ("Energy recommendations", "节能建议"),
-        "guidance.drive_optimize" => ("Optimize drives", "优化驱动器"),
-        "guidance.system_integrity" => ("System file integrity", "系统文件完整性"),
-        "guidance.filesystem_check" => ("File system check", "文件系统检查"),
-        "guidance.network_reset" => ("Network reset", "网络重置"),
-        "maintenance.retrim" => ("Retrim SSD volumes", "SSD 重新修剪"),
-        "maintenance.clock_probe" => ("Check clock offset", "检查时钟偏差"),
-        "maintenance.clock_sync" => ("Resync system clock", "重新同步系统时钟"),
-        "maintenance.image_scan" => ("Scan Windows image", "扫描 Windows 映像"),
-        "maintenance.image_repair" => ("Repair Windows image", "修复 Windows 映像"),
-        "maintenance.dead_startup" => ("Broken startup entries", "失效的启动项"),
-        "maintenance.windows_updates" => ("Cached Windows updates", "Windows 本机更新"),
-        "maintenance.disk_health" => ("Disk health", "磁盘健康"),
-        "maintenance.update_cache" => ("Windows Update cache", "Windows 更新缓存"),
-        "maintenance.icon_cache" => ("Icon cache", "图标缓存"),
-        "maintenance.search" => ("Rebuild search index", "重建搜索索引"),
-        "maintenance.winget_repair" => ("Repair winget sources", "修复 winget 源"),
-        other => return other.to_string(),
+pub(crate) fn optimize_task(locale: Locale, id: &str) -> OptimizeTask<'_> {
+    let text = |en, zh| pick(locale, en, zh);
+    let info = |title, detail| OptimizeTask {
+        title,
+        detail,
+        confirm: None,
+        destructive: false,
     };
-    pick(locale, en, zh).to_string()
+    let run = |title, confirm, detail| OptimizeTask {
+        confirm: Some(confirm),
+        ..info(title, detail)
+    };
+    let settings = |title, confirm| {
+        run(
+            title,
+            confirm,
+            text(
+                "Only opens Windows Settings. You decide what to change there.",
+                "仅打开 Windows 设置，是否更改由你决定。",
+            ),
+        )
+    };
+    match id {
+        "dns.flush" => {
+            let title = text("Flush DNS cache", "刷新 DNS 缓存");
+            run(
+                title,
+                title,
+                text(
+                    "Clears cached DNS answers. The next lookup may be slower.",
+                    "清空 DNS 缓存，下次查询可能较慢。",
+                ),
+            )
+        }
+        "settings.storage_recommendations" => settings(
+            text("Storage recommendations", "存储建议"),
+            text("Open storage settings", "打开存储设置"),
+        ),
+        "settings.search" => settings(
+            text("Search indexing settings", "搜索索引设置"),
+            text("Open search settings", "打开搜索设置"),
+        ),
+        "settings.energy_recommendations" => settings(
+            text("Energy recommendations", "节能建议"),
+            text("Open energy settings", "打开节能设置"),
+        ),
+        "guidance.drive_optimize" => info(
+            text("Optimize drives", "优化驱动器"),
+            text(
+                "Review the drive type and schedule in Windows Optimize Drives.",
+                "在 Windows 的“优化驱动器”中核对介质类型和计划。",
+            ),
+        ),
+        "guidance.system_integrity" => info(
+            text("System file integrity", "系统文件完整性"),
+            text(
+                "Check Windows Security for device health warnings before considering repairs.",
+                "先在 Windows 安全中心检查设备运行状况警告，再决定是否修复。",
+            ),
+        ),
+        "guidance.filesystem_check" => info(
+            text("File system check", "文件系统检查"),
+            text(
+                "Back up your files and review Error checking under drive Properties → Tools.",
+                "先备份文件，再到驱动器“属性 → 工具”检查错误。",
+            ),
+        ),
+        "guidance.network_reset" => info(
+            text("Network reset", "网络重置"),
+            text(
+                "Save VPN and adapter settings before considering a reset in Advanced network settings.",
+                "先保存 VPN 与适配器配置，再到高级网络设置中考虑是否重置。",
+            ),
+        ),
+        "maintenance.retrim" => run(
+            text("Retrim SSD volumes", "SSD 重新修剪"),
+            text("Retrim SSDs", "重新修剪 SSD"),
+            text(
+                "Administrator · Retrims eligible SSDs. This cannot be undone.",
+                "需要管理员权限。重新修剪符合条件的 SSD，无法撤销。",
+            ),
+        ),
+        "maintenance.clock_probe" => {
+            let title = text("Check clock offset", "检查时钟偏差");
+            run(
+                title,
+                title,
+                text(
+                    "Sends three requests to time.windows.com without setting the clock.",
+                    "向 time.windows.com 请求三次采样，不更改时钟。",
+                ),
+            )
+        }
+        "maintenance.clock_sync" => run(
+            text("Resync system clock", "重新同步系统时钟"),
+            text("Resync clock", "重新同步时钟"),
+            text(
+                "Administrator · Clock changes can affect time-sensitive apps.",
+                "需要管理员权限。校时可能影响依赖系统时间的应用。",
+            ),
+        ),
+        "maintenance.image_scan" => {
+            let title = text("Scan Windows image", "扫描 Windows 映像");
+            run(
+                title,
+                title,
+                text(
+                    "Administrator · Scans the Windows image without repairing it.",
+                    "需要管理员权限。扫描 Windows 映像，不执行修复。",
+                ),
+            )
+        }
+        "maintenance.image_repair" => {
+            let title = text("Repair Windows image", "修复 Windows 映像");
+            run(
+                title,
+                title,
+                text(
+                    "Administrator · Repairs a verified repairable Windows image. No rollback.",
+                    "需要管理员权限。修复已证实可修复的 Windows 映像，无法回退。",
+                ),
+            )
+        }
+        "maintenance.dead_startup" => OptimizeTask {
+            title: text("Broken startup entries", "失效的启动项"),
+            detail: text(
+                "Administrator · Backs up and removes startup entries with missing targets. No automatic undo.",
+                "需要管理员权限。备份并移除目标已丢失的启动项，不会自动恢复。",
+            ),
+            confirm: Some(text("Remove broken entries", "移除失效启动项")),
+            destructive: true,
+        },
+        "maintenance.windows_updates" => info(
+            text("Cached Windows updates", "Windows 本机更新"),
+            optimize_class_label(locale, "observe"),
+        ),
+        "maintenance.disk_health" => info(
+            text("Disk health", "磁盘健康"),
+            optimize_class_label(locale, "observe"),
+        ),
+        "maintenance.update_cache" => info(
+            text("Windows Update cache", "Windows 更新缓存"),
+            text(
+                "Review Windows Update troubleshooting. Removing cached files permanently is not supported.",
+                "查看 Windows 更新疑难解答。不支持永久删除缓存。",
+            ),
+        ),
+        "maintenance.icon_cache" => info(
+            text("Icon cache", "图标缓存"),
+            text(
+                "Save your work before signing out to refresh icons. DevSweep does not stop Explorer.",
+                "保存工作后可注销以刷新图标。DevSweep 不会结束资源管理器。",
+            ),
+        ),
+        "maintenance.search" => info(
+            text("Rebuild search index", "重建搜索索引"),
+            text(
+                "Review the indexed locations in Windows Search before rebuilding the index.",
+                "重建索引前，先在 Windows 搜索中核对索引位置。",
+            ),
+        ),
+        "maintenance.winget_repair" => info(
+            text("Repair winget sources", "修复 winget 源"),
+            text(
+                "Check the winget source list before changing any source.",
+                "修改前请先核对 winget 源列表。",
+            ),
+        ),
+        _ => info(id, text("Impact unknown.", "影响未知。")),
+    }
 }
 
 /// One-line explanation of one Optimize action class.
@@ -2722,6 +2874,38 @@ mod tests {
             status_live_line(Locale::En, StatusLiveState::Live, 1, 12, 60),
             "Live, every 1 s · 12 of 60 samples in the trends"
         );
+    }
+
+    #[test]
+    fn optimize_impact_does_not_describe_unknown_or_guidance_ids_as_settings() {
+        use devsweep_core::optimize::{MaintenanceActionClass, published_entries};
+
+        for locale in [Locale::En, Locale::ZhCn] {
+            let settings = optimize_task(locale, "settings.search");
+            let unknown = optimize_task(locale, "maintenance.future");
+            assert_eq!(unknown.title, "maintenance.future");
+            assert_ne!(unknown.detail, settings.detail);
+            assert!(unknown.confirm.is_none());
+            for entry in published_entries() {
+                let task = optimize_task(locale, entry.id);
+                assert_ne!(task.title, entry.id);
+                assert_eq!(
+                    task.detail == settings.detail,
+                    entry.action_class == MaintenanceActionClass::SettingsHandoff,
+                    "{}",
+                    entry.id
+                );
+                assert_eq!(
+                    task.confirm.is_some(),
+                    matches!(
+                        entry.action_class,
+                        MaintenanceActionClass::Execute | MaintenanceActionClass::SettingsHandoff
+                    ),
+                    "{}",
+                    entry.id
+                );
+            }
+        }
     }
 
     #[test]

@@ -23,20 +23,31 @@ pub(super) struct ProjectTotals {
 pub(super) struct Footprints {
     index: FootprintIndex,
     positions: Vec<usize>,
+    pub(super) capacity: CleanCapacity,
+    overlaps: bool,
+}
+
+fn observed_path<'a>(row: &'a CleanRow, plan: Option<&'a UntrustedPlan>) -> Option<&'a Path> {
+    match row.target(plan) {
+        Some(target) => target.path.as_deref(),
+        None => row.path.as_deref().map(Path::new),
+    }
 }
 
 impl Footprints {
     pub fn index(rows: &[CleanRow], plan: Option<&UntrustedPlan>) -> (Self, ProjectTotals) {
         // Use original paths when present, not their lossy display strings.
-        let target = |i: usize| {
-            plan.and_then(|plan| plan.targets.get(i))
-                .filter(|target| target.id.as_str() == rows[i].id)
-        };
-        let paths = rows.iter().enumerate().map(|(i, row)| match target(i) {
-            Some(target) => target.path.as_deref(),
-            None => row.path.as_deref().map(Path::new),
-        });
+        let paths = rows.iter().map(|row| observed_path(row, plan));
         let index = FootprintIndex::new(paths);
+        let mut capacity = CleanCapacity::default();
+        let mut count = 0;
+        index.measure(
+            |i| Some((rows[i].bytes, rows[i].size_complete)),
+            |_, bytes, complete| {
+                capacity.add(bytes, complete);
+                count += 1;
+            },
+        );
         let mut totals = ProjectTotals::default();
         for row in rows {
             if let CleanRowScope::Project { root } = &row.scope
@@ -48,7 +59,7 @@ impl Footprints {
         if !totals.owned.is_empty() {
             index.projects(
                 |i| {
-                    if let Some(target) = target(i) {
+                    if let Some(target) = rows[i].target(plan) {
                         return ProjectObservation::from(target);
                     }
                     let row = &rows[i];
@@ -81,6 +92,8 @@ impl Footprints {
         let footprints = Self {
             index,
             positions: (0..rows.len()).collect(),
+            capacity,
+            overlaps: count < rows.len(),
         };
         (footprints, totals)
     }
@@ -119,6 +132,58 @@ impl Footprints {
             },
             |i, bytes, complete| groups[outcomes[&i].0].moved.add(bytes, complete),
         );
+    }
+}
+
+impl CleanWorkbench {
+    pub(super) fn measure_categories(&mut self, blocked: &BTreeSet<String>) {
+        let recommended = |row: &CleanRow| row.selected_by_default && !blocked.contains(&row.id);
+        self.recommended = CleanCapacity::default();
+        self.footprints
+            .measure(&self.rows, recommended, |_, bytes, complete| {
+                self.recommended.add(bytes, complete)
+            });
+        if let [group] = self.groups.as_mut_slice() {
+            group.capacity = self.footprints.capacity;
+            group.recommended = self.recommended;
+            return;
+        }
+
+        // Category footprints can overlap each other. Only index each group's
+        // own members, and skip that work entirely for disjoint reports.
+        for group in &mut self.groups {
+            let row = |id: &String| &self.rows[self.row_index[id]];
+            if !self.footprints.overlaps || group.ids.len() == 1 {
+                for item in group.ids.iter().map(row) {
+                    group.capacity.add(item.bytes, item.size_complete);
+                    if recommended(item) {
+                        group.recommended.add(item.bytes, item.size_complete);
+                    }
+                }
+                continue;
+            }
+
+            let paths = group
+                .ids
+                .iter()
+                .map(|id| observed_path(row(id), self.plan.as_deref()));
+            let index = FootprintIndex::new(paths);
+            let member = |i: usize| row(&group.ids[i]);
+            index.measure(
+                |i| {
+                    let item = member(i);
+                    Some((item.bytes, item.size_complete))
+                },
+                |_, bytes, complete| group.capacity.add(bytes, complete),
+            );
+            index.measure(
+                |i| {
+                    let item = member(i);
+                    recommended(item).then_some((item.bytes, item.size_complete))
+                },
+                |_, bytes, complete| group.recommended.add(bytes, complete),
+            );
+        }
     }
 }
 
