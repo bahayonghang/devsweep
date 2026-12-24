@@ -9,7 +9,7 @@ use devsweep_core::software::{
     SoftwareRegistryResiduePreviewV1, SoftwareRegistryResidueReportV1,
     SoftwareRegistryResidueRestorePlanV1, SoftwareRegistryResidueRestorePreviewV1,
     discover_software_leftovers, execute_registry_residue, execute_registry_residue_restore,
-    execute_software_leftover_plan, plan_registry_residue, plan_registry_residue_restore,
+    execute_software_leftover_plan_with_output, plan_registry_residue, plan_registry_residue_restore,
     plan_software_leftovers, preview_registry_residue, preview_registry_residue_restore,
     preview_software_leftover_plan,
 };
@@ -81,16 +81,19 @@ pub(super) fn run_execute(
     let inventory = super::inventory::load_inventory(&command.inventory);
     // A named file conflict is still an error. A closed pipe, in contrast,
     // would turn an invalid inventory into a successful no-op.
-    if inventory.is_ok() || cli.output_path().is_some() {
-        preflight_action_output(cli)?;
-    }
+    let output = if inventory.is_ok() || cli.output_path().is_some() {
+        preflight_action_output(cli)?
+    } else {
+        None
+    };
     let inventory = inventory?;
-    let report = execute_software_leftover_plan(
+    let report = execute_software_leftover_plan_with_output(
         &inventory,
         &plan,
         &command.preview_digest,
         command.confirm,
         None,
+        output.as_ref(),
     )
     .map_err(map_error)?;
     emit_execute(cli, locale, &report)?;
