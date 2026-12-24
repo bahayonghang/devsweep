@@ -10,6 +10,7 @@ pub(super) struct Paging {
     pub(super) request_focus: bool,
     pub(super) page: gpui::ScrollHandle,
     pub(super) rows: gpui::ScrollHandle,
+    pub(super) review: host_review::EvidenceScroll,
 }
 
 pub(super) enum FocusTarget {
@@ -39,7 +40,7 @@ fn reveal_delta(viewport: Bounds<gpui::Pixels>, bounds: Bounds<gpui::Pixels>) ->
     }
 }
 
-fn reveal(scroll: &gpui::ScrollHandle, bounds: Bounds<gpui::Pixels>) -> gpui::Pixels {
+pub(super) fn reveal(scroll: &gpui::ScrollHandle, bounds: Bounds<gpui::Pixels>) -> gpui::Pixels {
     let delta = reveal_delta(scroll.bounds(), bounds);
     let mut offset = scroll.offset();
     let old = offset.y;

@@ -93,6 +93,93 @@ impl Intent {
         }
     }
 
+    fn evidence(&self, locale: Locale, lines: &mut Vec<String>) {
+        let pick = |en, zh| copy::pick(locale, en, zh);
+        let (source, risk) = match self {
+            Self::Leftovers(row) => (
+                format!("{} · {}", row.name, row.operation),
+                pick(
+                    "This directory may contain personal files. Check its entire contents before recycling.",
+                    "此目录可能包含个人文件，移入回收站前请核对全部内容。",
+                ),
+            ),
+            Self::Uninstall(row) if row.is_steam() => (
+                format!("Steam · {}", row.identity_label()),
+                pick(
+                    "Steam handles removal. Uninstalling may delete local data.",
+                    "由 Steam 处理卸载，卸载可能删除本机数据。",
+                ),
+            ),
+            Self::Uninstall(row) => (
+                format!("Windows · {}", row.identity_label()),
+                pick(
+                    "Windows will remove this app for the current user. This action cannot be undone.",
+                    "Windows 将为当前用户卸载此应用，无法撤销。",
+                ),
+            ),
+            Self::Process { pid, .. } => (
+                format!("Windows · PID {pid}"),
+                pick(
+                    status::PROCESS_TERMINATION_DATA_LOSS_TEXT,
+                    "结束此进程可能丢失未保存的工作和内存中的数据。",
+                ),
+            ),
+            Self::KeepAwake { enabled } => (
+                pick("Windows power request", "Windows 电源请求").into(),
+                if *enabled {
+                    pick(
+                        "Prevents idle sleep and can drain the battery.",
+                        "阻止空闲休眠，可能加快电量消耗。",
+                    )
+                } else {
+                    pick(
+                        "Idle sleep may interrupt work.",
+                        "恢复空闲休眠后可能中断任务。",
+                    )
+                },
+            ),
+            Self::Startup {
+                source,
+                id,
+                enabled,
+                ..
+            } => (
+                match source {
+                    StartupSource::Host => format!("Windows · {id}"),
+                    StartupSource::Hive(path) => format!("{} · {id}", path.display()),
+                },
+                if *enabled {
+                    pick(
+                        "This program can start at sign-in.",
+                        "此程序可在登录时启动。",
+                    )
+                } else {
+                    pick(
+                        "This program may stop starting at sign-in.",
+                        "此程序可能不再随登录启动。",
+                    )
+                },
+            ),
+            Self::Update { .. } | Self::UpdateBatch { .. } => (
+                match self {
+                    Self::Update { row } => format!("{} · {}", row.source, row.id),
+                    _ => "winget".into(),
+                },
+                pick(
+                    "Installers may restart apps. DevSweep cannot roll back an update.",
+                    "安装程序可能重启应用，DevSweep 无法回退更新。",
+                ),
+            ),
+        };
+        lines.push(format!(
+            "{}: {}",
+            pick("Target", "对象"),
+            self.label(locale)
+        ));
+        lines.push(format!("{}: {source}", pick("Source", "来源")));
+        lines.push(format!("{}: {risk}", pick("Risk", "风险")));
+    }
+
     pub fn label(&self, locale: Locale) -> String {
         match self {
             Self::Leftovers(row) => row.label(locale),
@@ -780,6 +867,13 @@ impl HostReview {
         if self.generation != generation || self.phase != Phase::Preparing {
             return false;
         }
+        let result = result.and_then(|items| {
+            if items.iter().map(|item| &item.intent).eq(&self.intents) {
+                Ok(items)
+            } else {
+                Err("invalid_preview".into())
+            }
+        });
         match result {
             Ok(prepared) if matches!(prepared.as_slice(), [Prepared { intent: Intent::Leftovers(Leftovers { candidate: None, .. }), plan: Plan::LeftoverChoices { .. }, digest }] if digest.is_empty()) =>
             {
@@ -866,7 +960,19 @@ impl HostReview {
                 ),
             };
         }
-        lines.extend(self.intents.iter().map(|intent| intent.label(locale)));
+        for intent in &self.intents {
+            intent.evidence(locale, &mut lines);
+        }
+        if self.phase == Phase::Running {
+            lines.push(
+                copy::pick(
+                    locale,
+                    "Cancel stops pending work. It cannot undo dispatched changes.",
+                    "取消仅停止尚未开始的工作，无法撤销已派发的更改。",
+                )
+                .into(),
+            );
+        }
         for item in &self.prepared {
             if let Plan::LeftoverChoices {
                 candidates,
@@ -885,20 +991,8 @@ impl HostReview {
                 }
                 lines.push(copy::pick(locale, "Registry residue: the CLI supports backup and conditional restore of its DevSweepResidue fixture.", "注册表残留：CLI 支持备份 DevSweepResidue 夹具，并在状态匹配时恢复。").into());
             }
-            if let Plan::Leftover(_) = &item.plan {
-                lines.push(
-                    copy::pick(
-                        locale,
-                        "Confirm only after checking this exact directory and its contents.",
-                        "请先核对这个目录及其内容，再确认移入回收站。",
-                    )
-                    .into(),
-                );
-            }
             if matches!(&item.intent,Intent::Uninstall(row) if row.is_steam()) {
                 lines.push(copy::pick(locale,"Confirm the uninstall in Steam. Only disappearance of this exact Windows entry confirms removal.","请在 Steam 中确认卸载。只有这条 Windows 登记消失后才会显示已移除。").into());
-            } else if let Plan::Uninstall(_) = &item.plan {
-                lines.push(copy::pick(locale, "Windows will remove this app for the current user. This action cannot be undone.", "Windows 将为当前用户卸载此应用，无法撤销。").into());
             }
             if let Plan::Process(plan) = &item.plan {
                 lines.push(format!(
@@ -908,14 +1002,6 @@ impl HostReview {
                     copy::pick(locale, "Creation FILETIME:", "创建时间 FILETIME："),
                     plan.creation_time_filetime
                 ));
-                lines.push(
-                    copy::pick(
-                        locale,
-                        status::PROCESS_TERMINATION_DATA_LOSS_TEXT,
-                        "结束此进程可能丢失未保存的工作和内存中的数据。",
-                    )
-                    .to_string(),
-                );
             }
         }
         for item in &self.prepared {
@@ -932,7 +1018,13 @@ impl HostReview {
             self.prepared
                 .iter()
                 .filter(|item| !item.digest.is_empty())
-                .map(|item| format!("{}…", item.digest.chars().take(23).collect::<String>())),
+                .map(|item| {
+                    format!(
+                        "{}: {}",
+                        copy::pick(locale, "Live digest", "实时摘要"),
+                        item.digest
+                    )
+                }),
         );
         lines.extend(self.results.iter().map(|result| {
             if matches!(self.intents.as_slice(), [Intent::UpdateBatch { .. }])
@@ -1648,6 +1740,17 @@ mod tests {
                 "unbacked_session"
             );
         }
+    }
+
+    #[test]
+    fn shared_review_rejects_another_targets_preview_even_for_the_current_generation() {
+        let fake = FakeExecutor::default();
+        let mut review = HostReview::default();
+        let generation = review.begin(vec![update("App"), update("Other")]);
+        let reversed = ["Other", "App"].map(|id| fake.prepare(update(id)).unwrap());
+        assert!(review.apply_preview(generation, Ok(reversed.into())));
+        assert!(review.take_confirmed(true).is_none());
+        assert_eq!(review.phase, Phase::Finished);
     }
 
     #[test]

@@ -640,6 +640,20 @@ native caption targets are optical or system geometry, not text spacing.
   as a bilingual status below the title bar on an opaque surface, using the
   existing body text and inset spacing. Do not cover the review or steal focus.
 
+### Host review and Optimize
+
+- Keep the mint paper and one opaque action strip. Read the object, source,
+  risk and effect before the exact path and full live digest. The evidence
+  has its own focus ring and scroll range. Page Up/Down must not change rows
+  while reading it. Keep Back and the one named confirmation outside it.
+- Optimize separates checkable work from Settings handoffs and guidance.
+  Keep no default selection. Show prerequisites before confirmation and
+  per-item receipts in input order. Pair a stop request with its boundary:
+  it cannot undo the active item. Only completed maintenance counts.
+- Use wrapping body text for evidence, including unbroken identifiers, and
+  the original value for accessibility. Keep button captions short, never
+  use paths as button captions. Restore list focus without animation.
+
 ### Type
 
 One rem is 16px times the saved text scale.

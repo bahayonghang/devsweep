@@ -26,7 +26,11 @@ impl Fixture {
     fn directory() -> SoftwareLeftoverCandidateV1 {
         SoftwareLeftoverCandidateV1 {
             id: "fixture-candidate".into(),
-            path: r"C:\DevSweep Fixture\Application Cache".into(),
+            path: format!(
+                r"C:\DevSweep Fixture\{}Application Cache",
+                "合成目录\\".repeat(48)
+            )
+            .into(),
             origin: SoftwareLeftoverOrigin::LocalAppData,
             certainty: SoftwareLeftoverCertainty::Uncertain,
             selected_by_default: false,
@@ -35,6 +39,29 @@ impl Fixture {
             },
         }
     }
+}
+
+#[test]
+fn shared_review_preserves_long_path_source_risk_and_complete_authority() {
+    let (mut session, fixture) = Fixture::session();
+    start_review(&mut session);
+    apply_one(&mut session);
+    for (locale, source, risk) in [
+        (Locale::En, "Source", "Risk"),
+        (Locale::ZhCn, "来源", "风险"),
+    ] {
+        session.set_locale(locale);
+        let evidence = session.host_review_lines().join("\n");
+        assert!(evidence.contains(&Fixture::directory().path.display().to_string()));
+        assert!(
+            evidence.contains(source) && evidence.contains(risk),
+            "{evidence}"
+        );
+        assert!(evidence.contains(&format!("sha256:{}", "a".repeat(64))));
+    }
+    session.dismiss_or_cancel_host_review();
+    assert!(session.confirmation().is_none());
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
 }
 
 impl ActionExecutor for Fixture {
