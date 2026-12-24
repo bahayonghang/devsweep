@@ -148,8 +148,8 @@ fn fixture(hold: bool) -> (Projects, Session, mpsc::Receiver<Vec<String>>) {
         crate::clean_workbench::clean_scan_options(CleanScope::Project, false, roots).unwrap();
     let payload = scan_clean_rows(&options, &Arc::new(FlagCancelObserver::new()), &mut |_| {});
     session.clean.on_scan_started(CleanScope::Project);
-    session.clean.on_scan_result(payload);
-    session.refresh_clean_row_ids();
+    session.accept_clean_scan(payload);
+    assert_eq!(session.shell.review(Mode::Clean), Review::Valid);
     assert!(session.clean.by_project());
     assert!(session.clean.rows().len() > 48);
     assert_eq!(session.clean.selected_count(), 0);

@@ -5657,6 +5657,14 @@ impl Session {
         self.refresh_clean_row_ids();
     }
 
+    fn accept_clean_scan(&mut self, payload: CleanScanPayload) {
+        if payload.plan.is_some() {
+            self.shell.memories[Mode::Clean.index()].review = Review::Valid;
+        }
+        self.clean.on_scan_result(payload);
+        self.refresh_clean_row_ids();
+    }
+
     fn refresh_clean_row_ids(&mut self) {
         // The two workbenches retain their own results but share one row window.
         if self.clean_ai.open() {
@@ -5721,13 +5729,7 @@ impl Session {
             .is_some_and(|flag| flag.is_cancel_requested());
         self.finish_clean(id);
         match event {
-            MailEvent::CleanScan { payload, .. } => {
-                if payload.plan.is_some() {
-                    self.shell.memories[Mode::Clean.index()].review = Review::Valid;
-                }
-                self.clean.on_scan_result(payload);
-                self.refresh_clean_row_ids();
-            }
+            MailEvent::CleanScan { payload, .. } => self.accept_clean_scan(payload),
             MailEvent::CleanExecute { mut payload, .. } => {
                 payload.canceled |= stop_requested;
                 self.clean.on_execute_result(payload);
