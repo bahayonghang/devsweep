@@ -831,6 +831,7 @@ impl Render for ShellView {
             // else paints over it.
             .child(ui::field(&t))
             .child(top_bar)
+            .children(self.close_notice(&t))
             .when_some(self.session.worker_wait_message(), |root, message| {
                 root.child(
                     ui::notice(&t, Tone::Warning, message)

@@ -43,6 +43,23 @@ disable scanning outside the isolated environment.
 The linked spec owns the offline report interface, acceptance matrix and
 performance gates. These are delivery requirements, not measured results.
 
+## Confirmation and exit
+
+Clean, AI, Analyze recycling, Software (startup, updates, uninstall, Steam and
+leftover moves), maintenance (one or more items), process termination and
+keep-awake changes share the confirmation gate. Only a visible action-labelled
+control may consume the current review: click, Enter/Space on that focused
+control, or its UIA Invoke. Never promote a search, row or shell Enter to a
+confirmation. Changing the selection, eligibility or preview retires the old
+authority. Preserve live core checks even when the reviewed digest matches.
+
+For native activation evidence, use the ignored `native_explicit_confirmation_receipt`
+test with `DEVSWEEP_NATIVE_CONFIRM_RECEIPT=en:dark:100:1` (language `en`/`zh`,
+theme `light`/`dark`, scale `100`/`110`/`125`, expected calls `0`/`1`). Use a
+fresh process for each gesture. Its injected executor reports `Atlas.Editor`
+and pauses until **Release fixture**. Display-only fixtures are not evidence
+of successful dispatch. They must never acquire execution authority.
+
 ## Background worker terminals
 
 - `Session` owns one join handle per launched job, including Clean/AI. Its return

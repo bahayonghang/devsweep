@@ -7,6 +7,7 @@
 mod confirmation;
 mod optimize_batch;
 mod workers;
+pub(crate) use confirmation::Confirmation;
 pub(crate) use optimize_batch::{BatchDelivery, BatchError, BatchJob, BatchState};
 use workers::{Fault, Kind, Workers};
 
@@ -1162,6 +1163,11 @@ pub struct Session {
     overview_job: Option<u64>,
     overview_failure: Option<Fault>,
     failed_icons: Option<u64>,
+    preview_generation: u64,
+    host_execute_generation: Option<u64>,
+    close_blocked: bool,
+    #[cfg(all(windows, test))]
+    pub(crate) activation_release: Option<std::sync::mpsc::Sender<&'static str>>,
     files: Option<PreferenceFiles>,
     draft: Draft,
     desktop_blocked: bool,
@@ -1524,6 +1530,11 @@ impl Session {
             overview_job: None,
             overview_failure: None,
             failed_icons: None,
+            preview_generation: 0,
+            host_execute_generation: None,
+            close_blocked: false,
+            #[cfg(all(windows, test))]
+            activation_release: None,
             files,
             draft: Draft {
                 close_to_tray: !loaded.desktop.close_behavior.is_exit(),
@@ -1694,6 +1705,7 @@ impl Session {
                     return false;
                 }
                 self.host_job = None;
+                self.host_execute_generation = None;
                 self.host_running.clear();
                 if results
                     .iter()
