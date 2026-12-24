@@ -603,6 +603,77 @@ fn terminal_inventory_failure_explicitly_distinguishes_an_absent_result_from_a_l
 
 #[cfg(windows)]
 #[test]
+fn analyze_slow_check_accepts_input_and_cannot_rearm_after_cancel_or_timeout() {
+    let root = std::env::temp_dir().join(format!("devsweep-preview-slow-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    for name in ["alpha", "beta"] {
+        std::fs::write(root.join(name), b"sample").unwrap();
+    }
+    let mut session = Session::unbacked();
+    session.show_mode(Mode::Analyze);
+    assert!(session.analyze_open_isolated_root(root.clone()));
+    let ids = session.analyze_window().unwrap().child_ids();
+    session.analyze_select(ids[0]);
+    session.enable_background_jobs();
+    for timeout in [false, true] {
+        let (entered, ready) = mpsc::channel();
+        let (go, wait) = mpsc::channel();
+        let wait = Mutex::new(wait);
+        session.recycle_pause = Some(Arc::new(move |_| {
+            entered.send(()).unwrap();
+            wait.lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+        }));
+        let started = Instant::now();
+        session.apply_key(NavKey::Enter);
+        session.dispatch_queued();
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        let feedback = started.elapsed();
+        session.apply_key(NavKey::RowLast);
+        let input = started.elapsed();
+        let board = session.analyze_window().unwrap().board();
+        assert_eq!(board.list_selection(), Some(ids[1]));
+        assert_eq!(board.recycle_ids(), [ids[0]]);
+        assert!(
+            session
+                .analyze_recycle_status()
+                .unwrap()
+                .contains("Checking")
+        );
+        let canceled = Instant::now();
+        if timeout {
+            session.poll_workers(Instant::now() + WORKER_DEADLINE);
+            assert!(session.worker_wait_message().is_some());
+        } else {
+            session.analyze_cancel_recycle();
+            session.drain_mail();
+        }
+        assert!(session.workers_pending());
+        assert!(session.confirmation().is_none());
+        go.send(()).unwrap();
+        flush(&mut session);
+        eprintln!(
+            "paused=true timeout={timeout} feedback_us={} input_us={} terminal_us={} cancel_wait_us={}",
+            feedback.as_micros(),
+            input.as_micros(),
+            started.elapsed().as_micros(),
+            canceled.elapsed().as_micros()
+        );
+        let line = session.analyze_recycle_status().unwrap();
+        assert!(
+            line.contains(if timeout { "timed out" } else { "canceled" }),
+            "{line}"
+        );
+        assert!(session.confirmation().is_none());
+        session.apply_key(NavKey::RowFirst);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
 fn analyze_mixed_preview_expires_and_all_refused_never_authorizes_a_move() {
     let root = std::env::temp_dir().join(format!("devsweep-review-mixed-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();

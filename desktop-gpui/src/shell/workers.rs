@@ -201,7 +201,17 @@ impl Session {
                 continue;
             }
             let cancel = job.cancel_flag();
-            self.start_worker(task, cancel, move |cancel| job.run_with_cancel(&cancel));
+            #[cfg(all(test, windows))]
+            let pause = self.recycle_pause.clone();
+            self.start_worker(task, cancel, move |cancel| {
+                #[cfg(all(test, windows))]
+                if let Some(pause) = pause
+                    && task.kind == Kind::AnalyzePreview
+                {
+                    pause(&cancel);
+                }
+                job.run_with_cancel(&cancel)
+            });
         }
     }
 

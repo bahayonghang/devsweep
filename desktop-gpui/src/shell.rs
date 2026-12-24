@@ -1259,6 +1259,8 @@ pub struct Session {
     recycle_receipt: Option<String>,
     #[cfg(test)]
     recycle_executor: Option<analyze_recycle::TestExecutor>,
+    #[cfg(all(test, windows))]
+    pub(crate) recycle_pause: Option<analyze_recycle::TestPause>,
     status_panel: Option<StatusPanel>,
     status_lines: Vec<String>,
     workbench_review: WorkbenchReview,
@@ -1673,6 +1675,8 @@ impl Session {
             recycle_receipt: None,
             #[cfg(test)]
             recycle_executor: None,
+            #[cfg(all(test, windows))]
+            recycle_pause: None,
             status_panel: None,
             status_lines: Vec::new(),
             workbench_review: WorkbenchReview::new(),

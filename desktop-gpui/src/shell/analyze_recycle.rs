@@ -3,6 +3,12 @@ use super::*;
 use crate::{analyze_window::recycle_error_line, copy::pick};
 use devsweep_core::analysis::{AnalyzeSavedError, AnalyzeSnapshotV1, AnalyzeTrashStrictReportV1};
 
+#[cfg(all(test, windows))]
+mod native;
+
+#[cfg(all(test, windows))]
+pub(crate) type TestPause = Arc<dyn Fn(&FlagCancelObserver) + Send + Sync>;
+
 #[cfg(test)]
 pub(super) type TestExecutor = Arc<
     dyn Fn(
