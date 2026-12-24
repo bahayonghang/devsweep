@@ -44,27 +44,63 @@ impl ProposedFile {
 
     /// A destination may need this name for itself or as a directory.
     pub fn conflicts_with(&self, destination: &std::path::Path) -> bool {
+        // Match new()'s Win32 resolution before canonicalization strips verbatim
+        // prefixes. Only paths with possible trailing-dot/space aliases need it.
+        #[cfg(windows)]
+        if destination
+            .iter()
+            .any(|name| matches!(name.as_encoded_bytes().last(), Some(b'.' | b' ')))
+        {
+            let Ok(resolved) = Self::new(destination) else {
+                return true;
+            };
+            return self.conflicts_on(&resolved.0, "windows");
+        }
         let destination = normalize_path_for_compare(destination);
         self.conflicts_on(&destination, std::env::consts::OS)
     }
 
     fn conflicts_on(&self, destination: &std::path::Path, os: &str) -> bool {
         // Missing components retain their spelling after canonicalization. Assume
-        // default case-insensitive APFS rather than writing a probe on the volume.
-        match os {
-            "windows" => destination
-                .ancestors()
-                .any(|path| path.as_os_str().eq_ignore_ascii_case(self.0.as_os_str())),
-            "macos" => {
-                let mut names = destination.iter();
-                self.0.iter().all(|proposed| {
-                    names
-                        .next()
-                        .is_some_and(|name| Self::macos_name_eq(proposed, name))
-                })
-            }
-            _ => destination.starts_with(&self.0),
+        // default NTFS and APFS case rules without writing a probe on the volume.
+        if !matches!(os, "windows" | "macos") {
+            return destination.starts_with(&self.0);
         }
+        let mut names = destination.iter();
+        self.0.iter().all(|proposed| {
+            names.next().is_some_and(|name| {
+                #[cfg(windows)]
+                if os == "windows" {
+                    return Self::windows_name_eq(proposed, name);
+                }
+                Self::macos_name_eq(proposed, name)
+            })
+        })
+    }
+
+    #[cfg(windows)]
+    fn windows_name_eq(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {
+        use std::os::windows::ffi::OsStrExt;
+
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn RtlUpcaseUnicodeChar(source: u16) -> u16;
+        }
+
+        if left.eq_ignore_ascii_case(right) {
+            return true;
+        }
+        if left.is_ascii() && right.is_ascii() {
+            return false;
+        }
+        // NTFS upcases individual UTF-16 units, not whole strings (ß is not SS).
+        let upcase = |unit| {
+            // SAFETY: the routine accepts any single UTF-16 code unit by value.
+            unsafe { RtlUpcaseUnicodeChar(unit) }
+        };
+        left.encode_wide()
+            .map(upcase)
+            .eq(right.encode_wide().map(upcase))
     }
 
     fn macos_name_eq(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {
@@ -102,6 +138,41 @@ pub(crate) fn local_disk_root(path: &std::path::Path) -> Option<[u16; 4]> {
 mod proposed_file_tests {
     use super::ProposedFile;
     use std::path::Path;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_detects_missing_backup_and_restore_aliases_without_reserving_them() {
+        let dir = crate::test_support::tempdir().expect("isolated output directory");
+        let root = dir.path();
+        let report = ProposedFile::new(&root.join("RÉSUMÉ.JSON")).expect("result path");
+        assert!(report.conflicts_with(&root.join("résumé.json")));
+        assert!(!report.conflicts_with(&root.join("resume.json")));
+        assert!(!report.conflicts_with(&root.join("résumé.json.bak")));
+
+        let restore = ProposedFile::new(&root.join("regen-É")).expect("result path");
+        assert!(restore.conflicts_with(&root.join("regen-é")));
+        assert!(restore.conflicts_with(&root.join("regen-é/session.json")));
+        assert!(!restore.conflicts_with(&root.join("regen-é-old/session.json")));
+        assert!(root.read_dir().expect("list outputs").next().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_respects_win32_trailing_dot_aliases_but_not_verbatim_names() {
+        let dir = crate::test_support::tempdir().expect("isolated output directory");
+        let root = dir.path();
+        let report = ProposedFile::new(&root.join("regen-É")).expect("result path");
+        assert!(report.conflicts_with(&root.join("regen-é. ")));
+        assert!(report.conflicts_with(&root.join("regen-é./session.json")));
+        assert!(!report.conflicts_with(&root.join("regen-é.bak/session.json")));
+
+        let alias = ProposedFile::new(&root.join("regen-É. ")).expect("Win32 result path");
+        assert!(alias.conflicts_with(&root.join("regen-é")));
+        let verbatim = root.canonicalize().expect("verbatim directory");
+        assert!(!report.conflicts_with(&verbatim.join("regen-é.")));
+        let distinct = ProposedFile::new(&root.join("STRASSE")).expect("result path");
+        assert!(!distinct.conflicts_with(&root.join("straße")));
+    }
 
     #[test]
     fn macos_compares_non_ascii_missing_names_without_confusing_siblings() {
