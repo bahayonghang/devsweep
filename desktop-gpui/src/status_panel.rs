@@ -131,9 +131,20 @@ pub fn traffic_totals(network: &NetworkV1) -> (u64, u64) {
         })
 }
 
-/// The measured value of a group, if it has one.
+pub fn stale<T>(availability: &AvailabilityV1<T>) -> bool {
+    matches!(
+        availability,
+        AvailabilityV1::Available { age_ms, .. } | AvailabilityV1::Partial { age_ms, .. }
+            if *age_ms >= devsweep_core::status::STALE_SAMPLE_AGE_MS
+    )
+}
+
+/// A current reading. Old counters must not become observations or peaks.
 #[must_use]
 pub fn value_of<T>(availability: &AvailabilityV1<T>) -> Option<&T> {
+    if stale(availability) {
+        return None;
+    }
     match availability {
         AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. } => {
             Some(value)
@@ -612,18 +623,15 @@ pub fn sustained_cpu_label(since: u64, sample_ms: u64, locale: crate::copy::Loca
 /// Filtered and sorted process rows shared by the text projection and the
 /// process table. A displayed PID is not a kill request.
 #[must_use]
-pub fn sorted_processes(
-    snapshot: &devsweep_core::status::StatusSnapshotV1,
+pub fn sorted_processes<'a>(
+    snapshot: &'a StatusSnapshotV1,
     query: &str,
     sort: ProcessSort,
-) -> Vec<devsweep_core::status::ProcessV1> {
-    use devsweep_core::status::AvailabilityV1;
-    let (AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. }) =
-        &snapshot.processes
-    else {
+) -> Vec<&'a devsweep_core::status::ProcessV1> {
+    let Some(value) = value_of(&snapshot.processes) else {
         return Vec::new();
     };
-    let mut rows = value.items.clone();
+    let mut rows: Vec<_> = value.items.iter().collect();
     let query = query.to_lowercase();
     if !query.is_empty() {
         rows.retain(|row| {
@@ -670,25 +678,23 @@ pub fn process_count_line(
     snapshot: &devsweep_core::status::StatusSnapshotV1,
     visible: usize,
 ) -> Option<String> {
-    use crate::copy::Locale;
-    use devsweep_core::status::AvailabilityV1;
-    let (AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. }) =
-        &snapshot.processes
-    else {
-        return None;
-    };
+    use crate::copy::{Locale, pick};
+    let value = value_of(&snapshot.processes)?;
     let shown = visible.min(100);
     let returned = value.returned_count;
     let enumerated = value.enumerated_count;
+    let lower = if enumerated >= value.enumeration_ceiling {
+        pick(locale, "at least ", "至少 ")
+    } else {
+        ""
+    };
     Some(match locale {
-        Locale::En if value.truncated_by_limit || value.budget_exhausted => format!(
-            "Showing {shown} of {returned} sampled rows. {enumerated} processes were running; the sample kept {returned}."
-        ),
-        Locale::En => format!("Showing {shown} of {returned} sampled processes."),
-        Locale::ZhCn if value.truncated_by_limit || value.budget_exhausted => format!(
-            "显示 {shown} / {returned} 行采样。运行中的进程有 {enumerated} 个，本次采样保留了 {returned} 个。"
-        ),
-        Locale::ZhCn => format!("显示 {shown} / {returned} 个采样进程。"),
+        Locale::En => {
+            format!("System: {lower}{enumerated} processes · Sample: {returned} · Showing: {shown}")
+        }
+        Locale::ZhCn => {
+            format!("系统进程：{lower}{enumerated} 个 · 本次采样：{returned} 个 · 显示：{shown} 个")
+        }
     })
 }
 
@@ -732,21 +738,14 @@ impl ProcessPick {
 
     /// The same process in a later sample, if it is still listed.
     #[must_use]
-    pub fn find(
+    pub fn find<'a>(
         &self,
-        snapshot: &devsweep_core::status::StatusSnapshotV1,
-    ) -> Option<devsweep_core::status::ProcessV1> {
-        use devsweep_core::status::AvailabilityV1;
-        let (AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. }) =
-            &snapshot.processes
-        else {
-            return None;
-        };
-        value
+        snapshot: &'a StatusSnapshotV1,
+    ) -> Option<&'a devsweep_core::status::ProcessV1> {
+        value_of(&snapshot.processes)?
             .items
             .iter()
             .find(|row| row.pid == self.pid && row.name == self.name)
-            .cloned()
     }
 }
 
@@ -761,7 +760,6 @@ pub fn process_explanation(
 ) -> Vec<String> {
     use crate::copy::{Locale, pick};
     use crate::ui::bytes;
-    use devsweep_core::status::AvailabilityV1;
 
     let class = match process_class(&row.name) {
         ProcessClass::Critical => pick(
@@ -799,14 +797,9 @@ pub fn process_explanation(
         Locale::ZhCn => format!("CPU：本次采样占一个逻辑核心的 {:.1}%。", cores * 100.0),
     };
 
-    let total = match &snapshot.memory {
-        AvailabilityV1::Available { value, .. } | AvailabilityV1::Partial { value, .. }
-            if value.total_bytes > 0 =>
-        {
-            Some(value.total_bytes)
-        }
-        _ => None,
-    };
+    let total = value_of(&snapshot.memory)
+        .map(|memory| memory.total_bytes)
+        .filter(|&bytes| bytes > 0);
     let private = bytes(row.private_bytes);
     let memory = match (locale, total) {
         (Locale::En, Some(total)) => format!(
@@ -1499,7 +1492,7 @@ mod tests {
         }
         .find(&snapshot)
         .expect("listed");
-        let lines = process_explanation(Locale::En, &busy, &snapshot);
+        let lines = process_explanation(Locale::En, busy, &snapshot);
         let text = lines.join("\n");
         assert!(text.contains("Not on DevSweep's protected list"), "{text}");
         assert!(text.contains("about 2.3 logical cores"), "{text}");
@@ -1521,7 +1514,7 @@ mod tests {
         }
         .find(&snapshot)
         .expect("listed");
-        let zh = process_explanation(Locale::ZhCn, &core, &snapshot).join("\n");
+        let zh = process_explanation(Locale::ZhCn, core, &snapshot).join("\n");
         assert!(zh.contains("Windows 核心进程"), "{zh}");
         assert!(zh.contains("一个逻辑核心的 15.0%"), "{zh}");
 
@@ -1534,7 +1527,7 @@ mod tests {
 
         assert_eq!(
             process_count_line(Locale::En, &snapshot, 3).as_deref(),
-            Some("Showing 3 of 3 sampled processes.")
+            Some("System: 3 processes · Sample: 3 · Showing: 3")
         );
         let mut truncated = snapshot.clone();
         if let AvailabilityV1::Available { value, .. } = &mut truncated.processes {
@@ -1543,19 +1536,19 @@ mod tests {
         }
         let line = process_count_line(Locale::ZhCn, &truncated, 2).expect("count");
         assert!(
-            line.contains("显示 2 / 3") && line.contains("212"),
+            line.contains("显示：2") && line.contains("采样：3") && line.contains("212"),
             "{line}"
         );
 
         let mut session = Session::unbacked();
-        session.status_toggle_process(&busy);
+        session.status_toggle_process(busy);
         assert_eq!(session.status_picked_process().map(|p| p.pid), Some(4242));
-        session.status_toggle_process(&busy);
+        session.status_toggle_process(busy);
         assert!(
             session.status_picked_process().is_none(),
             "a second pick closes"
         );
-        session.status_toggle_process(&core);
+        session.status_toggle_process(core);
         session.status_clear_process();
         assert!(session.status_picked_process().is_none());
     }

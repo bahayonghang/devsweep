@@ -946,7 +946,9 @@ impl ShellView {
             // model first so another mode's query cannot be published here.
             search.restore_content(self.session.search_query());
             search.set_style(base, cx);
-            let placeholder = if self.session.shell().mode() == Mode::Software {
+            let placeholder = if self.session.shell().mode() == Mode::Status {
+                copy::pick(locale, "Process name or PID", "进程名或 PID")
+            } else if self.session.shell().mode() == Mode::Software {
                 match self.session.software_review().segment() {
                     Some(crate::workbench::SoftwareSegment::Updates) => {
                         copy::pick(locale, "Search updates", "搜索更新")

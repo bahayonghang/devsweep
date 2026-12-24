@@ -7,7 +7,7 @@ use super::*;
 use crate::copy::{Locale, StatusLiveState};
 use crate::shell::{STATUS_LIVE_INTERVAL_MS, StatusLiveFault};
 use crate::status_panel::{
-    ProcessSort, StatusPhase, TREND_CAPACITY, Trend, TrendMetric, traffic_interfaces,
+    ProcessSort, StatusPhase, TREND_CAPACITY, Trend, TrendMetric, stale, traffic_interfaces,
     traffic_totals, trend_segments, value_of,
 };
 use devsweep_core::status::{
@@ -22,6 +22,9 @@ enum Reading<'a, T> {
 }
 
 fn reading<T>(availability: &AvailabilityV1<T>) -> Reading<'_, T> {
+    if stale(availability) {
+        return Reading::Missing("stale", "sample_aged".into());
+    }
     match availability {
         AvailabilityV1::Available { value, .. } => Reading::Value(value, false),
         AvailabilityV1::Partial { value, .. } => Reading::Value(value, true),
@@ -84,6 +87,7 @@ impl Tile {
         let figure = match state {
             "permission_denied" => copy::pick(locale, "Permission denied", "权限不足"),
             "unsupported" => copy::pick(locale, "Not supported here", "此设备不支持"),
+            "stale" => copy::pick(locale, "Stale", "已过时"),
             _ => copy::pick(locale, "Unavailable", "不可用"),
         };
         Self {
@@ -173,7 +177,7 @@ fn health_tile(locale: Locale, snapshot: &StatusSnapshotV1) -> Tile {
         .filter(|line| {
             matches!(
                 line.state.as_str(),
-                "unavailable" | "unsupported" | "permission_denied"
+                "unavailable" | "unsupported" | "permission_denied" | "stale"
             )
         })
         .count();
@@ -202,8 +206,8 @@ fn health_tile(locale: Locale, snapshot: &StatusSnapshotV1) -> Tile {
         partial: false,
         visual: Visual::Lines(identity_lines(locale, snapshot)),
         detail: match locale {
-            Locale::En => format!("{readings} readings, {gaps} not reported. No score."),
-            Locale::ZhCn => format!("{readings} 项有读数，{gaps} 项未上报。不打分。"),
+            Locale::En => format!("{readings} current · {gaps} missing or stale. No score."),
+            Locale::ZhCn => format!("{readings} 项有效，{gaps} 项缺失或过时。无评分。"),
         },
     }
 }
@@ -218,8 +222,8 @@ fn cpu_tile(locale: Locale, snapshot: &StatusSnapshotV1) -> Tile {
             );
             let logical = snapshot.logical_processor_count;
             let mut detail = match locale {
-                Locale::En => format!("{speed} · {logical} logical processors"),
-                Locale::ZhCn => format!("{speed} · {logical} 个逻辑处理器"),
+                Locale::En => format!("System · {logical} logical processors · {speed}"),
+                Locale::ZhCn => format!("全系统 · {logical} 个逻辑处理器 · {speed}"),
             };
             if let Some(hottest) = value_of(&snapshot.thermal).and_then(|thermal| {
                 thermal
@@ -587,8 +591,32 @@ fn disk_activity_tile(locale: Locale, snapshot: &StatusSnapshotV1) -> Tile {
     }
 }
 
-/// The eight tiles in grid order: health first, then CPU, GPU, memory, power,
-/// free space, network and disk activity.
+pub(super) fn sample_time(locale: Locale, snapshot: &StatusSnapshotV1) -> String {
+    let sec = snapshot.sampled_at_unix_ms / 1000;
+    let time = format!(
+        "{:02}:{:02}:{:02} UTC",
+        sec / 3600 % 24,
+        sec / 60 % 60,
+        sec % 60
+    );
+    let ms = snapshot.sample_window_ms;
+    match locale {
+        Locale::En => format!("Sampled {time} · {ms} ms window"),
+        Locale::ZhCn => format!("采样于 {time} · 采样窗口 {ms} 毫秒"),
+    }
+}
+
+fn peak_label(locale: Locale, metric: TrendMetric, trend: &Trend) -> Option<String> {
+    let peak = trend.peak()?;
+    let reading = match metric {
+        TrendMetric::Network | TrendMetric::DiskActivity => per_second(peak as u64),
+        _ => format!("{peak:.1}%"),
+    };
+    Some(match locale {
+        Locale::En => format!("Trend peak {reading}"),
+        Locale::ZhCn => format!("趋势峰值 {reading}"),
+    })
+}
 #[cfg(windows)]
 pub(super) struct TrayReadings {
     pub(super) health: String,
@@ -884,9 +912,11 @@ impl ShellView {
             let body = page.child(empty).into_any_element();
             return sheet_frame(bar, body, self.host_review_bar(t, cx));
         };
+        let columns = grid_columns(window);
         let body = page
-            .child(self.status_grid(t, snapshot, grid_columns(window)))
-            .child(self.status_processes(t, snapshot, cx))
+            .child(ui::muted(t, sample_time(locale, snapshot)))
+            .child(self.status_grid(t, snapshot, columns))
+            .child(self.status_processes(t, snapshot, columns == 2, cx))
             .child(self.status_volumes(t, snapshot))
             .into_any_element();
         sheet_frame(bar, body, self.host_review_bar(t, cx))
@@ -928,15 +958,24 @@ impl ShellView {
     fn status_tile(&self, t: &Theme, tile: Tile) -> gpui::AnyElement {
         let locale = self.session.locale();
         let mut aria = format!("{} {} {}", tile.label, tile.figure, tile.detail);
+        if tile.partial {
+            aria.push_str(copy::pick(locale, " · partial", " · 部分"));
+        }
         let visual = match tile.visual {
-            Visual::Trend(metric) => {
-                let trend = self
-                    .session
-                    .status_trends()
-                    .map(|trends| trends.get(metric).clone())
-                    .unwrap_or_default();
-                Some(trend_line(t, metric, &trend))
-            }
+            Visual::Trend(metric) => self.session.status_trends().and_then(|trends| {
+                let trend = trends.get(metric);
+                let peak = peak_label(locale, metric, trend)?;
+                aria.push_str(" · ");
+                aria.push_str(&peak);
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(trend_line(t, metric, trend))
+                        .child(ui::muted(t, peak))
+                        .into_any_element(),
+                )
+            }),
             Visual::Bar(fraction, color) => Some(ui::any(ui::meter(t, fraction, color))),
             Visual::Lines(lines) => {
                 aria.push(' ');
@@ -957,28 +996,28 @@ impl ShellView {
             }
             Visual::None => None,
         };
-        let figure = div().truncate().child(tile.figure);
+        let figure = div().child(tile.figure);
         let figure = match tile.style {
-            Figure::Missing => figure
+            Figure::Missing | Figure::Plain => figure
                 .text_size(ui::TYPE_TITLE)
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(t.muted)),
-            Figure::Reading | Figure::Plain => figure
-                .text_size(ui::TYPE_DISPLAY)
-                .font_weight(FontWeight::BOLD)
-                .font_features(ui::tabular_numerals())
-                .text_color(rgb(if tile.style == Figure::Reading {
-                    t.output
+                .text_color(rgb(if tile.style == Figure::Missing {
+                    t.warning
                 } else {
                     t.ink
                 })),
+            Figure::Reading => figure
+                .text_size(ui::TYPE_DISPLAY)
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(t.output)),
         };
+        let id = SharedString::from(format!("status-tile-{}", tile.id));
         div()
-            .id(ElementId::Name(SharedString::from(format!(
-                "status-tile-{}",
-                tile.id
-            ))))
+            .id(ElementId::Name(id.clone()))
+            .accessibility_id(id)
+            .role(gpui::Role::Group)
             .aria_label(SharedString::from(aria))
+            .font_features(ui::tabular_numerals())
             .flex()
             .flex_col()
             .flex_1()
@@ -1089,7 +1128,9 @@ impl ShellView {
                     .children(rows)
                     .into_any_element()
             }
-            Reading::Missing(_, reason) => ui::any(ui::muted(t, reason)),
+            Reading::Missing(_, reason) => {
+                ui::any(ui::muted(t, copy::status_reason(locale, &reason)))
+            }
             Reading::Value(_, _) => ui::any(ui::muted(
                 t,
                 copy::pick(locale, "No volumes reported.", "未报告卷。"),
@@ -1106,6 +1147,7 @@ impl ShellView {
         &self,
         t: &Theme,
         snapshot: &StatusSnapshotV1,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let locale = self.session.locale();
@@ -1145,30 +1187,55 @@ impl ShellView {
                 Some(5.0),
             ))
             .child(header_cell("PID", sort == ProcessSort::Pid, Some(5.0)))
-            .child(header_cell(
-                copy::pick(locale, "DISK READ", "磁盘读取"),
-                false,
-                Some(6.5),
-            ))
-            .child(header_cell(
-                copy::pick(locale, "DISK WRITE", "磁盘写入"),
-                false,
-                Some(6.5),
-            ));
+            .when(!compact, |header| {
+                header
+                    .child(header_cell(
+                        copy::pick(locale, "DISK READ", "磁盘读取"),
+                        false,
+                        Some(6.5),
+                    ))
+                    .child(header_cell(
+                        copy::pick(locale, "DISK WRITE", "磁盘写入"),
+                        false,
+                        Some(6.5),
+                    ))
+            });
         let max_cpu = rows
             .iter()
             .map(|row| row.cpu_basis_points_of_one_logical_core)
             .max()
             .unwrap_or(1)
             .max(1);
-        let picked = self.session.status_picked_process().cloned();
+        let picked = self.session.status_picked_process();
         let mut detail = self.status_process_detail(t, snapshot, cx);
         let mut body = Vec::new();
-        for row in rows.iter().take(100) {
+        for &row in rows.iter().take(100) {
             let cpu = percent(row.cpu_basis_points_of_one_logical_core);
             let selected = picked
                 .as_ref()
                 .is_some_and(|pick| pick.pid == row.pid && pick.name == row.name);
+            let mut name = format!(
+                "{} · PID {} · CPU {cpu:.1}% {} · {} · {} {} · {} {}",
+                row.name,
+                row.pid,
+                copy::pick(locale, "of one core", "单核"),
+                ui::bytes(row.private_bytes),
+                copy::pick(locale, "read", "读取"),
+                per_second(row.read_bytes_per_second),
+                copy::pick(locale, "write", "写入"),
+                per_second(row.write_bytes_per_second)
+            );
+            if let Some(since) = row.sustained_cpu_since_unix_ms {
+                name.push_str(" · ");
+                name.push_str(&crate::status_panel::sustained_cpu_label(
+                    since,
+                    snapshot.sampled_at_unix_ms,
+                    locale,
+                ));
+            }
+            if selected {
+                name.push_str(copy::pick(locale, " · selected", " · 已选择"));
+            }
             let clicked = row.clone();
             let toggled = clicked.clone();
             // Role::Row is a UIA DataItem. aria-selected suppresses Invoke,
@@ -1181,14 +1248,7 @@ impl ShellView {
                 ))
                 .accessibility_id(SharedString::from(format!("status-process-{}", row.pid)))
                 .role(gpui::Role::Row)
-                .aria_label(SharedString::from(format!(
-                    "{} {} cpu {cpu:.1}% pid {} read {} write {}",
-                    row.name,
-                    ui::bytes(row.private_bytes),
-                    row.pid,
-                    per_second(row.read_bytes_per_second),
-                    per_second(row.write_bytes_per_second)
-                )))
+                .aria_label(SharedString::from(name))
                 .border_1()
                 .border_color(ui::NO_EDGE)
                 .when(selected, |row| row.bg(rgb(t.input_wash)))
@@ -1227,11 +1287,26 @@ impl ShellView {
                                 .child(row.name.clone()),
                         )
                         .when_some(row.sustained_cpu_since_unix_ms, |cell, since| {
-                            cell.child(div().text_size(ui::TYPE_META).text_color(rgb(t.ink)).child(
-                                crate::status_panel::sustained_cpu_label(
-                                    since,
-                                    snapshot.sampled_at_unix_ms,
-                                    locale,
+                            cell.child(
+                                div()
+                                    .text_size(ui::TYPE_META)
+                                    .text_color(rgb(t.warning))
+                                    .child(crate::status_panel::sustained_cpu_label(
+                                        since,
+                                        snapshot.sampled_at_unix_ms,
+                                        locale,
+                                    )),
+                            )
+                        })
+                        .when(compact, |cell| {
+                            cell.child(ui::muted(
+                                t,
+                                format!(
+                                    "{} {} · {} {}",
+                                    copy::pick(locale, "Read", "读取"),
+                                    per_second(row.read_bytes_per_second),
+                                    copy::pick(locale, "Write", "写入"),
+                                    per_second(row.write_bytes_per_second)
                                 ),
                             ))
                         })
@@ -1266,24 +1341,26 @@ impl ShellView {
                         .text_color(rgb(t.muted))
                         .child(row.pid.to_string()),
                 )
-                .child(
-                    div()
-                        .w(rems(6.5))
-                        .flex_shrink_0()
-                        .text_right()
-                        .text_size(ui::TYPE_META)
-                        .text_color(rgb(t.muted))
-                        .child(per_second(row.read_bytes_per_second)),
-                )
-                .child(
-                    div()
-                        .w(rems(6.5))
-                        .flex_shrink_0()
-                        .text_right()
-                        .text_size(ui::TYPE_META)
-                        .text_color(rgb(t.muted))
-                        .child(per_second(row.write_bytes_per_second)),
-                );
+                .when(!compact, |line| {
+                    line.child(
+                        div()
+                            .w(rems(6.5))
+                            .flex_shrink_0()
+                            .text_right()
+                            .text_size(ui::TYPE_META)
+                            .text_color(rgb(t.muted))
+                            .child(per_second(row.read_bytes_per_second)),
+                    )
+                    .child(
+                        div()
+                            .w(rems(6.5))
+                            .flex_shrink_0()
+                            .text_right()
+                            .text_size(ui::TYPE_META)
+                            .text_color(rgb(t.muted))
+                            .child(per_second(row.write_bytes_per_second)),
+                    )
+                });
             body.push(element.into_any_element());
             // The explanation opens under its row so the table does not jump.
             if selected && let Some(panel) = detail.take() {
@@ -1321,6 +1398,11 @@ impl ShellView {
                     )
                     .child(
                         ui::icon_button(t, "status-sort", "sort", sort_label, ButtonKind::Ghost)
+                            .accessibility_id("status-sort")
+                            .on_a11y_action(gpui::AccessibleAction::Click, on_view_a11y(cx, |this,cx| {
+                                this.session.status_cycle_sort();
+                                cx.notify();
+                            }))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.session.status_cycle_sort();
                                 cx.notify();
@@ -1331,14 +1413,15 @@ impl ShellView {
                 t,
                 copy::pick(
                     locale,
-                    "Choose a process to inspect it. Ending it requires a fresh identity check and confirmation.",
-                    "选择进程查看详情，结束进程前必须重新检查身份并确认。",
+                    "100% uses one logical core. Sustained CPU means over 80% for at least 12 s in consecutive samples. Select a row to inspect it.",
+                    "100% 表示占满一个逻辑核心。连续采样超过单核的 80% 且持续至少 12 秒时标记高占用。选择进程查看详情。",
                 ),
             ))
-            .children(
-                crate::status_panel::process_count_line(locale, snapshot, rows.len())
-                    .map(|line| ui::muted(t, line)),
-            )
+            .child(ui::muted(t, crate::status_panel::process_count_line(locale, snapshot, rows.len())
+                .unwrap_or_else(|| match reading(&snapshot.processes) {
+                    Reading::Missing(_, reason) => copy::status_reason(locale, &reason),
+                    Reading::Value(..) => unreachable!("available processes have counts"),
+                })))
             .children(orphan)
             .child(
                 div()
@@ -1347,7 +1430,7 @@ impl ShellView {
                     .overflow_x_scroll()
                     .child(
                         div()
-                            .min_w(rems(46.0))
+                            .w_full()
                             .flex()
                             .flex_col()
                             .child(table_header)
@@ -1372,6 +1455,14 @@ impl ShellView {
             "status-process-close",
             copy::pick(locale, "Close", "关闭"),
             ButtonKind::Ghost,
+        )
+        .accessibility_id("status-process-close")
+        .on_a11y_action(
+            gpui::AccessibleAction::Click,
+            on_view_a11y(cx, |this, cx| {
+                this.session.status_clear_process();
+                cx.notify();
+            }),
         )
         .on_click(cx.listener(|this, _, _, cx| {
             this.session.status_clear_process();
@@ -1407,7 +1498,7 @@ impl ShellView {
             )
             .child(close);
         let lines = match pick.find(snapshot) {
-            Some(row) => crate::status_panel::process_explanation(locale, &row, snapshot),
+            Some(row) => crate::status_panel::process_explanation(locale, row, snapshot),
             None => vec![
                 copy::pick(
                     locale,
@@ -1481,6 +1572,28 @@ mod tests {
         text.replace("Windows", "")
             .chars()
             .any(|c| c.is_ascii_lowercase())
+    }
+
+    #[test]
+    fn old_counters_are_not_live_figures_or_actionable_processes() {
+        use crate::status_panel::{process_count_line, sorted_processes};
+        let mut snapshot = fixture();
+        let AvailabilityV1::Available { age_ms, .. } = &mut snapshot.cpu else {
+            panic!("fixture CPU");
+        };
+        *age_ms = devsweep_core::status::STALE_SAMPLE_AGE_MS;
+        for locale in [Locale::En, Locale::ZhCn] {
+            let cpu = cpu_tile(locale, &snapshot);
+            assert_eq!(cpu.figure, copy::pick(locale, "Stale", "已过时"));
+            assert_eq!(TrendMetric::Cpu.reading(&snapshot), None);
+            let count = process_count_line(locale, &snapshot, 1).unwrap();
+            assert!(count.contains(copy::pick(locale, "at least 4096", "至少 4096")));
+        }
+        let AvailabilityV1::Partial { age_ms, .. } = &mut snapshot.processes else {
+            panic!("fixture processes");
+        };
+        *age_ms = devsweep_core::status::STALE_SAMPLE_AGE_MS;
+        assert!(sorted_processes(&snapshot, "", ProcessSort::Cpu).is_empty());
     }
 
     #[test]
