@@ -675,6 +675,18 @@ impl Focusable for ShellView {
     }
 }
 
+impl ShellView {
+    fn display_family(&self) -> SharedString {
+        match self.session.font() {
+            DesktopFont::Installed { family } if !self.fonts.missing(self.session.font()) => {
+                SharedString::from(family.clone())
+            }
+            _ if self.bundled_font => SharedString::from(ui::FONT_FAMILY),
+            _ => gpui::TextStyle::default().font_family,
+        }
+    }
+}
+
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // GPUI caches the window appearance and refreshes it on the system
@@ -747,15 +759,7 @@ impl Render for ShellView {
         );
         self.prepare_paging(window, cx);
         let page = self.page(&t, window, cx);
-        let font_family = match self.session.font() {
-            DesktopFont::Installed { family } if !self.fonts.missing(self.session.font()) => {
-                SharedString::from(family.clone())
-            }
-            // The bundled Figtree is the default face. If it failed to
-            // register, the system UI font stands in.
-            _ if self.bundled_font => SharedString::from(ui::FONT_FAMILY),
-            _ => gpui::TextStyle::default().font_family,
-        };
+        let font_family = self.display_family();
         // Clean lays several papers straight onto the field. The other pages
         // have not been reworked yet and keep one paper around the page.
         let on_field = selected == Mode::Clean && surface == Surface::Mode;

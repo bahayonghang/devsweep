@@ -21,6 +21,7 @@ pub(crate) enum Event {
     Open,
     Exit,
     Visibility,
+    Status,
     Awake,
 }
 
@@ -132,8 +133,12 @@ impl Tray {
         if self.state.tucked.replace(tucked) != tucked
             && self.available()
             && let Some(hwnd) = self.receiver
+            && !(self.state.notify)(NIM_MODIFY, &self.state.data(hwnd))
         {
-            (self.state.notify)(NIM_MODIFY, &self.state.data(hwnd));
+            self.state.register(hwnd);
+            if tucked && !self.available() {
+                self.emit(Event::Open);
+            }
         }
     }
     pub(crate) fn available(&self) -> bool {
@@ -347,10 +352,8 @@ pub(crate) fn place_panel(window: &gpui::Window, anchor: POINT) {
         if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
             break;
         }
-        let width = (rect.right - rect.left).min(work.right - work.left);
-        let height = (rect.bottom - rect.top).min(work.bottom - work.top);
-        let x = (anchor.x - width).clamp(work.left, work.right - width);
-        let y = (anchor.y - height).clamp(work.top, work.bottom - height);
+        let (x, y, width, height) =
+            panel_bounds(work, anchor, rect.right - rect.left, rect.bottom - rect.top);
         let _ = unsafe {
             SetWindowPos(
                 hwnd,
@@ -364,6 +367,36 @@ pub(crate) fn place_panel(window: &gpui::Window, anchor: POINT) {
         };
     }
 }
+
+fn panel_bounds(work: RECT, anchor: POINT, width: i32, height: i32) -> (i32, i32, i32, i32) {
+    let width = width.min(work.right - work.left);
+    let height = height.min(work.bottom - work.top);
+    let x = (anchor.x - width).clamp(work.left, work.right - width);
+    let y = (anchor.y - height).clamp(work.top, work.bottom - height);
+    (x, y, width, height)
+}
+
+#[test]
+fn popup_fits_the_anchors_work_area_after_a_dpi_change() {
+    let work = RECT {
+        left: -1920,
+        top: -250,
+        right: 0,
+        bottom: 790,
+    };
+    let anchor = POINT { x: -1890, y: -215 };
+    assert_eq!(
+        panel_bounds(work, anchor, 612, 834),
+        (-1920, -250, 612, 834)
+    );
+    let anchor = POINT { x: 18, y: 920 };
+    assert_eq!(panel_bounds(work, anchor, 510, 695), (-510, 95, 510, 695));
+    assert_eq!(
+        panel_bounds(work, anchor, 2200, 1300),
+        (-1920, -250, 1920, 1040)
+    );
+}
+
 struct TrayIcon {
     handle: windows::Win32::UI::WindowsAndMessaging::HICON,
     /// `CreateIconFromResourceEx` handles are ours to destroy; shared system

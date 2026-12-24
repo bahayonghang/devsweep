@@ -619,9 +619,8 @@ fn peak_label(locale: Locale, metric: TrendMetric, trend: &Trend) -> Option<Stri
 }
 #[cfg(windows)]
 pub(super) struct TrayReadings {
-    pub(super) health: String,
-    pub(super) machine: Vec<String>,
-    pub(super) metrics: [(&'static str, String); 4],
+    pub(super) time: String,
+    pub(super) metrics: [(&'static str, String, bool); 4],
 }
 
 #[cfg(windows)]
@@ -631,15 +630,24 @@ pub(super) fn tray_readings(
     snapshot: &StatusSnapshotV1,
 ) -> TrayReadings {
     TrayReadings {
-        health: health_tile(locale, snapshot).figure,
-        machine: identity_lines(locale, snapshot),
+        time: sample_time(locale, snapshot),
         metrics: [
             cpu_tile(locale, snapshot),
             gpu_tile(locale, snapshot),
             memory_tile(locale, snapshot),
             power_tile(t, locale, snapshot),
         ]
-        .map(|tile| (tile.label, tile.figure)),
+        .map(|tile| {
+            let mut value = tile.figure;
+            if tile.partial {
+                value.push_str(copy::pick(locale, " · partial", " · 部分"));
+            }
+            (
+                tile.label,
+                value,
+                tile.partial || tile.style == Figure::Missing,
+            )
+        }),
     }
 }
 
@@ -1572,6 +1580,23 @@ mod tests {
         text.replace("Windows", "")
             .chars()
             .any(|c| c.is_ascii_lowercase())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn compact_readings_keep_partial_and_time_context() {
+        let sample = fixture();
+        for locale in [Locale::En, Locale::ZhCn] {
+            let tray = tray_readings(&ui::DARK, locale, &sample);
+            assert!(
+                tray.metrics[2]
+                    .1
+                    .contains(copy::pick(locale, "partial", "部分"))
+            );
+            assert!(tray.metrics[2].1.contains("50%"));
+            assert!(tray.time.contains("UTC"));
+            assert!(tray.time.contains("1000"));
+        }
     }
 
     #[test]
