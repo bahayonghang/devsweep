@@ -351,6 +351,7 @@ fn project_clean_groups(
     rows: &[CleanRow],
     selected: &BTreeSet<String>,
     blocked: &BTreeSet<String>,
+    group_by_plan_index: &mut [usize],
 ) -> Vec<CleanGroup> {
     let mut groups: Vec<CleanGroup> = Vec::new();
     let mut index = HashMap::new();
@@ -372,6 +373,7 @@ fn project_clean_groups(
             });
             groups.len() - 1
         });
+        group_by_plan_index[row.plan_index as usize] = position;
         let group = &mut groups[position];
         group.ids.push(row.id.clone());
         if row.selectable() && !blocked.contains(&row.id) {
@@ -654,7 +656,7 @@ pub struct CleanWorkbench {
     row_index: HashMap<String, usize>,
     cached_ids: Vec<String>,
     groups: Vec<CleanGroup>,
-    group_index: HashMap<String, usize>,
+    group_by_plan_index: Vec<usize>,
     footprints: Footprints,
     recommended: CleanCapacity,
     projects: projection::ProjectTotals,
@@ -696,7 +698,7 @@ impl CleanWorkbench {
             row_index: HashMap::new(),
             cached_ids: Vec::new(),
             groups: Vec::new(),
-            group_index: HashMap::new(),
+            group_by_plan_index: Vec::new(),
             footprints: Footprints::default(),
             recommended: CleanCapacity::default(),
             projects: projection::ProjectTotals::default(),
@@ -771,9 +773,9 @@ impl CleanWorkbench {
         self.native_fixture.as_deref()
     }
     pub fn group_for_row(&self, id: &str) -> Option<&CleanGroup> {
-        self.group_index
-            .get(id)
-            .and_then(|index| self.groups.get(*index))
+        let row = self.row(id)?;
+        self.groups
+            .get(self.group_by_plan_index[row.plan_index as usize])
     }
     pub fn report_partial(&self) -> bool {
         self.partial_report
@@ -903,15 +905,15 @@ impl CleanWorkbench {
             .collect();
         self.estimate.take();
         self.overview.take();
-        self.groups = project_clean_groups(&self.rows, &self.selected, &blocked);
+        self.group_by_plan_index.resize(self.rows.len(), 0);
+        self.groups = project_clean_groups(
+            &self.rows,
+            &self.selected,
+            &blocked,
+            &mut self.group_by_plan_index,
+        );
         if !self.query.is_empty() || self.selected_only {
             self.refresh_selection();
-        }
-        self.group_index.clear();
-        for (index, group) in self.groups.iter().enumerate() {
-            for id in &group.ids {
-                self.group_index.insert(id.clone(), index);
-            }
         }
         self.measure_categories(&blocked);
         self.order_for_review();
@@ -3261,6 +3263,38 @@ mod tests {
     }
 
     #[test]
+    fn clean_overlapping_categories_reuse_report_paths_after_sort_and_ignore() {
+        let mut rows = vec![
+            test_row("cache/tests/data", 8),
+            test_row("cache/tmp", 4),
+            test_row("cache", 32),
+            test_row("cache/tests", 12),
+        ];
+        for row in &mut rows {
+            row.selected_by_default = true;
+            if row.id.starts_with("cache/tests") {
+                row.kind = TargetKind::TestCache;
+            }
+        }
+        let mut workbench = CleanWorkbench::new();
+        projection::PATH_OBSERVATIONS.set(0);
+        workbench.install_rows_for_test(rows);
+        assert_eq!(workbench.cycle_sort(), CleanSort::Name);
+        workbench.toggle_ignored("cache/tests");
+        let tests = workbench.group_for_row("cache/tests/data").unwrap();
+        assert_eq!(tests.capacity.bytes, 12);
+        assert_eq!(tests.recommended.bytes, 8);
+        assert_eq!(workbench.recommended_capacity().bytes, 32);
+
+        workbench.toggle_ignored("cache");
+        let tools = workbench.group_for_row("cache/tmp").unwrap();
+        assert_eq!(tools.capacity.bytes, 32);
+        assert_eq!(tools.recommended.bytes, 4);
+        assert_eq!(workbench.recommended_capacity().bytes, 12);
+        assert_eq!(projection::PATH_OBSERVATIONS.get(), 4);
+    }
+
+    #[test]
     fn clean_groups_cache_subtotals_tri_state_and_review_only_authority() {
         let mut workbench = CleanWorkbench::new();
         let mut a = test_row("a", 10);
@@ -3298,7 +3332,7 @@ mod tests {
         assert!(!workbench.toggle_selected("inspect"));
         workbench.toggle_group("review-only");
         assert!(workbench.selected_ids().is_empty());
-        assert!(project_clean_groups(&[], &BTreeSet::new(), &BTreeSet::new()).is_empty());
+        assert!(project_clean_groups(&[], &BTreeSet::new(), &BTreeSet::new(), &mut []).is_empty());
         workbench.toggle_ignored("a");
         assert_eq!(workbench.recommended_capacity().bytes, 0);
         assert_eq!(workbench.groups()[0].selectable_ids, ["b"]);

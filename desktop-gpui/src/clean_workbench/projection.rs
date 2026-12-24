@@ -27,7 +27,14 @@ pub(super) struct Footprints {
     overlaps: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static PATH_OBSERVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn observed_path<'a>(row: &'a CleanRow, plan: Option<&'a UntrustedPlan>) -> Option<&'a Path> {
+    #[cfg(test)]
+    PATH_OBSERVATIONS.set(PATH_OBSERVATIONS.get() + 1);
     match row.target(plan) {
         Some(target) => target.path.as_deref(),
         None => row.path.as_deref().map(Path::new),
@@ -149,12 +156,13 @@ impl CleanWorkbench {
             return;
         }
 
-        // Category footprints can overlap each other. Only index each group's
-        // own members, and skip that work entirely for disjoint reports.
-        for group in &mut self.groups {
-            let row = |id: &String| &self.rows[self.row_index[id]];
+        // Categories are bounded by the rule catalogue and ecosystem/kind pairs,
+        // not by project count. Measure each subset independently of enclosing
+        // paths in other categories, using report indices even after a sort.
+        for (index, group) in self.groups.iter_mut().enumerate() {
             if !self.footprints.overlaps || group.ids.len() == 1 {
-                for item in group.ids.iter().map(row) {
+                for id in &group.ids {
+                    let item = &self.rows[self.row_index[id]];
                     group.capacity.add(item.bytes, item.size_complete);
                     if recommended(item) {
                         group.recommended.add(item.bytes, item.size_complete);
@@ -163,26 +171,19 @@ impl CleanWorkbench {
                 continue;
             }
 
-            let paths = group
-                .ids
-                .iter()
-                .map(|id| observed_path(row(id), self.plan.as_deref()));
-            let index = FootprintIndex::new(paths);
-            let member = |i: usize| row(&group.ids[i]);
-            index.measure(
-                |i| {
-                    let item = member(i);
-                    Some((item.bytes, item.size_complete))
-                },
-                |_, bytes, complete| group.capacity.add(bytes, complete),
-            );
-            index.measure(
-                |i| {
-                    let item = member(i);
-                    recommended(item).then_some((item.bytes, item.size_complete))
-                },
-                |_, bytes, complete| group.recommended.add(bytes, complete),
-            );
+            let member =
+                |row: &CleanRow| self.group_by_plan_index[row.plan_index as usize] == index;
+            self.footprints
+                .measure(&self.rows, member, |_, bytes, complete| {
+                    group.capacity.add(bytes, complete)
+                });
+            if !group.selectable_ids.is_empty() {
+                self.footprints.measure(
+                    &self.rows,
+                    |row| member(row) && recommended(row),
+                    |_, bytes, complete| group.recommended.add(bytes, complete),
+                );
+            }
         }
     }
 }
