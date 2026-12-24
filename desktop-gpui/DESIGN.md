@@ -598,6 +598,13 @@ native caption targets are optical or system geometry, not text spacing.
 
 ### Product extensions
 
+- Background work uses the owning page's status, notice or empty state. Name
+  the task and distinguish a start failure, a cancellation request, a stopped
+  read and an unknown execution outcome. A long-running change stays locked
+  until its receipt arrives. Offer read retries in place, never a timed retry
+  of a change. Keep icon failures secondary to readable Software rows.
+  Announce changed states without decorative redraws.
+
 - Risk tones. `warning` (`#805413` light, `#EDC37E` dark) and `danger`
   (`#9F3B45`, `#FFA6A9`) mark risk, failure and destructive confirmation only,
   always with an icon or a word. A risk tag or banner sits on its own tone at
@@ -621,6 +628,17 @@ native caption targets are optical or system geometry, not text spacing.
 - Keyboard focus is two rings: a 1px `{colors.on-input}` border and a 3px
   inset `{colors.input}` ring. A 2px `{colors.input}` ring alone cannot be seen
   on the primary button, whose fill is `{colors.input}`.
+
+### Explicit confirmation and close feedback
+
+- Preview and confirmation are separate tab stops with different identities.
+  A preview never focuses its successor. Keep the labelled confirmation in
+  the review actions, not in the row or the page heading. Use the action name
+  for the visible label and UI Automation name. Keep `Danger` for destructive
+  confirmations and `Primary` for the other confirmed actions.
+- A blocked close keeps the window and task controls available. Show the reason
+  as a bilingual status below the title bar on an opaque surface, using the
+  existing body text and inset spacing. Do not cover the review or steal focus.
 
 ### Type
 
@@ -650,6 +668,17 @@ product keeps one named weight per role.
   secondary text does not sit on the field.
 - The smallest window is 720 by 560 logical px. Mode tabs keep their text
   labels at 720 and wider, at every text scale.
+
+### Paged lists
+
+- Keep the range, number of matches and any selection outside the filter
+  together on the paper. Use tabular figures and wrap the group before
+  truncating the range. Previous and Next are secondary controls. Show the
+  disabled state at either boundary, including an empty list.
+- A page contains up to 48 consecutive matches. The final page can be short.
+  Never append a second copy of an off-page row as a focus target. A cursor
+  moves independently of checkmarks; reveal the focused row inside both the
+  list and the page without animation.
 
 ## Known Gaps
 

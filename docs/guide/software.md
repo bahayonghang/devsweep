@@ -39,6 +39,10 @@ For MSI, DevSweep waits up to ten minutes for Windows Installer to become idle. 
 
 Before exercising uninstall in a native build, use a disposable, user-confirmed MSIX target. Inventory and preview are read-only; never substitute an arbitrary installed package as an uninstall test target.
 
+## Browse desktop lists
+
+Use `Page Up` and `Page Down` to browse up to 48 matches at a time. Your checked updates stay selected across pages. If a filter hides any of them, the count appears next to the range. Clear the filter to review them before proceeding.
+
 ## Review directories after uninstall
 
 Run `software leftovers scan --inventory FILE --select SOFTWARE_ID` to review related directories. Read-only rows explain why a path must be kept, including saved games, virtual disks, Steam libraries and incomplete directory checks. Only rows under `candidates` can enter a removal plan. Removing a directory requires a successful uninstall receipt, a current preview and explicit confirmation.

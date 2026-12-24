@@ -24,8 +24,7 @@ pub(crate) struct BatchState {
 pub(crate) enum BatchError {
     Stale,
     Audit,
-    Worker,
-    Unknown,
+    Worker(Fault),
     Invalid,
 }
 impl BatchError {
@@ -41,16 +40,7 @@ impl BatchError {
                 "Audit could not be saved or read. Check history before retrying.",
                 "无法写入或读取审计。重试前请核对历史。",
             ),
-            Self::Worker => copy::pick(
-                locale,
-                "The review worker could not start.",
-                "审阅工作线程无法启动。",
-            ),
-            Self::Unknown => copy::pick(
-                locale,
-                "Execution was interrupted. Check history for recorded outcomes.",
-                "执行中断，请在历史中核对已记录的结果。",
-            ),
+            Self::Worker(fault) => fault.message(locale),
             Self::Invalid => copy::pick(
                 locale,
                 "The maintenance plan is unavailable.",
@@ -132,23 +122,6 @@ pub(crate) enum BatchDelivery {
     Result(MaintenanceBatchReport),
 }
 impl BatchJob {
-    pub(super) fn failure(&self, panic: bool) -> JobResult {
-        let (generation, error) = match self {
-            Self::Preview { generation, .. } => (*generation, BatchError::Worker),
-            Self::Execute { generation, .. } => (
-                *generation,
-                if panic {
-                    BatchError::Unknown
-                } else {
-                    BatchError::Worker
-                },
-            ),
-        };
-        JobResult::OptimizeBatch {
-            generation,
-            result: Err(error),
-        }
-    }
     pub(super) fn run(self) -> JobResult {
         let (generation, result) = match self {
             Self::Preview {
@@ -282,6 +255,10 @@ impl Session {
         let Some((plan, preview)) = state.review.take() else {
             return;
         };
+        // Retire the preview identity before arming the write. A duplicate
+        // preview terminal must not consume the execution slot.
+        state.generation = state.generation.wrapping_add(1);
+        let generation = state.generation;
         let cancel = Arc::new(FlagCancelObserver::new());
         let progress = Arc::new(AtomicUsize::new(0));
         state.pending = Some(generation);

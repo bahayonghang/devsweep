@@ -1,5 +1,5 @@
 //! Software and Optimize workbenches. Rows plan and preview through the same
-//! Enter activation as the keyboard path; a first activation never confirms.
+//! Enter activation as the keyboard path; only the review bar confirms.
 
 use super::*;
 use crate::software_review::{SoftwareFilter, SoftwareSize, SoftwareSort};
@@ -77,7 +77,7 @@ impl ShellView {
             )
         });
         let review = self.session.software_review();
-        let status = if loading {
+        let status = if loading || (review.item_count() == 0 && !review.lines().is_empty()) {
             Some(
                 review
                     .lines()
@@ -89,10 +89,18 @@ impl ShellView {
         } else if review.item_count() > 0 {
             Some(match locale {
                 copy::Locale::En => {
-                    format!("{} of {}", review.visible_count(), review.item_count())
+                    format!(
+                        "{} of {}",
+                        self.session.shell().window_row_count(Mode::Software),
+                        review.item_count()
+                    )
                 }
                 copy::Locale::ZhCn => {
-                    format!("{} / {} 项", review.visible_count(), review.item_count())
+                    format!(
+                        "{} / {} 项",
+                        self.session.shell().window_row_count(Mode::Software),
+                        review.item_count()
+                    )
                 }
             })
         } else {
@@ -104,6 +112,19 @@ impl ShellView {
             .flex_col()
             .gap(ui::SPACE_3)
             .children(self.shared_banners(t))
+            .when(self.session.software_icons_unavailable(), |page| {
+                let text = copy::pick(
+                    locale,
+                    "Icons unavailable. The list is ready. Refresh to retry icons.",
+                    "图标不可用，仍可查看列表。刷新可重新加载图标。",
+                );
+                page.child(
+                    ui::muted(t, text)
+                        .id("software-icons-status")
+                        .role(gpui::Role::Status)
+                        .aria_label(text),
+                )
+            })
             .child(
                 div().flex().child(
                     ui::segmented(t)
@@ -122,11 +143,12 @@ impl ShellView {
         }
         let row_height =
             (window.viewport_size().height - window.rem_size() * 23.0).max(window.rem_size() * 8.0);
-        sheet_frame(
+        scrollable_frame(
             bar,
             page.child(self.software_review_card(t, row_height, cx))
                 .into_any_element(),
             self.host_review_bar(t, cx),
+            Some(&self.paging.page),
         )
     }
 
@@ -151,9 +173,17 @@ impl ShellView {
             }
         };
         let count_label = match locale {
-            copy::Locale::En => format!("{} of {}", review.visible_count(), review.item_count()),
+            copy::Locale::En => format!(
+                "{} of {}",
+                self.session.shell().window_row_count(Mode::Software),
+                review.item_count()
+            ),
             copy::Locale::ZhCn => {
-                format!("{} / {} 项", review.visible_count(), review.item_count())
+                format!(
+                    "{} / {} 项",
+                    self.session.shell().window_row_count(Mode::Software),
+                    review.item_count()
+                )
             }
         };
         let filter_label = match review.filter() {
@@ -296,14 +326,12 @@ impl ShellView {
             .iter()
             .filter(|_| has_items)
             .map(|line| ui::muted(t, copy::software_review_line(locale, line)));
-        let cursor = self
-            .session
-            .shell()
-            .selection(Mode::Software)
-            .map(str::to_string);
-        let pending = review.pending_id().map(str::to_string);
+        let shell = self.session.shell();
+        let cursor = shell.focused_row(Mode::Software);
+        let pending = review.pending_id();
         let mut rows = div()
             .id("software-rows")
+            .track_scroll(&self.paging.rows)
             .role(gpui::Role::List)
             .flex()
             .flex_col();
@@ -313,7 +341,8 @@ impl ShellView {
                 continue;
             };
             any_row = true;
-            let focused = cursor.as_deref() == Some(id.as_str());
+            let focused = cursor == Some(id.as_str());
+            let active = shell.selection(Mode::Software) == Some(id.as_str());
             let text = review.accessible_row(id, locale).unwrap_or_default();
             let needs_admin =
                 item.permission.contains("permission") || item.permission.contains("administrator");
@@ -392,18 +421,9 @@ impl ShellView {
             let review_access_id = id.clone();
             let related_id = id.clone();
             let related_access_id = id.clone();
-            let host_ready = self.session.host_review().phase == crate::host_review::Phase::Ready
-                && self
-                    .session
-                    .host_review()
-                    .intents
-                    .iter()
-                    .any(|intent| intent.id() == id);
-            let awaiting = pending.as_deref() == Some(id.as_str())
-                || (host_ready && review.segment() != Some(SoftwareSegment::Uninstall));
             let settings_only = review.needs_settings_handoff(id);
             let cli_guidance = review.administrator_cli(id);
-            let preview_only = (awaiting && review.host_backed() && !host_ready)
+            let preview_only = (pending == Some(id.as_str()) && review.host_backed())
                 || self.session.host_action_busy()
                 || (review.segment() == Some(SoftwareSegment::Startup)
                     && item.permission != "allowed")
@@ -438,8 +458,7 @@ impl ShellView {
             let enabled_update = updates
                 && !self.session.host_action_busy()
                 && matches!(review.host_intent(id),Ok(Some(crate::host_review::Intent::Update{row})) if row.source=="winget");
-            rows = rows.child(
-                ui::list_row(t, ElementId::Name(element_id.clone()), if updates{checked}else{focused},focused)
+            let item_row = ui::list_row(t, ElementId::Name(element_id.clone()), if updates{checked}else{active},focused)
                     .flex_wrap()
                     .accessibility_id(element_id)
                     .aria_label(SharedString::from(text))
@@ -522,7 +541,7 @@ impl ShellView {
                     )
                     .when(updates && item.last!=copy::workbench_not_run(locale),|row|row.child(ui::muted(t,item.last.clone())))
                     .when(!updates || item.last==copy::workbench_not_run(locale),|row|row.child(ui::badge(t,status,tone)))
-                    .when(focused && !updates, |row| {
+                    .when(active && !updates, |row| {
                         row.child(
                             div()
                                 .w_full()
@@ -581,15 +600,11 @@ impl ShellView {
                                         "software-row-review",
                                         if preview_only {
                                             copy::pick(locale, "Preview only", "仅预览")
-                                        } else if awaiting {
-                                            copy::pick(locale, "Confirm", "确认")
                                         } else {
                                             copy::pick(locale, "Review", "审阅")
                                         },
                                         if preview_only {
                                             ButtonKind::Disabled
-                                        } else if awaiting {
-                                            ButtonKind::Danger
                                         } else {
                                             ButtonKind::Secondary
                                         },
@@ -617,8 +632,8 @@ impl ShellView {
                                     ),
                                 )),
                         )
-                    }),
-            );
+                    });
+            rows = rows.child(self.paged_row(item_row, id, true, cx));
         }
         if review.loading() {
             // The page bar already says what is being read.
@@ -680,10 +695,10 @@ impl ShellView {
                             if review.sort() == sort { ButtonKind::Primary } else { ButtonKind::Secondary })
                             .accessibility_id(id)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.session.software_set_sort(sort); this.software_sort_open = false; cx.notify();
+                                this.session.software_set_sort(sort); this.software_sort_open = false; this.paging.request_focus = true; cx.notify();
                             }))
                             .on_a11y_action(gpui::AccessibleAction::Click, on_view_a11y(cx, move |this, cx| {
-                                this.session.software_set_sort(sort); this.software_sort_open = false; cx.notify();
+                                this.session.software_set_sort(sort); this.software_sort_open = false; this.paging.request_focus = true; cx.notify();
                             }))
                     })))
             })
@@ -696,6 +711,7 @@ impl ShellView {
             .when_some(self.software_related_panel(t, cx), |card, panel| card.child(panel))
             .child(ui::divider(t))
             .child(rows.max_h(if review.related().is_some() { row_height * 0.55 } else { row_height }).overflow_y_scroll())
+            .when(!review.loading(), |card| card.child(self.pager(t, "software-page-up", "software-page-down", cx)))
             .into_any_element()
     }
 
@@ -725,6 +741,9 @@ impl ShellView {
         panel = match &related.result {
             None => panel.child(ui::muted(t, copy::pick(locale, "Reading related directories…", "正在读取相关目录…"))),
             Some(Err(reason)) => panel.child(ui::muted(t, match reason.as_str() {
+                "worker_start_failed" => copy::pick(locale, "The directory read could not start. Try again.", "目录读取任务未能启动，请重试。"),
+                "worker_interrupted" => copy::pick(locale, "The directory read was interrupted. Try again.", "目录读取中断，请重试。"),
+                "worker_timeout" => copy::pick(locale, "The directory read timed out. Try again.", "目录读取超时，请重试。"),
                 "protection_unavailable" => copy::pick(locale,
                     "The protection list could not be read. Related directories were not scanned.",
                     "无法读取保护清单，未扫描相关目录。"),

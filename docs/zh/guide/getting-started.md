@@ -42,9 +42,10 @@ cargo run --locked --bin devsweep -- --help
 
 ```powershell
 cargo run --locked --bin devsweep -- clean scan --root . --scope all --format json --output observation.json
+cargo run --locked --bin devsweep -- clean review --observation observation.json
 ```
 
-从该 V1 信封中的 `data.plan.targets[].id` 读取目标 ID，然后：
+从审阅结果或扫描信封的 `data.plan.targets[].id` 复制可选目标的完整 ID，替换下方的 `TARGET_ID`，仍使用原扫描文件：
 
 ```powershell
 cargo run --locked --bin devsweep -- clean plan --observation observation.json --select TARGET_ID --output plan.json
@@ -98,6 +99,18 @@ just gpui-dev
 ```
 
 `just gpui-dev` 从仓库根目录启动 GPUI 桌面窗口。
-最小窗口也会显示五个模式的名称。用 Alt+左方向键或 Alt+右方向键切换模式，
-F10 打开菜单，Tab 或 Shift+Tab 移动焦点。Enter 或空格激活当前控件。
-在[清理](./clean.md)中，先选择文件夹，再扫描项目。
+
+预览后，先核对目标，再点击写明操作的确认按钮，例如「确认移入回收站」。
+也可以按 Tab 将焦点移到该按钮，再按 Enter 或空格，或用读屏软件激活按钮。
+在搜索框或列表行按 Enter 不会提交更改。更改选择后，请重新预览。
+
+操作执行期间，请等结果显示后再关闭窗口或从托盘退出。取消不会撤销已开始的操作。
+没有正在执行的更改时，关闭窗口默认退出应用。如果已选择保留在托盘，且托盘可用，
+关闭窗口只会隐藏主窗。
+
+如果读取任务未能启动或意外中断，可以在当前页面重试。在“软件”页点**刷新**即可。
+图标加载失败不影响查看列表。读取超过 30 分钟后，桌面端会请求取消，并等待任务停止。
+
+对更改操作来说，“仍在等待”不代表已取消。任务结束前不能重复执行，DevSweep 也不会自动重试。
+如果显示“派发后结果未知”，请先核对历史记录和相关文件或应用的实际状态，再决定是否重新复核。
+标有“本次会话”的条目不是持久化审计记录。

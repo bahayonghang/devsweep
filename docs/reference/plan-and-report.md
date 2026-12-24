@@ -23,6 +23,29 @@ assume an exact size.
 Pass this file to `clean plan --observation`. Do not pass it to
 `clean preview` or `clean execute`.
 
+## Offline review page
+
+`clean review --observation FILE --format json` emits a V1 `clean.review`
+envelope. `outcome` is `succeeded` or `partial` for the whole report, not
+just the visible rows. Its `data` contains:
+
+- `report` and `matched`: counts (`count`, `recycle`, `command`, `inspect_only`)
+  and `totals` (`verified_bytes`, `partial_lower_bound_bytes`, `unknown_target_count`)
+  for all targets and all matches, respectively. Neither changes when you turn
+  the page. `report` also carries `completeness`, `diagnostics` and `coverage`.
+  A `null` coverage value means the report contains no coverage evidence.
+- `offset`, `limit`, `returned` and `rows`: the requested window and the
+  actual number of rows returned. Each row gives the full `id`, `scope`
+  (including `root` for projects), `path` if available, `rule_id`, `risk`,
+  `action`, `evidence` and `sizing_warnings`. The action category is
+  `recycle`, `command` or `inspect_only`.
+- Each row's `size_confidence` qualifies `estimated_bytes`: `verified` includes
+  measured zero, `lower_bound` is a positive minimum, and `unknown` has
+  `null` bytes.
+
+The page omits cleanup intents, command lines, default selections and preview
+digests. It cannot replace the scan file in `clean plan`.
+
 ## Cleanup plan
 
 `clean plan --observation FILE --select TARGET_ID --output FILE` writes a new

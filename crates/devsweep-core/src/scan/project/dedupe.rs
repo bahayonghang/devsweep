@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use crate::{
     filesystem::normalize_absolute_path,
@@ -10,154 +7,129 @@ use crate::{
 };
 
 pub(in crate::scan) fn dedupe_targets(mut targets: Vec<CleanTarget>) -> Vec<CleanTarget> {
-    mark_shared_rust_targets(&mut targets);
-    // Canonicalize once. The old scan compared every kept target to every later
-    // target and called `canonicalize` inside those comparisons, so 10k sibling
-    // caches did not finish a release scan in 10 minutes.
-    let footprints: Vec<Option<PathBuf>> = targets
+    let canonical: Vec<_> = targets
         .iter()
-        .map(|target| target.path.as_deref().map(canonical_footprint))
+        .map(|target| target.path.as_ref()?.canonicalize().ok())
         .collect();
-    let mut order: Vec<usize> = (0..targets.len()).collect();
-    order.sort_by(|&left, &right| {
-        let left_depth = footprints[left]
-            .as_ref()
-            .map(|path| path.components().count());
-        let right_depth = footprints[right]
-            .as_ref()
-            .map(|path| path.components().count());
+    mark_shared_rust_targets(&mut targets, &canonical);
+
+    // Path ordering is component-wise: a kept parent precedes one contiguous
+    // run of descendants. Only the last survivor can cover the next entry.
+    let mut candidates: Vec<_> = targets
+        .iter()
+        .enumerate()
+        .map(|(index, target)| Candidate {
+            owner: owner_key(&target.scope),
+            action: action_key(&target.action),
+            path: canonical[index].as_deref().or(target.path.as_deref()),
+            id: target.id.as_str(),
+            index,
+        })
+        .collect();
+    candidates.sort_unstable_by(|left, right| {
+        #[cfg(test)]
+        tests::ORDER.set(tests::ORDER.get() + 1);
+        left.cmp(right)
+    });
+    let mut duplicates = Vec::new();
+    candidates.dedup_by(|next, kept| {
+        #[cfg(test)]
+        tests::CANDIDATES.set(tests::CANDIDATES.get() + 1);
+        if kept.owner != next.owner || kept.action != next.action {
+            return false;
+        }
+        if kept.path == next.path && (kept.path.is_some() || kept.id == next.id) {
+            duplicates.push((kept.index, next.index));
+            return true;
+        }
+        if let (Some(parent), Some(child)) = (kept.path, next.path) {
+            #[cfg(test)]
+            tests::ANCESTORS.set(tests::ANCESTORS.get() + 1);
+            return child.starts_with(parent);
+        }
+        false
+    });
+
+    // Restore the original depth / ID / input order, independent of the
+    // grouping above. Merge only evidence, never size or selection authority.
+    let mut order: Vec<_> = candidates
+        .into_iter()
+        .map(|row| (row.path.map(|p| p.components().count()), row.index))
+        .collect();
+    drop(canonical);
+    order.sort_unstable_by(|&(left_depth, left), &(right_depth, right)| {
+        #[cfg(test)]
+        tests::ORDER.set(tests::ORDER.get() + 1);
         left_depth
             .cmp(&right_depth)
             .then_with(|| targets[left].id.as_str().cmp(targets[right].id.as_str()))
+            .then_with(|| left.cmp(&right))
     });
-
-    let mut slots: Vec<Option<CleanTarget>> = targets.into_iter().map(Some).collect();
-    let mut kept_indices = Vec::new();
-    let mut buckets: HashMap<String, Vec<usize>> = HashMap::new();
-    for index in order {
-        let key = action_bucket_key(slots[index].as_ref().expect("slot"));
-        let bucket = buckets.entry(key).or_default();
-        if let Some(&existing) = bucket.iter().find(|&&existing| {
-            same_cached_footprint(
-                &footprints[existing],
-                &footprints[index],
-                slots[existing].as_ref().expect("kept slot"),
-                slots[index].as_ref().expect("candidate slot"),
-            )
-        }) {
-            let evidence = std::mem::take(&mut slots[index].as_mut().expect("candidate").evidence);
-            merge_unique_evidence(slots[existing].as_mut().expect("kept"), evidence);
-            continue;
-        }
-        if bucket
-            .iter()
-            .any(|&existing| parent_cached_covers(&footprints[existing], &footprints[index]))
-        {
-            continue;
-        }
-        bucket.push(index);
-        kept_indices.push(index);
+    for (kept, duplicate) in duplicates {
+        let evidence = std::mem::take(&mut targets[duplicate].evidence);
+        merge_unique_evidence(&mut targets[kept], evidence);
     }
-
-    kept_indices
+    let mut slots: Vec<_> = targets.into_iter().map(Some).collect();
+    order
         .into_iter()
-        .map(|index| slots[index].take().expect("kept target"))
+        .map(|(_, index)| slots[index].take().expect("unique kept target"))
         .collect()
 }
 
-/// Partition key equivalent to [`same_action_identity`]. Targets in different
-/// buckets cannot merge or cover each other.
-fn action_bucket_key(target: &CleanTarget) -> String {
-    let owner = match &target.scope {
-        Scope::Global => "global".to_string(),
-        Scope::Project { root } => {
-            normalize_absolute_path(root).unwrap_or_else(|_| root.to_string_lossy().into_owned())
-        }
-    };
-    let action = match &target.action {
-        CleanAction::MoveToTrash { .. } => "trash".to_string(),
-        CleanAction::NoopInspectOnly => "noop".to_string(),
+// The field order groups equal actions before comparing footprints. ID and
+// input position break ties exactly as in the final observation order.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Candidate<'a> {
+    owner: Owner<'a>,
+    action: Action<'a>,
+    path: Option<&'a Path>,
+    id: &'a str,
+    index: usize,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Owner<'a> {
+    Global,
+    Project(String),
+    Original(&'a Path),
+}
+
+fn owner_key(scope: &Scope) -> Owner<'_> {
+    match scope {
+        Scope::Global => Owner::Global,
+        Scope::Project { root } => root
+            .to_str()
+            .and_then(|_| normalize_absolute_path(root).ok())
+            .map_or(Owner::Original(root), Owner::Project),
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Action<'a> {
+    Trash,
+    Inspect,
+    Delete(bool),
+    Command(&'a str, &'a [String], Option<&'a Path>, bool),
+}
+
+fn action_key(action: &CleanAction) -> Action<'_> {
+    match action {
+        CleanAction::MoveToTrash { .. } => Action::Trash,
+        CleanAction::NoopInspectOnly => Action::Inspect,
         CleanAction::DeletePermanently {
             requires_explicit_flag,
             ..
-        } => format!("delete:{requires_explicit_flag}"),
+        } => Action::Delete(*requires_explicit_flag),
         CleanAction::Command {
             program,
             args,
             cwd,
             irreversible,
-        } => {
-            let cwd = cwd
-                .as_ref()
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            format!("cmd\0{program}\0{}\0{cwd}\0{irreversible}", args.join("\0"))
-        }
-    };
-    format!("{owner}\0{action}")
-}
-
-pub(super) fn footprint_depth(path: &Path) -> usize {
-    canonical_footprint(path).components().count()
-}
-
-fn canonical_footprint(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-fn same_action_identity(left: &CleanTarget, right: &CleanTarget) -> bool {
-    // Preserve competing owners for the observational footprint
-    // projection. A matching cleanup method does not prove exclusive ownership.
-    let same_owner = match (&left.scope, &right.scope) {
-        (Scope::Global, Scope::Global) => true,
-        (Scope::Project { root: left }, Scope::Project { root: right }) => {
-            left == right
-                || matches!((normalize_absolute_path(left), normalize_absolute_path(right)),
-                (Ok(left), Ok(right)) if left == right)
-        }
-        _ => false,
-    };
-    if !same_owner {
-        return false;
-    }
-    match (&left.action, &right.action) {
-        (CleanAction::MoveToTrash { .. }, CleanAction::MoveToTrash { .. })
-        | (CleanAction::NoopInspectOnly, CleanAction::NoopInspectOnly) => true,
-        (
-            CleanAction::DeletePermanently {
-                requires_explicit_flag: left_flag,
-                ..
-            },
-            CleanAction::DeletePermanently {
-                requires_explicit_flag: right_flag,
-                ..
-            },
-        ) => left_flag == right_flag,
-        (
-            CleanAction::Command {
-                program: left_program,
-                args: left_args,
-                cwd: left_cwd,
-                irreversible: left_irreversible,
-            },
-            CleanAction::Command {
-                program: right_program,
-                args: right_args,
-                cwd: right_cwd,
-                irreversible: right_irreversible,
-            },
-        ) => {
-            left_program == right_program
-                && left_args == right_args
-                && left_cwd == right_cwd
-                && left_irreversible == right_irreversible
-        }
-        _ => false,
+        } => Action::Command(program, args, cwd.as_deref(), *irreversible),
     }
 }
 
-fn mark_shared_rust_targets(targets: &mut [CleanTarget]) {
+fn mark_shared_rust_targets(targets: &mut [CleanTarget], canonical: &[Option<PathBuf>]) {
     let mut located = targets
         .iter()
         .enumerate()
@@ -171,8 +143,8 @@ fn mark_shared_rust_targets(targets: &mut [CleanTarget]) {
             }) {
                 return None;
             }
-            let path =
-                normalize_absolute_path(&canonical_footprint(target.path.as_deref()?)).ok()?;
+            let path = canonical[index].as_deref().or(target.path.as_deref())?;
+            let path = normalize_absolute_path(path).ok()?;
             let owner = normalize_absolute_path(root).ok()?;
             Some((
                 path.split('/')
@@ -224,26 +196,6 @@ fn mark_shared_rust_targets(targets: &mut [CleanTarget]) {
     }
 }
 
-fn same_cached_footprint(
-    left: &Option<PathBuf>,
-    right: &Option<PathBuf>,
-    left_target: &CleanTarget,
-    right_target: &CleanTarget,
-) -> bool {
-    match (left, right) {
-        (Some(left), Some(right)) => left == right,
-        (None, None) => left_target.id == right_target.id,
-        _ => false,
-    }
-}
-
-fn parent_cached_covers(parent: &Option<PathBuf>, child: &Option<PathBuf>) -> bool {
-    match (parent, child) {
-        (Some(parent), Some(child)) => child != parent && child.starts_with(parent),
-        _ => false,
-    }
-}
-
 fn merge_unique_evidence(existing: &mut CleanTarget, evidence: Vec<Evidence>) {
     for item in evidence {
         if !existing.evidence.contains(&item) {
@@ -254,16 +206,27 @@ fn merge_unique_evidence(existing: &mut CleanTarget, evidence: Vec<Evidence>) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static ORDER: Cell<usize> = const { Cell::new(0) };
+        pub(super) static CANDIDATES: Cell<usize> = const { Cell::new(0) };
+        pub(super) static ANCESTORS: Cell<usize> = const { Cell::new(0) };
+    }
 
     use super::*;
     use crate::model::{
         CleanAction, CleanTarget, Ecosystem, RiskLevel, Scope, TargetId, TargetKind,
     };
 
-    fn sibling(index: usize) -> CleanTarget {
-        let root = PathBuf::from(format!("C:\\isolated\\p{index:05}"));
-        let path = root.join(".pytest_cache");
+    fn sibling(base: &Path, index: usize, same_owner: bool) -> CleanTarget {
+        let package = base.join(format!("p{index:05}"));
+        let path = package.join(".pytest_cache");
+        let root = if same_owner {
+            base.to_path_buf()
+        } else {
+            package
+        };
         CleanTarget {
             id: TargetId::new(format!("python.pytest_cache:{index}")),
             scope: Scope::Project { root },
@@ -283,27 +246,136 @@ mod tests {
     }
 
     #[test]
-    fn action_bucket_key_matches_same_action_identity() {
-        let left = sibling(1);
-        let right = sibling(2);
-        assert!(!same_action_identity(&left, &right));
-        assert_ne!(action_bucket_key(&left), action_bucket_key(&right));
-        let mut same = sibling(1);
-        same.id = TargetId::new("other-id");
-        assert!(same_action_identity(&left, &same));
-        assert_eq!(action_bucket_key(&left), action_bucket_key(&same));
+    fn distinct_command_arguments_and_working_directories_never_merge() {
+        let fixture = tempfile::tempdir().unwrap();
+        let command = |args, cwd| CleanTarget {
+            action: CleanAction::Command {
+                program: "fixture".into(),
+                args,
+                cwd,
+                irreversible: false,
+            },
+            ..sibling(fixture.path(), 1, true)
+        };
+        let input = vec![
+            command(vec![], None),
+            command(vec![String::new()], None),
+            command(vec![], Some(PathBuf::new())),
+            command(vec!["a".into(), "b".into()], None),
+            command(vec!["b".into(), "a".into()], None),
+        ];
+        assert_eq!(dedupe_targets(input.clone()), input);
+    }
+
+    #[test]
+    fn missing_paths_only_match_by_id_within_their_owner_and_action() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut missing = sibling(fixture.path(), 1, true);
+        missing.path = None;
+        missing.action = CleanAction::NoopInspectOnly;
+        missing.selected_by_default = false;
+        let mut duplicate = missing.clone();
+        duplicate.evidence.push(Evidence::UserConfigured);
+        let mut other_id = missing.clone();
+        other_id.id = TargetId::new("z");
+        let mut other_scope = missing.clone();
+        other_scope.scope = Scope::Global;
+        let mut other_action = missing.clone();
+        other_action.action = CleanAction::Command {
+            program: "fixture".into(),
+            args: vec![],
+            cwd: None,
+            irreversible: false,
+        };
+        let mut located = missing.clone();
+        located.path = Some(fixture.path().join("missing"));
+
+        let output = dedupe_targets(vec![
+            located.clone(),
+            missing.clone(),
+            other_id.clone(),
+            other_scope.clone(),
+            duplicate,
+            other_action.clone(),
+        ]);
+        missing.evidence.push(Evidence::UserConfigured);
+        assert_eq!(
+            output,
+            [missing, other_scope, other_action, other_id, located]
+        );
+    }
+
+    #[test]
+    fn unresolved_paths_compare_as_components_without_changing_observations() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut parent = sibling(fixture.path(), 1, true);
+        parent.estimated_bytes = 12;
+        parent.selected_by_default = false;
+        let path = parent.path.as_ref().unwrap();
+        assert!(path.canonicalize().is_err());
+        let mut duplicate = parent.clone();
+        duplicate.id = TargetId::new("z");
+        duplicate.selected_by_default = true;
+        duplicate.estimated_bytes = 100;
+        duplicate.evidence.push(Evidence::UserConfigured);
+        let at = |index, path: PathBuf| CleanTarget {
+            path: Some(path.clone()),
+            action: CleanAction::MoveToTrash { path },
+            ..sibling(fixture.path(), index, true)
+        };
+        let prefix = at(2, path.with_file_name(".pytest_cache2"));
+        let child = at(3, path.join("child"));
+        let sibling = sibling(fixture.path(), 4, true);
+        let mut input = vec![
+            child,
+            prefix.clone(),
+            duplicate,
+            sibling.clone(),
+            parent.clone(),
+        ];
+        parent.evidence.push(Evidence::UserConfigured);
+        let expected = [parent, prefix, sibling];
+        assert_eq!(dedupe_targets(input.clone()), expected);
+        input.reverse();
+        assert_eq!(dedupe_targets(input), expected);
+    }
+
+    fn measure_siblings(same_owner: bool) {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut previous = None;
+        for n in [2_000, 4_000, 8_000] {
+            // A fixed permutation avoids timing thresholds and pre-sorted input.
+            let targets = (0..n)
+                .map(|i| sibling(fixture.path(), (i * 7919) % n, same_owner))
+                .collect();
+            ORDER.set(0);
+            CANDIDATES.set(0);
+            ANCESTORS.set(0);
+            let kept = dedupe_targets(targets);
+            assert_eq!(kept.len(), n);
+            let mut ids: Vec<_> = (0..n).map(|i| format!("python.pytest_cache:{i}")).collect();
+            ids.sort();
+            assert!(kept.iter().map(|t| t.id.as_str()).eq(ids.iter()));
+            let work = [ORDER.get(), CANDIDATES.get(), ANCESTORS.get()];
+            assert!(ORDER.get() > 0 && CANDIDATES.get() > 0);
+            assert!(!same_owner || ANCESTORS.get() > 0);
+            eprintln!("same_owner={same_owner} n={n} ordering/candidates/ancestors={work:?}");
+            if let Some(prior) = previous {
+                for (now, before) in work.into_iter().zip(prior) {
+                    assert!(now == 0 || now < 3 * before, "{work:?} vs {prior:?}");
+                }
+            }
+            previous = Some(work);
+        }
+    }
+
+    #[test]
+    fn one_project_sibling_caches_avoid_pairwise_scans() {
+        measure_siblings(true);
     }
 
     #[test]
     fn distinct_project_caches_stay_separate_without_a_quadratic_scan() {
-        let targets: Vec<_> = (0..4_000).map(sibling).collect();
-        let started = Instant::now();
-        let deduped = dedupe_targets(targets);
-        let elapsed = started.elapsed();
-        assert_eq!(deduped.len(), 4_000);
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "4000 distinct project caches took {elapsed:?}"
-        );
+        measure_siblings(false);
     }
 }

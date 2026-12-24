@@ -196,23 +196,26 @@ pub enum SoftwareHostLoad {
 /// software, updates runs the bounded `winget upgrade` probe, and startup lists
 /// the four fixed sources. Blocking; never call it on the UI thread.
 #[must_use]
-pub fn load_host(segment: SoftwareSegment) -> Option<SoftwareHostLoad> {
+pub fn load_host(
+    segment: SoftwareSegment,
+    cancel: &std::sync::Arc<devsweep_core::process::FlagCancelObserver>,
+) -> Option<SoftwareHostLoad> {
     match segment {
         SoftwareSegment::Uninstall => Some(SoftwareHostLoad::Inventory(
             devsweep_core::software::inventory_software(
                 devsweep_core::software::SoftwareInventorySource::All,
-                None,
+                Some(cancel),
             )
             .map_err(|error| error.to_string()),
         )),
         SoftwareSegment::Updates => {
             let inventory = devsweep_core::software::inventory_software(
                 devsweep_core::software::SoftwareInventorySource::All,
-                None,
+                Some(cancel),
             )
             .ok();
             Some(SoftwareHostLoad::Updates(
-                devsweep_core::software::check_software_updates(inventory.as_ref(), None),
+                devsweep_core::software::check_software_updates(inventory.as_ref(), Some(cancel)),
             ))
         }
         SoftwareSegment::Startup => Some(SoftwareHostLoad::Startup(
@@ -309,6 +312,12 @@ impl SoftwareReview {
         self.related = None;
         self.loading = true;
         self.lines = vec![copy::software_loading(locale, segment_key(segment)).to_string()];
+    }
+
+    /// Keep the current segment and its Refresh action available after failure.
+    pub fn host_load_failed(&mut self, message: &str) {
+        self.loading = false;
+        self.lines = vec![message.to_owned()];
     }
 
     /// Installs a finished host load. The caller drops loads for a segment
@@ -706,6 +715,7 @@ impl SoftwareReview {
     pub fn selected_updates(&self) -> &[String] {
         &self.selected_updates
     }
+
     pub fn toggle_update(&mut self, id: &str) -> bool {
         if self.segment != Some(SoftwareSegment::Updates) {
             return false;
@@ -831,22 +841,13 @@ impl SoftwareReview {
         }
     }
 
-    /// Rows that pass the current search and filter.
-    #[must_use]
-    pub fn visible_count(&self) -> usize {
-        self.items
-            .iter()
-            .filter(|item| self.filter_matches(item) && self.query_matches(item))
-            .count()
-    }
-
+    /// Rows that pass the current search and filter, in display order.
     #[must_use]
     pub fn filtered_ids(&self) -> Vec<String> {
         let mut items = self
             .items
             .iter()
             .filter(|item| self.filter_matches(item) && self.query_matches(item))
-            .cloned()
             .collect::<Vec<_>>();
         items.sort_by(|left, right| {
             let order = match self.sort() {
@@ -861,7 +862,7 @@ impl SoftwareReview {
             };
             order.then_with(|| left.id.cmp(&right.id))
         });
-        items.into_iter().map(|item| item.id).collect()
+        items.into_iter().map(|item| item.id.clone()).collect()
     }
 
     #[must_use]
@@ -2196,7 +2197,6 @@ mod tests {
             .map(|id| review.item(id).expect("item").name.clone())
             .collect::<Vec<_>>();
         assert_eq!(names, ["Partial", "Reported", "Unknown"]);
-        assert_eq!(review.visible_count(), 3);
         review.cycle_sort();
         assert_eq!(review.sort(), SoftwareSort::Name);
     }

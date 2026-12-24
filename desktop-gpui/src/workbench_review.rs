@@ -731,8 +731,18 @@ mod tests {
         let mut session = Session::unbacked();
         session.show_mode(Mode::Software);
         session.set_row_ids(Mode::Software, ids);
-        session.set_mode_row_window(Mode::Software, 0);
         session.select_mode_row(Mode::Software, far.clone());
+        assert_eq!(
+            session.shell().focused_row(Mode::Software),
+            Some(far.as_str())
+        );
+        assert!(
+            session
+                .shell()
+                .visible_row_ids(Mode::Software)
+                .contains(&far)
+        );
+        session.set_mode_row_window(Mode::Software, 0);
         let visible = session.shell().visible_row_ids(Mode::Software);
         assert!(visible.len() <= VISIBLE_ROW_CAPACITY);
         assert!(!visible.contains(&far));

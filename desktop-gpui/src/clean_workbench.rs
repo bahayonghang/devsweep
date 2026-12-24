@@ -879,7 +879,6 @@ impl CleanWorkbench {
         Some(true)
     }
 
-    #[cfg(test)]
     pub fn selected_ids(&self) -> &BTreeSet<String> {
         &self.selected
     }
@@ -1293,11 +1292,14 @@ impl CleanWorkbench {
         Some(start)
     }
 
-    /// Records that cooperative cancellation was requested for an active worker.
-    pub fn on_cancel_requested(&mut self) {
-        if matches!(self.phase, CleanPhase::Scanning | CleanPhase::Cleaning) {
-            self.set_notice(Some(CleanOutcomeNotice::Canceled));
-        }
+    /// A worker stopped without a usable report. Never reuse its authority.
+    pub(crate) fn worker_failed(&mut self, detail: &str, notice: CleanOutcomeNotice) {
+        self.phase = CleanPhase::Failed;
+        self.preview = None;
+        self.execution = None;
+        self.result_counts = None;
+        self.failure_detail = Some(detail.to_owned());
+        self.set_notice(Some(notice));
     }
 
     /// Applies one execution payload and derives the terminal phase.
@@ -1487,6 +1489,8 @@ impl CleanWorkbench {
                 | "scanning"
                 | "scanned"
                 | "review"
+                | "pages"
+                | "results-pages"
                 | "previewed"
                 | "complete"
                 | "mixed"
@@ -1500,17 +1504,22 @@ impl CleanWorkbench {
         if state == "landing" {
             return true;
         }
-        let rows = (0..4)
+        let count = match state {
+            "pages" => 100,
+            "results-pages" => 101,
+            _ => 4,
+        };
+        let rows = (0..count)
             .map(|index| CleanRow {
                 id: format!("fixture-{index}"),
                 plan_index: index,
-                rule_id: if index == 3 {
+                rule_id: if index == count - 1 {
                     "rust.target"
                 } else {
                     "python.pytest_cache"
                 }
                 .to_string(),
-                provider: if index == 3 { "rust" } else { "python" }.to_string(),
+                provider: if index == count - 1 { "rust" } else { "python" }.to_string(),
                 scope: CleanRowScope::Project {
                     root: "C:/review-fixture".to_string(),
                 },
@@ -1519,13 +1528,13 @@ impl CleanWorkbench {
                 size_complete: index != 2,
                 inspect_only: false,
                 occupancy: None,
-                ecosystem: if index == 3 {
+                ecosystem: if index == count - 1 {
                     Ecosystem::Rust
                 } else {
                     Ecosystem::Python
                 },
                 kind: TargetKind::TestCache,
-                recycle_eligible: index != 3,
+                recycle_eligible: index != count - 1,
                 selected_by_default: true,
             })
             .collect::<Vec<_>>();
@@ -1556,13 +1565,19 @@ impl CleanWorkbench {
             };
             self.phase = CleanPhase::Scanning;
             self.on_scan_observations(observations);
+        } else if state == "pages" {
+            self.begin_review();
         } else if matches!(state, "review" | "previewed") {
             self.toggle_selected("fixture-0");
-        } else if matches!(state, "complete" | "mixed" | "canceled" | "audit-failed") {
+        } else if matches!(
+            state,
+            "complete" | "mixed" | "canceled" | "audit-failed" | "results-pages"
+        ) {
+            let outcomes = self.rows.len() - 1;
             let mut report = ExecutionReport {
                 dry_run: false,
-                selected: 3,
-                attempted: 3,
+                selected: outcomes,
+                attempted: outcomes,
                 succeeded: 0,
                 failed: 0,
                 skipped: 0,
@@ -1573,7 +1588,7 @@ impl CleanWorkbench {
                 confirmation_digest: ConfirmationDigest::new("00".repeat(32)),
                 audit_log: None,
             };
-            for index in 0..3 {
+            for index in 0..outcomes as u64 {
                 let target_id = TargetId::new(format!("fixture-{index}"));
                 let status = if state == "audit-failed" && index == 0 {
                     OutcomeStatus::Failed {
@@ -3113,6 +3128,8 @@ mod tests {
     #[test]
     fn clean_native_fixtures_never_grant_plan_or_execution_authority() {
         for state in [
+            "pages",
+            "results-pages",
             "landing",
             "scanning",
             "scanned",

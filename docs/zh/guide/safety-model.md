@@ -8,6 +8,7 @@ DevSweep 将发现、计划、验证和副作用分开处理。这是产品边�
 记录证据、风险级别、清理意图、大小信息和健康诊断。扫描不会执行清理操作。
 
 用 `--format json --output FILE` 保存观察结果。该 JSON 不是可运行计划。
+`clean review --observation FILE` 只读取已保存的观察结果。审阅页没有授权摘要，也不能用作 `clean plan` 的输入。
 
 ## 将保存的文档视为不可信输入
 

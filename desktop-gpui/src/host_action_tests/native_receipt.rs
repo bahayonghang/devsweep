@@ -4,6 +4,40 @@ use crate::preferences::DesktopTheme;
 use devsweep_core::status::{FakeClock, KeepAwakeService, RecordingBackend};
 
 #[test]
+#[ignore = "interactive debug window: explicit confirmation with an isolated counting executor"]
+fn native_explicit_confirmation_receipt() {
+    let scene = std::env::var("DEVSWEEP_NATIVE_CONFIRM_RECEIPT")
+        .expect("expected locale:theme:scale:count");
+    let parts: Vec<_> = scene.split(':').collect();
+    let [language, theme, scale, expected] = parts.as_slice() else {
+        panic!("expected en|zh:light|dark:100|110|125:0|1")
+    };
+    assert!(matches!(*expected, "0" | "1"));
+    let (mut session, calls, release) = paused_update();
+    session.set_locale(match *language {
+        "en" => Locale::En,
+        "zh" => Locale::ZhCn,
+        _ => panic!("unknown language"),
+    });
+    session.set_theme(match *theme {
+        "light" => DesktopTheme::Light,
+        "dark" => DesktopTheme::Dark,
+        _ => panic!("unknown theme"),
+    });
+    assert!(matches!(*scale, "100" | "110" | "125"));
+    session.set_text_scale(scale.parse().unwrap());
+    session.activation_release = Some(release);
+    crate::view::run(session);
+    let targets: Vec<_> = calls.try_iter().collect();
+    eprintln!("confirmation calls={} targets={targets:?}", targets.len());
+    if *expected == "1" {
+        assert_eq!(targets, ["Atlas.Editor"]);
+    } else {
+        assert!(targets.is_empty());
+    }
+}
+
+#[test]
 #[ignore = "opens a fixed native review window for the Windows receipt harness"]
 fn native_host_review_receipt() {
     let Ok(scene) = std::env::var("DEVSWEEP_NATIVE_HOST_RECEIPT") else {

@@ -33,6 +33,14 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
   解析，输入与输出路径必须不同。
 - `--help` 输出帮助，`--version` 输出 DevSweep 版本。
 
+### 保存操作结果
+
+请在已有目录中选一个新文件名。修改主机或保存的设置前，DevSweep 会检查 `--output`，但不会预先创建文件。目标已存在（`output_exists`）、父目录无效或无法检查（`output_open_failed`）时，命令退出 6，不执行操作。指定 `--output` 后，标准输出管道关闭不影响执行。
+
+未指定 `--output` 时，如果 Windows 检测到标准输出管道的读取方已退出，DevSweep 会向标准错误写入 `broken_pipe`，退出 0，不执行操作。其他平台只在写入时发现断管。如果读取方中途退出，人读和 JSON 输出都保留操作原有的退出码：成功为 0，部分完成为 5，失败或结果未知为 6，派发前取消为 130。**单凭退出码 0 无法判断操作是否执行过。**
+
+预检不能占用文件名，也无法保证之后一直可写。如果其他程序抢先创建了同名文件，DevSweep 不会覆盖它。同名冲突、写入或同步失败时，命令退出 6，不会撤销或重试已执行的操作。再次执行前，请先核对实际状态和可用的 `history` 记录。
+
 ## Shell 补全
 
 `devsweep completion <powershell|bash|zsh|fish>` 将补全脚本写到标准输出。将脚本保存到该 Shell 会加载的文件。[安装指南](../guide/getting-started.md#shell-补全)列出四种 Shell 的命令和加载位置。
@@ -41,7 +49,8 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 
 | 命令 | 选项和默认值 |
 | --- | --- |
-| `clean scan` | 可重复 `--root <PATH>`（默认 `.`）；`--scope <projects|global|all|downloads>`（默认 `all`）；可选 `--rescan-target <TARGET_ID>`；`--format <human|json>`；可选 `--output`。重新测量要求一个 root 且 scope 包含 projects。 |
+| `clean scan` | 可重复 `--root <PATH>`（默认 `.`）；`--scope <projects\|global\|all\|downloads>`（默认 `all`）；可选 `--rescan-target <TARGET_ID>`；`--format <human\|json>`；可选 `--output`。复测要求恰好一个根目录，范围为 `projects` 或 `all`。先扫描所选范围，再仅对本次发现的指定 ID 加大预算复测。人读和 JSON 报告都按更新后的估算值排名。 |
+| `clean review` | 必需 `--observation <FILE>`。可选 `--project <PATH>`（项目根绝对路径）、`--offset <N>`（默认 `0`）、`--limit <N>`（`1..1000`，默认 `100`）、`--format <human\|json>`（默认 `human`）和 `--output <FILE>`（只新建文件，不能与输入同路径）。 |
 | `clean plan` | 必需 `--observation <FILE>`、一个或多个 `--select <TARGET_ID>` 和新建的 `--output <FILE>`；只生成版本化计划。 |
 | `clean preview` | 必需 `--plan <FILE>`；`--format <human|json>`；可选 `--output`。 |
 | `clean execute` | 必需 `--plan <FILE>`、`--preview-digest sha256:<64 位小写十六进制>` 和 `--confirm`；`--format <human|json>`；可选 `--output`。 |
@@ -49,6 +58,28 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 | `clean protect add` / `clean protect remove` | 必需 `--path <PATH>` 和 `--confirm`；`--format <human|json>`；可选 `--output`。 |
 | `clean rules list` | `--format <human|json>`；可选 `--output`。 |
 | `clean rules show` | 必需 `--id <RULE_ID>`；`--format <human|json>`；可选 `--output`。 |
+
+### 从扫描报告选取目标
+
+`clean review` 和 `clean plan` 的 `--observation` 都接受 `clean.scan` V1 JSON 信封，也可以直接读取其中的 V1 扫描报告。报告内的清理计划须为 V2。部分报告和缺少覆盖记录的旧报告仍可读取。扫描中的预览不能用作报告。
+
+`clean review` 离线读文件。`--project` 按当前平台的路径规则精确匹配报告中的完整项目根，不解析链接。不能用相对路径，也不能越过文件系统根目录。先排除全局项、同名或前缀相似的其他项目及嵌套项目，再按报告顺序分页。偏移超过末尾时返回空页。即使当前页为空，部分报告也退出 5，完整报告退出 0。仅人读输出可用 `--language`。详见[审阅页格式](/zh/reference/plan-and-report#离线审阅页)。
+
+```powershell
+devsweep clean review --observation scan.json --project C:\code\app --offset 100 --limit 50
+devsweep clean review --observation scan.json --format json --output page.json
+```
+
+创建计划时仍将 `scan.json` 交给 `clean plan`，不能用 `page.json` 代替。
+
+按希望保存的顺序重复传入 `--select`。新的 V2 计划只包含这些 ID。未知 ID、重复选择和仅检查项都会被拒绝。若报告内多行共用同一 ID，请重新扫描。DevSweep 会先校验所选动作和路径，再新建计划文件，不会覆盖已有计划。
+
+`clean preview` 按计划顺序只列出已选目标。每项都标为“已跳过（仅预览）”，表示没有执行清理命令、移动路径或写入执行审计。合法计划未选中任何目标时，仍返回实时摘要，退出码为 0。可对照 JSON 中的 `data.report.outcomes`、`data.report.estimated_recoverable` 和 `data.digest` 核对结果：
+
+```powershell
+devsweep --language zh-CN clean preview --plan plan.json
+devsweep clean preview --plan plan.json --format json
+```
 
 ## AI 工具旧版本
 
@@ -149,7 +180,7 @@ NDJSON 每行是一个完整的版本化事件，含 operation id 和单调递�
 
 | 退出码 | 含义 |
 | ---: | --- |
-| 0 | 成功，包括破管后正确取消并 join。 |
+| 0 | 成功或正常断管，详见[保存操作结果](#保存操作结果)。 |
 | 2 | 用法、TTY 或选项冲突。 |
 | 3 | 过期或无效授权。 |
 | 4 | 不可用、不支持或权限不足。 |
@@ -166,8 +197,9 @@ NDJSON 每行是一个完整的版本化事件，含 operation id 和单调递�
 <!-- cli-contract-manifest:start -->
 ```text
 devsweep|subcommands=analyze,clean,completion,doctor,history,optimize,software,status|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--version[action=version;names=-;required=false;default=-;values=-;range=-]|constraints=bare_stdin_stdout_tty,language_session_only
-devsweep clean|subcommands=ai,execute,plan,preview,protect,roots,rules,scan|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-]|constraints=language_human,create_new
+devsweep clean|subcommands=ai,execute,plan,preview,protect,review,roots,rules,scan|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-]|constraints=language_human,create_new
 devsweep clean scan|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--rescan-target[action=set;names=TARGET_ID;required=false;default=-;values=-;range=-];--root[action=append;names=PATH;required=false;default=.;values=-;range=-];--saved-roots[action=set_true;names=-;required=false;default=-;values=-;range=-];--scope[action=set;names=SCOPE;required=false;default=all;values=projects,global,all,downloads;range=-]|constraints=language_human,create_new,rescan_single_project_root,root_saved_roots_conflict,downloads_known_folder
+devsweep clean review|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--limit[action=set;names=N;required=false;default=100;values=-;range=1..1000];--observation[action=set;names=FILE;required=true;default=-;values=-;range=-];--offset[action=set;names=N;required=false;default=0;values=-;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--project[action=set;names=PATH;required=false;default=-;values=-;range=-]|constraints=language_human,create_new,input_output_distinct,exact_absolute_project,filter_before_paging
 devsweep clean plan|subcommands=-|options=--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--observation[action=set;names=FILE;required=true;default=-;values=-;range=-];--output[action=set;names=FILE;required=true;default=-;values=-;range=-];--select[action=append;names=TARGET_ID;required=true;default=-;values=-;range=-]|constraints=plan_only,no_language,no_format,create_new,input_output_distinct
 devsweep clean preview|subcommands=-|options=--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--plan[action=set;names=FILE;required=true;default=-;values=-;range=-]|constraints=language_human,create_new,input_output_distinct
 devsweep clean execute|subcommands=-|options=--confirm[action=set_true;names=-;required=true;default=-;values=-;range=-];--format[action=set;names=FORMAT;required=false;default=human;values=human,json;range=-];--help[action=help;names=-;required=false;default=-;values=-;range=-];--language[action=set;names=LANGUAGE;required=false;default=-;values=en,zh-CN;range=-];--output[action=set;names=FILE;required=false;default=-;values=-;range=-];--plan[action=set;names=FILE;required=true;default=-;values=-;range=-];--preview-digest[action=set;names=DIGEST;required=true;default=-;values=-;range=-]|constraints=language_human,create_new,input_output_distinct,digest_confirm,no_prompt

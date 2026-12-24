@@ -43,9 +43,11 @@ Scan, save the observation, then write a **new** plan from exact target IDs:
 
 ```powershell
 cargo run --locked --bin devsweep -- clean scan --root . --scope all --format json --output observation.json
+cargo run --locked --bin devsweep -- clean review --observation observation.json
 ```
 
-Read target IDs from `data.plan.targets[].id` in that V1 envelope. Then:
+Copy a selectable target's full ID from the review or `data.plan.targets[].id`
+in the saved scan. Replace `TARGET_ID` below, keeping the original observation:
 
 ```powershell
 cargo run --locked --bin devsweep -- clean plan --observation observation.json --select TARGET_ID --output plan.json
@@ -102,7 +104,24 @@ just gpui-dev
 ```
 
 `just gpui-dev` starts the GPUI desktop window from the repository root.
-The five mode tabs keep their labels at the minimum window size. Switch with
-Alt+Left or Alt+Right, open the menu with F10, and use Tab or Shift+Tab to
-move focus. Enter or Space activates the focused control. In [Clean](./clean.md),
-choose a folder before scanning projects.
+
+After previewing a change, check the target and click the button that names
+the action, such as **Confirm move to Recycle Bin**. You can also Tab to that
+button and press Enter or Space, or invoke it with a screen reader. Enter in a
+search field or on a list row does not confirm a change. If you change the
+selection, preview it again.
+
+While a change is running, wait for its result before closing the window or
+choosing **Exit** in the tray. Canceling does not undo work already started.
+When no change is running, closing the window exits by default. If you chose
+to stay in the tray, the window hides instead, provided the tray is available.
+
+If a read cannot start or stops unexpectedly, retry on the same page. In Software,
+use **Refresh**. Missing icons do not prevent you from reading the list. After
+30 minutes the desktop requests cancellation of a read and waits for it to stop.
+
+For a change, “still waiting” does not mean cancellation. DevSweep keeps the
+action locked until the worker finishes and never retries it automatically. If
+the result is unknown after dispatch, check History and the affected files or
+application before deciding whether to start a new review. Entries marked
+**This session** are not persisted audit records.

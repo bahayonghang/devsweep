@@ -39,13 +39,47 @@ Clean setup groups the scope, constraints, paths and one primary next step.
 See [Clean Review](./clean-review.md) for root and consent handling.
 Bulk selection will affect eligible
 matches across pages, preserve hidden selections, and disclose the complete
-selection before confirmation. Only an explicitly activated, labelled
-confirmation control may dispatch a reviewed host change; search Enter must
-not submit. Exit must wait for the actual mutation terminal. Keep the AI
-entry visible but explain and disable scanning outside the isolated environment.
+selection before confirmation. Keep the AI entry visible but explain and
+disable scanning outside the isolated environment.
 
 The linked spec owns the offline report interface, acceptance matrix and
 performance gates. These are delivery requirements, not measured results.
+
+## Confirmation and exit
+
+Clean, AI, Analyze recycling, Software (startup, updates, uninstall, Steam and
+leftover moves), maintenance (one or more items), process termination and
+keep-awake changes share the confirmation gate. Only a visible action-labelled
+control may consume the current review: click, Enter/Space on that focused
+control, or its UIA Invoke. Never promote a search, row or shell Enter to a
+confirmation. Changing the selection, eligibility or preview retires the old
+authority. Preserve live core checks even when the reviewed digest matches.
+
+For native activation evidence, use the ignored `native_explicit_confirmation_receipt`
+test with `DEVSWEEP_NATIVE_CONFIRM_RECEIPT=en:dark:100:1` (language `en`/`zh`,
+theme `light`/`dark`, scale `100`/`110`/`125`, expected calls `0`/`1`). Use a
+fresh process for each gesture. Its injected executor reports `Atlas.Editor`
+and pauses until **Release fixture**. Display-only fixtures are not evidence
+of successful dispatch. They must never acquire execution authority.
+
+## Background worker terminals
+
+- `Session` owns one join handle per launched job, including Clean/AI. Its return
+  slot carries one terminal independently of progress. Consume it once and only
+  release a matching task kind and generation. Reap superseded reads without
+  replacing newer rows, selection, preview or waiting state.
+- A start failure means nothing was dispatched. A read interruption is retryable
+  on the same page; icon failure leaves text usable. After 30 minutes request
+  cancellation of reads, show the wait and join before accepting a terminal.
+  Never use a deadline, missing progress or an empty response as a receipt.
+- A dispatched change keeps its execution lock past the deadline. Preserve
+  returned per-item outcomes, mark an interrupted dispatch unknown, and do not
+  submit remaining items or retry. Preserve late session receipts separately
+  from the fixed audit stores. Neither grants authority to execute again.
+- Run one poll only while workers remain. Notify on progress, a wait-state
+  transition or an applied terminal. On teardown request read cancellation and
+  join all owned handles. Cover start refusal, panic, deadline and reordered
+  delivery with controlled jobs, not sleeps or host changes.
 
 ## GPUI native control focus
 
@@ -70,6 +104,22 @@ clicks (including the already-selected tab), Tab/Shift+Tab, and keyboard
 activation in the native debug build. Source guards and state tests do not
 replace that runtime check.
 
+### Paged row focus
+
+Clean review, execution results, AI review, Software, Analyze and Optimize use
+aligned pages of at most 48 matching IDs. A target index reveals its containing
+page; the last page never borrows from the previous one. Derive the accessible
+range and both button states from that same slice. No off-page row may be
+appended as a way to preserve focus or expose another action.
+
+A page turn moves focus to its first row, not back to the previous selection.
+Keep checked IDs independent of focus. After filtering, sorting or refreshing,
+reveal the same ID when present, otherwise a valid neighbour without checking it.
+Report selected items outside the filter separately from other pages. Native
+row focus must scroll both the inner list and outer page when necessary, without
+stealing the caret from a user typing a query. Verify the accessible range,
+disabled endpoints, actual focused row and unchanged checks with UIA.
+
 ## GPUI Status live lifecycle
 
 Status samples while its selected page is visible and unpaused, or while the
@@ -89,8 +139,12 @@ the background.
 The notification icon uses a hidden top-level receiver, version-4 callbacks
 and native Open/Exit menu commands. Re-register both the icon and its version
 on TaskbarCreated. Closing the main window exits by default. A saved
-`stay_in_tray` choice hides it only if the icon is available. Keep the running
-host-action close guard on the caption, native close and tray Exit paths.
+`stay_in_tray` choice hides it only if the icon is available and hiding succeeds.
+Caption close, native close (including Alt+F4) and tray Exit share the same
+decision. A live mutation blocks both hiding and exiting and surfaces a reason,
+even after cancellation or navigation. Release only after delivery of the real
+terminal. Hiding preserves readers; actual exit requests cancellation and lets
+the owners finish shutdown. Tray Exit never redirects to hiding.
 The tray Keep awake action opens the existing Status review and confirmation.
 
 - Only a session with background jobs (the window) calls `spawn_live`; tests
