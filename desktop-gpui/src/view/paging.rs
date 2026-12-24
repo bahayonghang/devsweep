@@ -176,7 +176,11 @@ impl ShellView {
                 }
                 let rows = &this.paging.rows;
                 let bounds = target.page_bounds(geometry.bounds(), |b| reveal(rows, b));
-                reveal(&this.paging.page, bounds);
+                let viewport = this
+                    .support
+                    .scroll(this.session.shell().surface())
+                    .unwrap_or(&this.paging.page);
+                reveal(viewport, bounds);
                 cx.notify();
             },
         ))

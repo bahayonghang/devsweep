@@ -124,6 +124,17 @@ pub enum Surface {
     History,
 }
 
+impl Surface {
+    pub(crate) fn support_index(self) -> Option<usize> {
+        match self {
+            Self::Protection => Some(0),
+            Self::Rules => Some(1),
+            Self::History => Some(2),
+            _ => None,
+        }
+    }
+}
+
 pub const MENU: [Surface; 4] = [
     Surface::Settings,
     Surface::Protection,
@@ -609,7 +620,7 @@ pub struct ShellState {
     history_error: Option<Fault>,
     history_store: HistoryStoreView,
     history_selection: Option<String>,
-    rules: Vec<String>,
+    support_queries: [String; 3],
     scan_roots: Vec<String>,
     protections: Vec<String>,
     operation: Option<LiveOperation>,
@@ -648,7 +659,7 @@ impl ShellState {
             history_error: None,
             history_store: HistoryStoreView::NotLoaded,
             history_selection: None,
-            rules: Vec::new(),
+            support_queries: Default::default(),
             scan_roots: Vec::new(),
             protections: Vec::new(),
             operation: None,
@@ -702,7 +713,48 @@ impl ShellState {
     }
 
     pub fn rules(&self) -> &[String] {
-        &self.rules
+        use crate::copy::{clean_row_rebuild_cost, pick};
+        use std::sync::LazyLock;
+        static EN: LazyLock<Vec<String>> = LazyLock::new(|| catalog(Locale::En));
+        static ZH: LazyLock<Vec<String>> = LazyLock::new(|| catalog(Locale::ZhCn));
+        fn catalog(locale: Locale) -> Vec<String> {
+            devsweep_core::rules::rule_projections()
+                .into_iter()
+                .map(|rule| {
+                    let scope = if rule.scope == "project" {
+                        pick(locale, "Project", "项目")
+                    } else {
+                        pick(locale, "Global", "全局")
+                    };
+                    let effect = match rule.safety_class {
+                        "trash" => pick(locale, "Recycle Bin", "回收站"),
+                        "command" => pick(locale, "Tool command", "工具命令"),
+                        "deferred" => {
+                            pick(locale, "Deferred · not executable", "已推迟 · 不可执行")
+                        }
+                        _ => pick(locale, "Inspect only", "仅供查看"),
+                    };
+                    let detail = if rule.inspect_only {
+                        String::new()
+                    } else {
+                        clean_row_rebuild_cost(locale, &rule.id)
+                    };
+                    format!(
+                        "{} · {scope} · {effect}\n{}",
+                        rule.id,
+                        if detail.is_empty() {
+                            rule.rationale
+                        } else {
+                            detail
+                        }
+                    )
+                })
+                .collect()
+        }
+        match self.locale {
+            Locale::En => &EN,
+            Locale::ZhCn => &ZH,
+        }
     }
 
     pub fn history_selection(&self) -> Option<&str> {
@@ -3563,6 +3615,9 @@ impl Session {
 
     /// The shared field displays each mode's own query after navigation.
     pub fn search_query(&self) -> &str {
+        if let Some(index) = self.shell.surface().support_index() {
+            return &self.shell.support_queries[index];
+        }
         match self.shell.mode() {
             Mode::Clean => self.shell.row_query(Mode::Clean),
             Mode::Software => self.software_review.query(),
@@ -3576,6 +3631,10 @@ impl Session {
         if self.search_query() == query {
             return;
         }
+        if let Some(index) = self.shell.surface().support_index() {
+            self.shell.support_queries[index] = query;
+            return;
+        }
         match self.shell.mode() {
             Mode::Clean => {
                 self.clean_set_search(query);
@@ -3585,6 +3644,22 @@ impl Session {
             Mode::Status => self.status_set_query(query),
             Mode::Analyze => {}
         }
+    }
+
+    pub(crate) fn support_rows(&self) -> Vec<String> {
+        let query = self.search_query().trim().to_lowercase();
+        let matches = |row: &String| query.is_empty() || row.to_lowercase().contains(&query);
+        let source = match self.shell.surface() {
+            Surface::Protection => self.shell.protections(),
+            Surface::Rules => self.shell.rules(),
+            Surface::History => {
+                let mut rows = self.shell.history_rows();
+                rows.retain(matches);
+                return rows;
+            }
+            _ => return Vec::new(),
+        };
+        source.iter().filter(|row| matches(row)).cloned().collect()
     }
 
     /// Pick a process row for its local explanation. Picking the same row
@@ -5270,6 +5345,51 @@ mod tests {
         saved.text_scale_percent = 125;
         session.draft.commit_desktop(saved, &submitted);
         assert!(!session.draft_desktop_dirty());
+    }
+
+    #[test]
+    fn support_queries_do_not_filter_the_underlying_workbench() {
+        let mut session = Session::unbacked();
+        session.set_search_query("target".into());
+        session.open_menu_item(2);
+        assert_eq!(session.search_query(), "");
+        session.set_search_query("PYTEST".into());
+        let rules = session.support_rows();
+        assert!(
+            rules
+                .iter()
+                .any(|row| row.contains("python.pytest_cache") && row.contains("Recycle Bin"))
+        );
+        assert!(
+            rules
+                .iter()
+                .all(|row| row.to_lowercase().contains("pytest"))
+        );
+        session.open_menu_item(1);
+        assert_eq!(session.search_query(), "");
+        session.shell.protections = vec![
+            "C:\\workspace\\node".into(),
+            "C:\\workspace\\测试 folder".into(),
+        ];
+        session.set_search_query("测试".into());
+        assert_eq!(session.support_rows(), ["C:\\workspace\\测试 folder"]);
+        session.open_menu_item(3);
+        session.set_search_query("operation".into());
+        session.open_menu_item(2);
+        assert_eq!(session.search_query(), "PYTEST");
+        session.set_locale(Locale::ZhCn);
+        assert!(
+            session
+                .support_rows()
+                .iter()
+                .any(|row| row.contains("回收站"))
+        );
+        session.open_menu_item(1);
+        assert_eq!(session.search_query(), "测试");
+        session.open_menu_item(3);
+        assert_eq!(session.search_query(), "operation");
+        session.apply_key(NavKey::Escape);
+        assert_eq!(session.search_query(), "target");
     }
 
     #[test]

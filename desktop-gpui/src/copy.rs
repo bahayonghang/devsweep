@@ -76,8 +76,8 @@ pub fn settings_title(locale: Locale) -> &'static str {
 
 pub fn settings_subtitle(locale: Locale) -> &'static str {
     match locale {
-        Locale::En => "Appearance, language, and sampling preferences.",
-        Locale::ZhCn => "外观、语言和采样配置。",
+        Locale::En => "Preview changes here. Save to keep them after restart.",
+        Locale::ZhCn => "更改可在此预览，保存后重启仍生效。",
     }
 }
 
@@ -90,8 +90,10 @@ pub fn protection_title(locale: Locale) -> &'static str {
 
 pub fn protection_subtitle(locale: Locale) -> &'static str {
     match locale {
-        Locale::En => "Inspect protection policy without changing cleanup authority.",
-        Locale::ZhCn => "查看保护策略，不改变清理权限。",
+        Locale::En => {
+            "Clean skips these paths and their contents. Change protection in Clean review, then preview again."
+        }
+        Locale::ZhCn => "清理会跳过这些路径及其内容。请在清理审阅中更改保护，然后重新预览。",
     }
 }
 
@@ -104,8 +106,8 @@ pub fn rules_title(locale: Locale) -> &'static str {
 
 pub fn rules_subtitle(locale: Locale) -> &'static str {
     match locale {
-        Locale::En => "Inspect the rule catalogue.",
-        Locale::ZhCn => "查看规则目录。",
+        Locale::En => "Built-in rules describe possible actions. This list cannot run them.",
+        Locale::ZhCn => "内置规则说明可能采取的操作。此列表只供查看，不能执行操作。",
     }
 }
 
@@ -125,8 +127,10 @@ pub fn history_title(locale: Locale) -> &'static str {
 
 pub fn history_subtitle(locale: Locale) -> &'static str {
     match locale {
-        Locale::En => "Inspect past cleanup records.",
-        Locale::ZhCn => "查看既往清理记录。",
+        Locale::En => {
+            "Session results are separate from recorded totals. Moved bytes are not free space."
+        }
+        Locale::ZhCn => "本次会话的结果和审计累计值分开显示。移入回收站的容量不等于已释放空间。",
     }
 }
 

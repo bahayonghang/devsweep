@@ -217,6 +217,7 @@ pub struct ShellView {
     fonts: crate::fonts::FontCatalogue,
     analyze_menu: Option<page_analyze::NodeMenu>,
     paging: paging::Paging,
+    support: page_support::Support,
 }
 
 /// Route a resolved mode action to the session.
@@ -379,7 +380,14 @@ impl ShellView {
             self.close_analyze_menu(host, cx);
             return;
         }
-        self.session.apply_key(crate::shell::NavKey::Escape);
+        if self.fonts.open
+            && self.session.shell().surface() == Surface::Settings
+            && !self.session.shell().menu_open()
+        {
+            self.fonts.open = false;
+        } else {
+            self.session.apply_key(crate::shell::NavKey::Escape);
+        }
         cx.notify();
     }
 
@@ -688,6 +696,7 @@ impl Render for ShellView {
         // whole layout, not only the root font.
         window.set_rem_size(px(16.0 * f32::from(self.session.text_scale()) / 100.0));
         let compact = window.viewport_size().width < window.rem_size() * 69.0;
+        self.update_support_focus(window, cx);
         self.sync_inputs(&t, cx);
         #[cfg(all(windows, test))]
         if let Some(release) = self.session.activation_release.clone() {
@@ -946,7 +955,9 @@ impl ShellView {
             // model first so another mode's query cannot be published here.
             search.restore_content(self.session.search_query());
             search.set_style(base, cx);
-            let placeholder = if self.session.shell().mode() == Mode::Software {
+            let placeholder = if self.session.shell().surface().support_index().is_some() {
+                copy::pick(locale, "Search this list", "搜索当前列表")
+            } else if self.session.shell().mode() == Mode::Software {
                 match self.session.software_review().segment() {
                     Some(crate::workbench::SoftwareSegment::Updates) => {
                         copy::pick(locale, "Search updates", "搜索更新")
@@ -1101,7 +1112,8 @@ impl ShellView {
             "settings",
             copy::settings_title(locale),
             Session::open_settings,
-        );
+        )
+        .track_focus(&self.support.settings);
         let tabs = ui::segmented(t)
             .id("mode-tabs")
             .occlude()
@@ -1160,6 +1172,7 @@ impl ShellView {
                             .border_1()
                             .border_color(ui::NO_EDGE)
                             .keyboard_focus(t)
+                            .track_focus(&self.support.menu)
                             .when(menu_open, |b| b.bg(t.control_fill.color()))
                             .hover(|s| s.bg(t.control_fill.color()))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2290,7 +2303,7 @@ pub(crate) fn panel_entries(session: &Session, save_error: Option<&str>) -> Vec<
             entries.push(PanelEntry::Text(
                 copy::protection_subtitle(locale).to_string(),
             ));
-            entries.extend(shell.protections().iter().cloned().map(PanelEntry::Text));
+            entries.extend(session.support_rows().into_iter().map(PanelEntry::Text));
         }
         Surface::Rules => {
             entries.push(PanelEntry::Text(copy::rules_title(locale).to_string()));
@@ -2298,7 +2311,7 @@ pub(crate) fn panel_entries(session: &Session, save_error: Option<&str>) -> Vec<
             if shell.rules().is_empty() {
                 entries.push(PanelEntry::Text(copy::rules_empty(locale).to_string()));
             } else {
-                entries.extend(shell.rules().iter().cloned().map(PanelEntry::Text));
+                entries.extend(session.support_rows().into_iter().map(PanelEntry::Text));
             }
         }
         Surface::History => {
@@ -2307,7 +2320,7 @@ pub(crate) fn panel_entries(session: &Session, save_error: Option<&str>) -> Vec<
             entries.push(PanelEntry::Text(
                 copy::history_no_replay(locale).to_string(),
             ));
-            let history = shell.history_rows();
+            let history = session.support_rows();
             if history.is_empty() {
                 entries.push(PanelEntry::Text(
                     match shell.history_store() {
@@ -2843,6 +2856,7 @@ pub fn run(session: Session) {
                             fonts: crate::fonts::FontCatalogue::default(),
                             analyze_menu: None,
                             paging: Default::default(),
+                            support: page_support::Support::new(cx),
                         });
                         let closing_view = view.downgrade();
                         window.on_window_should_close(cx, move |window, cx| {
@@ -2875,8 +2889,16 @@ pub fn run(session: Session) {
                             })
                             .detach();
                             cx.observe(&search, |this, observed, cx| {
-                                let query = observed.read(cx).content().to_string();
-                                this.session.set_search_query(query);
+                                let query = observed.read(cx).content();
+                                if query == this.session.search_query() {
+                                    return;
+                                }
+                                if let Some(scroll) =
+                                    this.support.scroll(this.session.shell().surface())
+                                {
+                                    scroll.set_offset(Default::default());
+                                }
+                                this.session.set_search_query(query.to_owned());
                                 cx.notify();
                             })
                             .detach();

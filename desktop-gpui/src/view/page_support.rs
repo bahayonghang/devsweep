@@ -3,7 +3,76 @@
 use super::*;
 use crate::preferences::DesktopMotion;
 
+pub(super) struct Support {
+    scrolls: [gpui::ScrollHandle; 5],
+    pub(super) menu: FocusHandle,
+    pub(super) settings: FocusHandle,
+    diagnostics: FocusHandle,
+    fonts: FocusHandle,
+    previous: Surface,
+    menu_open: bool,
+    from_menu: bool,
+    fonts_open: bool,
+    compact: bool,
+}
+
+impl Support {
+    pub(super) fn new(cx: &App) -> Self {
+        Self {
+            scrolls: Default::default(),
+            menu: cx.focus_handle(),
+            settings: cx.focus_handle(),
+            diagnostics: cx.focus_handle(),
+            fonts: cx.focus_handle(),
+            previous: Surface::Mode,
+            menu_open: false,
+            from_menu: false,
+            fonts_open: false,
+            compact: true,
+        }
+    }
+
+    pub(super) fn scroll(&self, surface: Surface) -> Option<&gpui::ScrollHandle> {
+        Some(
+            &self.scrolls[match surface {
+                Surface::Settings => 3,
+                Surface::Diagnostics => 4,
+                other => other.support_index()?,
+            }],
+        )
+    }
+}
+
 impl ShellView {
+    pub(super) fn update_support_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let surface = self.session.shell().surface();
+        let menu = self.session.shell().menu_open();
+        let state = &mut self.support;
+        state.compact = window.viewport_size().width < window.rem_size() * 55.0;
+        if state.menu_open && !menu {
+            window.focus(&state.menu, cx);
+            state.from_menu = true;
+        } else if surface == Surface::Settings && state.previous == Surface::Diagnostics {
+            window.focus(&state.diagnostics, cx);
+        } else if surface == Surface::Settings && state.fonts_open && !self.fonts.open {
+            window.focus(&state.fonts, cx);
+        } else if surface == Surface::Mode && state.previous != Surface::Mode {
+            window.focus(
+                if state.from_menu {
+                    &state.menu
+                } else {
+                    &state.settings
+                },
+                cx,
+            );
+        } else if surface == Surface::Settings && state.previous != Surface::Settings {
+            state.from_menu = false;
+        }
+        state.previous = surface;
+        state.menu_open = menu;
+        state.fonts_open = self.fonts.open;
+    }
+
     fn load_fonts(&mut self, refresh: bool, cx: &mut Context<Self>) {
         if !self.fonts.begin(refresh) {
             return;
@@ -53,6 +122,7 @@ impl ShellView {
                     ButtonKind::Secondary,
                 )
                 .accessibility_id("settings-font-toggle")
+                .track_focus(&self.support.fonts)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.fonts.open = !this.fonts.open;
                     cx.notify();
@@ -370,11 +440,9 @@ impl ShellView {
     }
 
     pub(super) fn diagnostics_page(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
-        use devsweep_core::doctor::CheckStatus;
         let locale = self.session.locale();
-        let language = self.session.diagnostic_language();
         let mut actions = vec![self.surface_back_button(t, cx)];
-        let body = if let Some(report) = &self.session.diagnostics {
+        let body = if let Some(report) = self.session.diagnostics_text() {
             let copy_label = if self.session.diagnostics_copied {
                 copy::pick(locale, "Copied", "已复制")
             } else {
@@ -389,38 +457,24 @@ impl ShellView {
                         on_view_a11y(cx, |this, cx| this.copy_diagnostics(cx)),
                     ),
             ));
-            let mut rows = ui::card(t).gap(ui::SPACE_1);
-            for (index, check) in report.checks.iter().enumerate() {
-                if index > 0 {
-                    rows = rows.child(ui::divider(t));
-                }
-                let tone = match check.status {
-                    CheckStatus::Available => Tone::Success,
-                    CheckStatus::Failed => Tone::Warning,
-                    CheckStatus::Unsupported => Tone::Neutral,
-                };
-                rows = rows.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(ui::SPACE_2)
-                        .py(ui::SPACE_1)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(check.title(language).to_owned()),
-                                )
-                                .child(ui::muted(t, check.detail(language))),
-                        )
-                        .child(ui::badge(t, check.status_label(language).to_owned(), tone)),
-                );
+            let mut lines = report.lines();
+            let mut rows = ui::card(t).gap(ui::SPACE_2).child(ui::card_header(
+                t,
+                lines.next().unwrap_or_default().to_owned(),
+            ));
+            for (index, line) in lines.enumerate() {
+                let line = SharedString::from(line.to_owned());
+                let row = div()
+                    .id(gpui::ElementId::named_usize("doctor-check", index))
+                    .accessibility_id(format!("doctor-check-{index}"))
+                    .role(gpui::Role::ListItem)
+                    .keyboard_focus(t)
+                    .aria_label(line.clone())
+                    .p(ui::SPACE_1)
+                    .child(line);
+                rows = rows
+                    .child(ui::divider(t))
+                    .child(self.reveal_section(row, cx));
             }
             ui::any(rows)
         } else {
@@ -457,7 +511,7 @@ impl ShellView {
             )
         };
         let bar = self.page_title(t, surface_title(locale, Surface::Diagnostics), actions);
-        sheet_frame(bar, body, None)
+        scrollable_frame(bar, body, None, self.support.scroll(Surface::Diagnostics))
     }
 
     fn surface_back_button(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -470,10 +524,18 @@ impl ShellView {
                 copy::back_label(locale),
                 ButtonKind::Ghost,
             )
+            .accessibility_id("surface-back")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.session.apply_key(crate::shell::NavKey::Escape);
                 cx.notify();
-            })),
+            }))
+            .on_a11y_action(
+                gpui::AccessibleAction::Click,
+                on_view_a11y(cx, |this, cx| {
+                    this.session.apply_key(crate::shell::NavKey::Escape);
+                    cx.notify();
+                }),
+            ),
         )
     }
 
@@ -486,22 +548,50 @@ impl ShellView {
     ) -> gpui::AnyElement {
         div()
             .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(ui::SPACE_3)
+            .when(self.support.compact, |row| row.flex_col().items_start())
+            .when(!self.support.compact, |row| {
+                row.flex_row().items_center().flex_wrap()
+            })
+            .gap(ui::SPACE_2)
             .py(ui::SPACE_2)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .flex_1()
-                    .min_w(rems(14.0))
+                    .when(self.support.compact, |label| label.w_full())
+                    .when(!self.support.compact, |label| {
+                        label.flex_1().min_w(rems(14.0))
+                    })
                     .child(div().font_weight(FontWeight::MEDIUM).child(title.into()))
                     .child(ui::muted(t, detail)),
             )
             .child(control)
             .into_any_element()
+    }
+
+    fn choice(
+        &self,
+        t: &Theme,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        selected: bool,
+        update: impl Fn(&mut Session) + Copy + 'static,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let button = ui::segment(t, id, label, selected)
+            .accessibility_id(id)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                update(&mut this.session);
+                cx.notify();
+            }))
+            .on_a11y_action(
+                gpui::AccessibleAction::Click,
+                on_view_a11y(cx, move |this, cx| {
+                    update(&mut this.session);
+                    cx.notify();
+                }),
+            );
+        self.reveal_section(button, cx)
     }
 
     pub(super) fn settings_page(&mut self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -515,69 +605,57 @@ impl ShellView {
             .id("settings-language")
             .role(gpui::Role::TabList)
             .aria_label(copy::language_label(locale))
-            .child(
-                ui::segment(
-                    t,
-                    "settings-language-en",
-                    "English",
-                    locale == copy::Locale::En,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.set_locale(copy::Locale::En);
-                    cx.notify();
-                })),
-            )
-            .child(
-                ui::segment(
-                    t,
-                    "settings-language-zh",
-                    "简体中文",
-                    locale == copy::Locale::ZhCn,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.set_locale(copy::Locale::ZhCn);
-                    cx.notify();
-                })),
+            .children(
+                [
+                    ("settings-language-en", "English", copy::Locale::En),
+                    ("settings-language-zh", "简体中文", copy::Locale::ZhCn),
+                ]
+                .map(|(id, label, value)| {
+                    self.choice(
+                        t,
+                        id,
+                        label,
+                        locale == value,
+                        move |session| session.set_locale(value),
+                        cx,
+                    )
+                }),
             );
         let appearance = ui::segmented(t)
             .id("settings-theme")
             .role(gpui::Role::TabList)
             .aria_label(copy::theme_label(locale))
-            .child(
-                ui::segment(
-                    t,
-                    "settings-theme-dark",
-                    copy::pick(locale, "Dark", "深色"),
-                    dark,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.set_theme(DesktopTheme::Dark);
-                    cx.notify();
-                })),
-            )
-            .child(
-                ui::segment(
-                    t,
-                    "settings-theme-light",
-                    copy::pick(locale, "Light", "浅色"),
-                    !dark && !follows_system,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.set_theme(DesktopTheme::Light);
-                    cx.notify();
-                })),
-            )
-            .child(
-                ui::segment(
-                    t,
-                    "settings-theme-system",
-                    copy::pick(locale, "Follow system", "跟随系统"),
-                    follows_system,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.set_theme(DesktopTheme::System);
-                    cx.notify();
-                })),
+            .children(
+                [
+                    (
+                        "settings-theme-dark",
+                        copy::pick(locale, "Dark", "深色"),
+                        dark,
+                        DesktopTheme::Dark,
+                    ),
+                    (
+                        "settings-theme-light",
+                        copy::pick(locale, "Light", "浅色"),
+                        !dark && !follows_system,
+                        DesktopTheme::Light,
+                    ),
+                    (
+                        "settings-theme-system",
+                        copy::pick(locale, "Follow system", "跟随系统"),
+                        follows_system,
+                        DesktopTheme::System,
+                    ),
+                ]
+                .map(|(id, label, selected, value)| {
+                    self.choice(
+                        t,
+                        id,
+                        label,
+                        selected,
+                        move |session| session.set_theme(value),
+                        cx,
+                    )
+                }),
             );
         let closing_label = copy::pick(locale, "When closing the main window", "关闭主窗口时");
         let closing = ui::segmented(t)
@@ -594,11 +672,13 @@ impl ShellView {
                     ),
                 ]
                 .map(|(value, id, label)| {
-                    ui::segment(t, id, label, self.session.draft_close_to_tray() == value).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.session.set_close_to_tray(value);
-                            cx.notify();
-                        }),
+                    self.choice(
+                        t,
+                        id,
+                        label,
+                        self.session.draft_close_to_tray() == value,
+                        move |session| session.set_close_to_tray(value),
+                        cx,
                     )
                 }),
             );
@@ -607,48 +687,52 @@ impl ShellView {
             .id("settings-text-scale")
             .role(gpui::Role::TabList)
             .aria_label(copy::pick(locale, "Text size", "文字大小"))
-            .children([100u8, 110, 125].map(|value| {
-                ui::segment(
-                    t,
-                    ElementId::Name(SharedString::from(format!("settings-scale-{value}"))),
-                    format!("{value}%"),
-                    scale == value,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.session.set_text_scale(value);
-                    cx.notify();
-                }))
-            }));
-        let reduced = self.session.motion() == DesktopMotion::Reduced;
+            .children(
+                [
+                    ("settings-scale-100", 100),
+                    ("settings-scale-110", 110),
+                    ("settings-scale-125", 125),
+                ]
+                .map(|(id, value)| {
+                    self.choice(
+                        t,
+                        id,
+                        format!("{value}%"),
+                        scale == value,
+                        move |session| session.set_text_scale(value),
+                        cx,
+                    )
+                }),
+            );
         let motion = ui::segmented(t)
             .id("settings-motion")
             .role(gpui::Role::TabList)
             .aria_label(copy::pick(locale, "Motion", "动效"))
-            .child(
-                ui::segment(
-                    t,
-                    "settings-motion-system",
-                    copy::pick(locale, "System", "跟随系统"),
-                    !reduced,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.set_motion(DesktopMotion::System);
-                    cx.notify();
-                })),
-            )
-            .child(
-                ui::segment(
-                    t,
-                    "settings-motion-reduced",
-                    copy::pick(locale, "Reduced", "减少"),
-                    reduced,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.set_motion(DesktopMotion::Reduced);
-                    cx.notify();
-                })),
+            .children(
+                [
+                    (
+                        "settings-motion-system",
+                        copy::pick(locale, "System", "跟随系统"),
+                        DesktopMotion::System,
+                    ),
+                    (
+                        "settings-motion-reduced",
+                        copy::pick(locale, "Reduced", "减少"),
+                        DesktopMotion::Reduced,
+                    ),
+                ]
+                .map(|(id, label, value)| {
+                    self.choice(
+                        t,
+                        id,
+                        label,
+                        self.session.motion() == value,
+                        move |session| session.set_motion(value),
+                        cx,
+                    )
+                }),
             );
-        let roots = self.session.shell().scan_roots().to_vec();
+        let roots = self.session.shell().scan_roots();
         let roots_list = if roots.is_empty() {
             ui::any(ui::muted(
                 t,
@@ -659,32 +743,34 @@ impl ShellView {
                 ),
             ))
         } else {
-            ui::any(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(ui::SPACE_1)
-                    .children(roots.into_iter().map(|root| {
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(ui::SPACE_1)
-                            .px(ui::SPACE_2)
-                            .py(ui::SPACE_1)
-                            .rounded(ui::RADIUS_ITEM)
-                            .bg(t.control_fill.color())
-                            .child(ui::icon("folder", t.input))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(ui::TYPE_BODY)
-                                    .child(root),
-                            )
-                    })),
-            )
+            ui::any(div().flex().flex_col().gap(ui::SPACE_1).children(
+                roots.iter().enumerate().map(|(index, root)| {
+                    let root = SharedString::from(ui::display_path_text(root));
+                    let row = div()
+                        .id(gpui::ElementId::named_usize("settings-root", index))
+                        .accessibility_id(format!("settings-root-{index}"))
+                        .role(gpui::Role::ListItem)
+                        .keyboard_focus(t)
+                        .aria_label(root.clone())
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(ui::SPACE_1)
+                        .px(ui::SPACE_2)
+                        .py(ui::SPACE_1)
+                        .rounded(ui::RADIUS_ITEM)
+                        .bg(t.control_fill.color())
+                        .child(ui::icon("folder", t.input))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(ui::TYPE_BODY)
+                                .child(root),
+                        );
+                    self.reveal_section(row, cx)
+                }),
+            ))
         };
         let enabled = self.session.can_save();
         let failure = self.session.save_failure();
@@ -742,6 +828,7 @@ impl ShellView {
                         ButtonKind::Secondary,
                     )
                     .accessibility_id("settings-diagnostics")
+                    .track_focus(&self.support.diagnostics)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.session.open_diagnostics();
                         cx.notify();
@@ -772,14 +859,7 @@ impl ShellView {
                 })
                 .child(
                     ui::card(t)
-                        .py(ui::SPACE_1)
-                        .child(self.setting_row(
-                            t,
-                            copy::language_label(locale),
-                            copy::language_option(locale),
-                            language,
-                        ))
-                        .child(ui::divider(t))
+                        .child(ui::card_header(t, copy::pick(locale,"Appearance","外观")))
                         .child(self.setting_row(
                             t,
                             copy::theme_label(locale),
@@ -793,7 +873,10 @@ impl ShellView {
                                 )
                             ),
                             appearance,
-                        ))
+                        )))
+                .child(ui::card(t)
+                        .child(ui::card_header(t,copy::pick(locale,"Text","文字")))
+                        .child(self.setting_row(t,copy::language_label(locale),copy::language_option(locale),language))
                         .child(ui::divider(t))
                         .child(fonts)
                         .child(ui::divider(t))
@@ -806,22 +889,24 @@ impl ShellView {
                                 "文字与间距一同缩放。",
                             ),
                             scales,
-                        ))
-                        .child(ui::divider(t))
+                        )))
+                .child(ui::card(t)
+                        .child(ui::card_header(t,copy::pick(locale,"Interaction","交互")))
                         .child(self.setting_row(
                             t,
                             copy::pick(locale, "Motion", "动效"),
-                            self.session.motion().as_str().to_string(),
+                            copy::pick(locale,"A preference for animated controls. Static screens do not change.","仅影响有动画的控件，静态页面保持不变。"),
                             motion,
-                        ))
-                        .child(ui::divider(t))
+                        )))
+                .child(ui::card(t)
+                        .child(ui::card_header(t,copy::pick(locale,"Background behavior","驻留")))
                         .child(self.setting_row(
                             t,
                             closing_label,
                             copy::pick(
                                 locale,
-                                "Reopen from the notification area.",
-                                "可从通知区域重新打开。",
+                                "After saving, Stay in tray lets you reopen from the notification area when available.",
+                                "保存驻留偏好后，托盘可用时可从通知区域重新打开。",
                             ),
                             closing,
                         )),
@@ -835,7 +920,12 @@ impl ShellView {
                 )
                 .child(about)
                 .into_any_element();
-        sheet_frame(bar, body, Some(footer))
+        scrollable_frame(
+            bar,
+            body,
+            Some(footer),
+            self.support.scroll(Surface::Settings),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -845,12 +935,23 @@ impl ShellView {
         icon: &'static str,
         title: &'static str,
         subtitle: &'static str,
-        rows: Vec<String>,
         empty: SharedString,
         row_icon: &'static str,
         extra: Option<gpui::AnyElement>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let surface = self.session.shell().surface();
+        let rows = self.session.support_rows();
+        let empty = if self.session.search_query().trim().is_empty() {
+            empty
+        } else {
+            copy::pick(
+                self.session.locale(),
+                "No matches. Change or clear the search.",
+                "无匹配结果，请修改或清空搜索。",
+            )
+            .into()
+        };
         let list = if rows.is_empty() {
             ui::any(ui::empty_state(t, icon, title, empty))
         } else {
@@ -861,10 +962,13 @@ impl ShellView {
                     .flex()
                     .flex_col()
                     .children(rows.into_iter().enumerate().map(|(index, row)| {
-                        div()
+                        let row = SharedString::from(row);
+                        let entry = div()
                             .id(gpui::ElementId::named_usize("support-row", index))
+                            .accessibility_id(format!("support-row-{index}"))
                             .role(gpui::Role::ListItem)
-                            .aria_label(SharedString::from(row.clone()))
+                            .keyboard_focus(t)
+                            .aria_label(row.clone())
                             .flex()
                             .flex_row()
                             .items_center()
@@ -873,13 +977,8 @@ impl ShellView {
                             .py(ui::SPACE_1)
                             .rounded(ui::RADIUS_ITEM)
                             .child(ui::icon(row_icon, t.muted))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(ui::TYPE_BODY)
-                                    .child(SharedString::from(row)),
-                            )
+                            .child(div().flex_1().min_w_0().text_size(ui::TYPE_BODY).child(row));
+                        self.reveal_section(entry, cx)
                     })),
             )
         };
@@ -914,7 +1013,14 @@ impl ShellView {
                 }),
             ));
         }
-        let bar = self.page_title(t, title, actions);
+        let bar = ui::any(
+            div()
+                .flex()
+                .flex_col()
+                .gap(ui::SPACE_2)
+                .child(self.page_title(t, title, actions))
+                .child(self.search.clone()),
+        );
         let body = div()
             .flex()
             .flex_col()
@@ -924,7 +1030,7 @@ impl ShellView {
             .children(extra)
             .child(ui::card(t).child(list))
             .into_any_element();
-        sheet_frame(bar, body, None)
+        scrollable_frame(bar, body, None, self.support.scroll(surface))
     }
 
     pub(super) fn protection_feedback(
@@ -994,7 +1100,6 @@ impl ShellView {
             "shield",
             copy::protection_title(locale),
             copy::protection_subtitle(locale),
-            self.session.shell().protections().to_vec(),
             copy::pick(
                 locale,
                 "No protected paths. Protect a row from the Clean review to keep it out of every selection.",
@@ -1014,7 +1119,6 @@ impl ShellView {
             "rules",
             copy::rules_title(locale),
             copy::rules_subtitle(locale),
-            self.session.shell().rules().to_vec(),
             copy::rules_empty(locale).into(),
             "code",
             None,
@@ -1024,7 +1128,6 @@ impl ShellView {
 
     pub(super) fn history_page(&mut self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let locale = self.session.locale();
-        let rows = self.session.shell().history_rows();
         let empty = match self.session.shell().history_store() {
             crate::shell::HistoryStoreView::Unavailable => copy::history_unavailable(locale),
             _ => copy::history_empty(locale),
@@ -1034,7 +1137,6 @@ impl ShellView {
             "history",
             copy::history_title(locale),
             copy::history_subtitle(locale),
-            rows,
             empty.into(),
             "history",
             Some(ui::any(ui::banner(

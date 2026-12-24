@@ -253,6 +253,7 @@ fn run_receipt(session: Session, surface: ReceiptSurface) {
                     fonts: crate::fonts::FontCatalogue::default(),
                     analyze_menu: None,
                     paging: Default::default(),
+                    support: page_support::Support::new(cx),
                 });
                 cx.new(|cx| {
                     cx.observe(&shell, |_, _, cx| cx.notify()).detach();
