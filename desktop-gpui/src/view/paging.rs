@@ -68,6 +68,19 @@ impl ShellView {
         {
             return;
         }
+        let reviewing = match mode {
+            Mode::Optimize => self.session.batch().showing_review(),
+            Mode::Software | Mode::Status => {
+                self.session.host_review().phase != crate::host_review::Phase::Idle
+            }
+            _ => false,
+        };
+        paging
+            .review
+            .prepare_focus(reviewing, requested && mode == Mode::Status, window, cx);
+        if reviewing && mode == Mode::Optimize {
+            return;
+        }
         let ids = shell.visible_row_ids(mode);
         let had_focus = paging
             .handles

@@ -1,11 +1,13 @@
 use super::*;
 use crate::copy;
+mod evidence;
 use devsweep_core::optimize::{
     BatchSkipReason, MaintenanceActionClass, MaintenanceActionOutcomeV1, MaintenanceBatchPreview,
     MaintenanceBatchReport, MaintenanceExecutionError, MaintenanceExecutionRequest,
     MaintenanceExecutor, MaintenancePlanV1, MaintenancePlanV2, MaintenancePreviewV1,
     OptimizePlanError, catalogue_entry, plan_operation,
 };
+use evidence::Progress;
 
 #[derive(Default)]
 pub(crate) struct BatchState {
@@ -18,7 +20,8 @@ pub(crate) struct BatchState {
     pub error: Option<BatchError>,
     generation: u64,
     pending: Option<u64>,
-    running: Option<(Arc<FlagCancelObserver>, Arc<AtomicUsize>)>,
+    running: Option<(Arc<FlagCancelObserver>, Arc<Mutex<Progress>>)>,
+    interrupted: Option<usize>,
     executor: Option<Arc<MaintenanceExecutor>>,
     pub fixture: bool,
 }
@@ -124,7 +127,12 @@ impl BatchState {
     pub(crate) fn current(&self) -> Option<usize> {
         self.running
             .as_ref()
-            .map(|(_, current)| current.load(Ordering::Acquire))
+            .and_then(|(_, progress)| progress.lock().expect("progress").current)
+    }
+    pub(crate) fn cancel_requested(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|(flag, _)| flag.is_cancel_requested())
     }
     fn reset_review(&mut self) {
         if self.running() {
@@ -134,6 +142,7 @@ impl BatchState {
         self.review = None;
         self.single_id = None;
         self.single_result = None;
+        self.interrupted = None;
         self.pending = None;
         self.report = None;
         self.error = None;
@@ -154,6 +163,43 @@ pub(crate) enum Reviewed {
     Ordered(MaintenancePlanV2, MaintenanceBatchPreview),
 }
 
+impl Reviewed {
+    fn matches(&self, state: &BatchState) -> bool {
+        use crate::host_review::valid_digest;
+        use devsweep_core::optimize::BatchReadiness;
+        match self {
+            Self::Single(plan, preview) => {
+                state.single_id == Some(plan.operation_id.as_str())
+                    && preview.operation_id == plan.operation_id
+                    && preview.catalogue_version == plan.catalogue_version
+                    && catalogue_entry(&plan.operation_id)
+                        .is_some_and(|e| e.action_class == preview.action_class)
+                    && (state.settings()
+                        || state.selected.as_slice() == std::slice::from_ref(&plan.operation_id))
+                    && valid_digest(&preview.digest)
+            }
+            Self::Ordered(plan, preview) => {
+                state.single_id.is_none()
+                    && valid_digest(&preview.digest)
+                    && plan
+                        .operations
+                        .iter()
+                        .map(|item| &item.operation_id)
+                        .eq(&state.selected)
+                    && preview
+                        .operations
+                        .iter()
+                        .map(|item| &item.operation_id)
+                        .eq(&state.selected)
+                    && preview.operations.iter().all(|item| match &item.state {
+                        BatchReadiness::Ready { digest } => valid_digest(digest),
+                        BatchReadiness::Skipped { .. } => true,
+                    })
+            }
+        }
+    }
+}
+
 pub(crate) enum BatchJob {
     Preview {
         generation: u64,
@@ -166,7 +212,7 @@ pub(crate) enum BatchJob {
         digest: String,
         executor: Arc<MaintenanceExecutor>,
         cancel: Arc<FlagCancelObserver>,
-        progress: Arc<AtomicUsize>,
+        progress: Arc<Mutex<Progress>>,
     },
 }
 pub(crate) enum BatchDelivery {
@@ -214,9 +260,15 @@ impl BatchJob {
                             BatchDelivery::Single(report.outcomes.pop().expect("one operation"))
                         }),
                     Plan::Ordered(plan) => executor
-                        .execute_batch(&plan, &digest, true, Some(cancel.as_ref()), |index, _| {
-                            progress.store(index, Ordering::Release)
-                        })
+                        .execute_batch_observed(
+                            &plan,
+                            &digest,
+                            true,
+                            Some(cancel.as_ref()),
+                            |event| {
+                                progress.lock().expect("progress").observe(event);
+                            },
+                        )
                         .map(BatchDelivery::Result),
                 };
                 (
@@ -370,7 +422,7 @@ impl Session {
         state.generation = state.generation.wrapping_add(1);
         let generation = state.generation;
         let cancel = Arc::new(FlagCancelObserver::new());
-        let progress = Arc::new(AtomicUsize::new(0));
+        let progress = Arc::new(Mutex::new(Progress::new(state.single_id.is_some())));
         state.pending = Some(generation);
         state.running = Some((cancel.clone(), progress.clone()));
         self.jobs
@@ -402,9 +454,18 @@ impl Session {
         }
         let finished_execution = state.running();
         state.pending = None;
-        state.running = None;
+        if let Some((_, progress)) = state.running.take()
+            && result.is_err()
+        {
+            let mut progress = progress.lock().expect("progress");
+            state.report = progress.report.take();
+            state.interrupted = progress.current;
+        }
         match result {
-            Ok(BatchDelivery::Review(review)) => state.review = Some(review),
+            Ok(BatchDelivery::Review(review)) if !finished_execution && review.matches(state) => {
+                state.review = Some(review)
+            }
+            Ok(BatchDelivery::Review(_)) => state.error = Some(BatchError::Stale),
             Ok(BatchDelivery::Single(outcome)) => state.single_result = Some(outcome),
             Ok(BatchDelivery::Result(report)) => state.report = Some(report),
             Err(error) => state.error = Some(error),

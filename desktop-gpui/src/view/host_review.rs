@@ -9,7 +9,38 @@ pub(crate) mod receipt;
 #[derive(Default)]
 pub(super) struct EvidenceScroll {
     handle: gpui::ScrollHandle,
+    focus: Option<FocusHandle>,
+    return_to: Option<FocusHandle>,
     identity: std::cell::Cell<Option<(u64, Phase)>>,
+}
+
+impl EvidenceScroll {
+    pub(super) fn prepare_focus(
+        &mut self,
+        active: bool,
+        return_requested: bool,
+        window: &mut Window,
+        cx: &mut Context<ShellView>,
+    ) {
+        if active && self.focus.is_none() {
+            self.return_to = window.focused(cx);
+            let handle = cx.focus_handle().tab_stop(true);
+            self.focus = Some(handle.clone());
+            let view = cx.weak_entity();
+            window.on_next_frame(move |window, cx| {
+                if let Some(view) = view.upgrade()
+                    && view.read(cx).paging.review.focus.as_ref() == Some(&handle)
+                {
+                    window.focus(&handle, cx);
+                }
+            });
+        } else if !active && self.focus.take().is_some() {
+            if let Some(handle) = self.return_to.take().filter(|_| return_requested) {
+                window.focus(&handle, cx);
+            }
+            self.identity.set(None);
+        }
+    }
 }
 
 fn evidence_offset(
@@ -66,6 +97,9 @@ impl ShellView {
                 "Review evidence. Use arrow keys or Page Up and Page Down.",
                 "复核证据。按上下方向键或翻页键滚动。",
             ))
+            .when_some(scroll.focus.as_ref(), |reader, focus| {
+                reader.track_focus(focus)
+            })
             .track_scroll(&scroll.handle)
             .overflow_y_scroll()
             .min_w_0()

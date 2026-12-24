@@ -174,10 +174,26 @@ impl Intent {
         lines.push(format!(
             "{}: {}",
             pick("Target", "对象"),
-            self.label(locale)
+            match self {
+                Self::Leftovers(row) if row.candidate.is_some() => format!(
+                    "{} · {}",
+                    copy::pick(locale, "Move to Recycle Bin", "移入回收站"),
+                    row.name
+                ),
+                _ => self.label(locale),
+            }
         ));
         lines.push(format!("{}: {source}", pick("Source", "来源")));
         lines.push(format!("{}: {risk}", pick("Risk", "风险")));
+        if let Self::Leftovers(row) = self
+            && let Some(candidate) = &row.candidate
+        {
+            lines.push(format!(
+                "{}: {}",
+                pick("Directory", "目录"),
+                candidate.path.display()
+            ));
+        }
     }
 
     pub fn label(&self, locale: Locale) -> String {
@@ -1115,7 +1131,7 @@ pub fn run_actions(
         .collect()
 }
 
-fn valid_digest(digest: &str) -> bool {
+pub(crate) fn valid_digest(digest: &str) -> bool {
     digest.strip_prefix("sha256:").is_some_and(|hex| {
         hex.len() == 64
             && hex

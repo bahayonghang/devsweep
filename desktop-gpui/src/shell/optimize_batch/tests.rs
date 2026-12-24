@@ -122,6 +122,100 @@ fn desktop_batch_selection_preview_confirmation_and_history_use_the_same_executo
 }
 
 #[test]
+fn discarded_review_keeps_focus_and_a_mismatched_preview_never_arms_confirm() {
+    let mut session = Session::unbacked();
+    session.optimize_batch.executor = Some(Arc::new(MaintenanceExecutor::isolated_batch_fixture(
+        Path::new("unused-preview-only.jsonl"),
+    )));
+    session.show_mode(Mode::Optimize);
+    for id in ["maintenance.retrim", "dns.flush"] {
+        assert!(session.focus_visible_row(id));
+        session.toggle_batch_item(id);
+    }
+    session.review_batch();
+    let mut preview = session.take_jobs().pop().unwrap().run();
+    let JobResult::OptimizeBatch {
+        result: Ok(BatchDelivery::Review(Reviewed::Ordered(_, items))),
+        ..
+    } = &mut preview
+    else {
+        panic!("ordered preview")
+    };
+    items.operations.swap(0, 1);
+    session.apply_job(preview);
+    assert!(session.confirmation().is_none());
+    session.apply_key(NavKey::Escape);
+    assert_eq!(
+        session.shell().focused_row(Mode::Optimize),
+        Some("dns.flush")
+    );
+    assert_eq!(
+        session.batch().selected,
+        ["maintenance.retrim", "dns.flush"]
+    );
+    session.review_batch();
+    let preview = session.take_jobs().pop().unwrap().run();
+    session.apply_job(preview);
+    let old = session.confirmation().unwrap();
+    session.apply_key(NavKey::Escape);
+    assert!(!session.confirm(old));
+    assert!(!session.batch().showing_review());
+}
+
+#[test]
+fn cancel_during_dispatch_retains_receipts_and_stops_only_between_items() {
+    use std::sync::mpsc;
+    let dir = std::env::temp_dir().join(format!("devsweep-stop-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("audit.jsonl");
+    let (calls, invoked) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    let mut session = Session::unbacked();
+    session.optimize_batch.executor = Some(Arc::new(MaintenanceExecutor::observed_batch_fixture(
+        &path,
+        move |id| {
+            calls.send(id.to_owned()).unwrap();
+            if id == "dns.flush" {
+                wait.lock().unwrap().recv().unwrap();
+            }
+        },
+    )));
+    session.show_mode(Mode::Optimize);
+    for id in ["maintenance.clock_probe", "dns.flush", "maintenance.retrim"] {
+        session.toggle_batch_item(id);
+    }
+    session.review_batch();
+    let preview = session.take_jobs().pop().unwrap().run();
+    session.apply_job(preview);
+    let ticket = session.confirmation().unwrap();
+    assert!(session.confirm(ticket));
+    let job = session.take_jobs().pop().unwrap();
+    let worker = std::thread::spawn(move || job.run());
+    assert_eq!(invoked.recv().unwrap(), "maintenance.clock_probe");
+    assert_eq!(invoked.recv().unwrap(), "dns.flush");
+    let current = session.batch().evidence(Locale::En);
+    assert!(current.rows[0].status.contains("Failed"));
+    assert!(current.rows[1].status.contains("Running"));
+    assert!(current.rows[2].status.contains("Not started"));
+    session.cancel_batch(session.batch_generation());
+    assert!(session.batch().cancel_requested());
+    assert_eq!(session.request_window_close(false), WindowClose::Wait);
+    release.send(()).unwrap();
+    assert!(session.apply_job(worker.join().unwrap()));
+    let done = session.batch().evidence(Locale::En);
+    assert_eq!(done.completed, 1);
+    assert!(done.rows[1].status.contains("Succeeded"));
+    assert!(done.rows[2].status.starts_with("Canceled"));
+    assert!(invoked.try_iter().next().is_none());
+    let audit = std::fs::read_to_string(&path).unwrap();
+    for row in &done.rows {
+        assert!(audit.contains(row.audit.as_ref().unwrap()));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn single_settings_review_is_not_a_batch_or_a_completed_maintenance_task() {
     let dir = std::env::temp_dir().join(format!("devsweep-handoff-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -154,6 +248,9 @@ fn single_settings_review_is_not_a_batch_or_a_completed_maintenance_task() {
     let job = session.take_jobs().pop().unwrap();
     assert!(session.apply_job(job.run()));
     assert!(session.batch().report.is_none());
+    let receipt = session.batch().evidence(Locale::En);
+    assert_eq!(receipt.completed, 0);
+    assert!(receipt.rows[0].status.contains("Settings opened"));
     let audit = std::fs::read_to_string(&path).unwrap();
     assert!(audit.contains("settings.search") && audit.contains("launched"));
     assert!(!audit.contains("dns.flush"));

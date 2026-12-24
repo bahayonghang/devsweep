@@ -379,6 +379,17 @@ impl ShellView {
             self.close_analyze_menu(host, cx);
             return;
         }
+        if !self.session.shell().menu_open() && self.session.shell().surface() == Surface::Mode {
+            self.paging.request_focus = match self.session.shell().mode() {
+                Mode::Optimize => {
+                    self.session.batch().showing_review() && !self.session.batch().running()
+                }
+                Mode::Software | Mode::Status => {
+                    self.session.host_review().phase != crate::host_review::Phase::Idle
+                }
+                _ => false,
+            };
+        }
         self.session.apply_key(crate::shell::NavKey::Escape);
         cx.notify();
     }

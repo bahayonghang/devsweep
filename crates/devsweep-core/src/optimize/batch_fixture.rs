@@ -35,6 +35,19 @@ impl LivePreflight for Isolated {
         }
     }
 }
+struct Observed<F>(F);
+impl<F: Fn(&str) + Send + Sync> MaintenanceDispatch for Observed<F> {
+    fn dispatch(
+        &self,
+        action: &ValidatedMaintenanceAction,
+        cancel: Option<&Arc<FlagCancelObserver>>,
+        timing: DispatchTiming,
+    ) -> AdapterEvidence {
+        (self.0)(&action.operation_id);
+        Isolated.dispatch(action, cancel, timing)
+    }
+}
+
 impl MaintenanceDispatch for Isolated {
     fn dispatch(
         &self,
@@ -50,6 +63,19 @@ impl MaintenanceDispatch for Isolated {
     }
 }
 impl MaintenanceExecutor {
+    /// Observe or pause synthetic dispatches without replacing their outcomes.
+    pub fn observed_batch_fixture(
+        audit_path: &Path,
+        observe: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Self {
+        Self::for_test(
+            audit_path.to_owned(),
+            Arc::new(Observed(observe)),
+            Arc::new(Isolated),
+            DispatchTiming::default(),
+        )
+    }
+
     /// This fixture never delegates to a real preflight or dispatch implementation.
     pub fn isolated_batch_fixture(audit_path: &Path) -> Self {
         Self::for_test(
