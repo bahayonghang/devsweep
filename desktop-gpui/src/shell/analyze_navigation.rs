@@ -77,7 +77,7 @@ fn snapshot() -> AnalyzeSnapshotV1 {
 fn open() -> Session {
     let mut session = Session::unbacked();
     session.show_mode(Mode::Analyze);
-    session.analyze_display_only = true;
+    session.analyze_fixture = true;
     let mut window = AnalyzeWindow::from_snapshot(snapshot()).unwrap();
     window.arm_stale();
     assert!(session.install_analyze_result(Ok(window)));

@@ -1332,7 +1332,7 @@ pub struct Session {
     analyze_board: Option<AnalyzeBoard>,
     analyze_window: Option<AnalyzeWindow>,
     #[cfg(test)]
-    pub(crate) analyze_display_only: bool,
+    pub(crate) analyze_fixture: bool,
     recycle_dispatch: Option<analyze_recycle::Dispatch>,
     recycle_receipt: Option<String>,
     #[cfg(test)]
@@ -1816,7 +1816,7 @@ impl Session {
             analyze_board: None,
             analyze_window: None,
             #[cfg(test)]
-            analyze_display_only: false,
+            analyze_fixture: false,
             recycle_dispatch: None,
             recycle_receipt: None,
             #[cfg(test)]
@@ -2282,7 +2282,7 @@ impl Session {
 
     fn navigation_isolated(&self) -> bool {
         #[cfg(test)]
-        if self.ai_window {
+        if self.ai_window || self.analyze_fixture {
             return true;
         }
         self.isolated_clean_scene()
@@ -2300,7 +2300,7 @@ impl Session {
             return;
         }
         #[cfg(test)]
-        if self.analyze_display_only
+        if self.analyze_fixture
             && !matches!(
                 key,
                 NavKey::RowDown
@@ -2898,7 +2898,7 @@ impl Session {
             return;
         }
         #[cfg(test)]
-        if self.analyze_display_only {
+        if self.analyze_fixture {
             return;
         }
         if self.navigation_isolated() {
@@ -3235,7 +3235,7 @@ impl Session {
     /// Button and file-row Enter enqueue the same read. No file access here.
     pub fn analyze_preview_recycle(&mut self) -> bool {
         #[cfg(test)]
-        if self.analyze_display_only {
+        if self.analyze_fixture && self.recycle_executor.is_none() {
             return false;
         }
         if self.shell.mode() != Mode::Analyze
@@ -4475,12 +4475,12 @@ impl Session {
             return;
         }
         #[cfg(test)]
-        if self.analyze_display_only {
+        if self.analyze_fixture {
             if mode != Mode::Clean {
                 return;
             }
             assert!(self.clean.install_native_fixture("landing"));
-            self.analyze_display_only = false;
+            self.analyze_fixture = false;
         }
         if self.navigation_isolated() && mode != Mode::Clean {
             return;
@@ -4500,7 +4500,7 @@ impl Session {
 
     pub fn toggle_menu(&mut self) {
         #[cfg(test)]
-        if self.software_fixture || self.analyze_display_only {
+        if self.software_fixture || self.analyze_fixture {
             return;
         }
         #[cfg(all(windows, test))]
@@ -4571,7 +4571,7 @@ impl Session {
 
     pub fn open_settings(&mut self) {
         #[cfg(test)]
-        if self.software_fixture || self.analyze_display_only {
+        if self.software_fixture || self.analyze_fixture {
             return;
         }
         #[cfg(all(windows, test))]

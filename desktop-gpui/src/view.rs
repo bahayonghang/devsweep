@@ -2838,7 +2838,8 @@ pub fn run(session: Session) {
                 }
             };
             #[cfg(all(windows, test))]
-            let software_fixture = session.software_fixture;
+            let isolated_window =
+                session.software_fixture || session.analyze_fixture || review_fixture;
             #[cfg(windows)]
             let isolated_clean = session.isolated_clean_scene();
             #[cfg(all(windows, test))]
@@ -2980,7 +2981,7 @@ pub fn run(session: Session) {
                 })
                 .expect("focus shell");
             #[cfg(all(windows, test))]
-            if review_fixture || software_fixture {
+            if isolated_window {
                 cx.on_window_closed(move |cx, id| {
                     if window.window_id() == id {
                         cx.quit();

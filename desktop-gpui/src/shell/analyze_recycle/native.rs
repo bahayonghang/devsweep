@@ -31,6 +31,7 @@ fn sample(session: &mut Session, root: &Path, scene: &str) -> u32 {
     session.show_mode(Mode::Analyze);
     session.offer_analyze_roots(&[root.to_owned()]);
     assert!(session.analyze_open_listed(0));
+    session.analyze_fixture = true;
     let window = session.analyze_window().unwrap();
     let find = |name| {
         window
@@ -89,6 +90,15 @@ fn analyze_mixed_dispatch_rechecks_ownership_and_identifies_only_the_accepted_no
     session.recycle_executor = Some(counting_executor(move |ids| {
         sender.send(ids.to_vec()).unwrap()
     }));
+    session.apply_key(NavKey::Down);
+    assert_eq!(session.shell().mode(), Mode::Analyze);
+    session.show_mode(Mode::Status);
+    session.open_settings();
+    session.toggle_menu();
+    assert_eq!(session.shell().mode(), Mode::Analyze);
+    assert_eq!(session.shell().surface(), Surface::Mode);
+    assert!(!session.shell().menu_open());
+    assert!(session.take_jobs().is_empty());
     let preview = |session: &mut Session| {
         assert!(session.analyze_preview_recycle());
         let job = session.take_jobs().pop().unwrap();

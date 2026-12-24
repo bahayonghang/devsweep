@@ -234,7 +234,7 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         #[cfg(test)]
-        if self.session.analyze_display_only {
+        if self.session.analyze_fixture {
             return;
         }
         let Some(window) = self.session.analyze_window() else {
@@ -408,7 +408,7 @@ impl ShellView {
         let locale = self.session.locale();
         let detail = self.session.analyze_window().is_some();
         #[cfg(test)]
-        let browse_host = !self.session.analyze_display_only;
+        let browse_host = !self.session.analyze_fixture;
         #[cfg(not(test))]
         let browse_host = true;
         let mut actions = vec![ui::any(
