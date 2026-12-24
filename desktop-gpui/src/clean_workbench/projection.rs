@@ -139,11 +139,10 @@ impl CleanWorkbench {
     pub(super) fn measure_categories(&mut self, blocked: &BTreeSet<String>) {
         let recommended = |row: &CleanRow| row.selected_by_default && !blocked.contains(&row.id);
         self.recommended = CleanCapacity::default();
-        self.footprints.measure(
-            &self.rows,
-            recommended,
-            |_, bytes, complete| self.recommended.add(bytes, complete),
-        );
+        self.footprints
+            .measure(&self.rows, recommended, |_, bytes, complete| {
+                self.recommended.add(bytes, complete)
+            });
         if let [group] = self.groups.as_mut_slice() {
             group.capacity = self.footprints.capacity;
             group.recommended = self.recommended;
