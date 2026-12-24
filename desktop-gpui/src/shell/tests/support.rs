@@ -2,6 +2,19 @@
 use super::*;
 use std::sync::atomic::Ordering;
 
+// The sidecar is normally a persistent regular file. Replace only the
+// synthetic child's sidecar with an unopenable directory for this attempt.
+fn block_language_write(files: &PreferenceFiles) -> PathBuf {
+    let root = PathBuf::from(env::var_os("DEVSWEEP_SUPPORT_CHILD").unwrap());
+    assert!(files.settings_dir.starts_with(&root));
+    let lock = files.settings_dir.join("presentation-v1.lock");
+    if lock.is_file() {
+        fs::remove_file(&lock).unwrap();
+    }
+    fs::create_dir_all(&lock).unwrap();
+    lock
+}
+
 fn finish(session: &mut Session) -> usize {
     // The window reads mail on this cadence. No polling after the last receipt.
     let mut polls = 0;
@@ -44,10 +57,24 @@ fn support_latency() {
         assert!(session.apply_job(read));
         session.set_search_query("moved".into());
         let inline_read_input = started.elapsed();
+        let lock = block_language_write(&files);
         let started = Instant::now();
-        assert!(session.save_settings().unwrap());
+        assert!(session.save_settings().is_err());
         session.set_search_query("clean".into());
         let inline_save_input = started.elapsed();
+        assert_eq!(Session::launch(files.clone()).theme(), DesktopTheme::Light);
+        fs::remove_dir(lock).unwrap();
+        preferences::save_desktop_patch(
+            &files,
+            DesktopPatch::Theme {
+                value: DesktopTheme::System,
+            },
+        )
+        .unwrap();
+        let started = Instant::now();
+        assert!(session.save_settings().unwrap());
+        let inline_recovered = started.elapsed();
+        assert_eq!(Session::launch(files.clone()).theme(), DesktopTheme::System);
 
         session.enable_background_jobs();
         let language = if language == Locale::ZhCn {
@@ -58,8 +85,7 @@ fn support_latency() {
         session.open_settings();
         session.set_locale(language);
         session.set_theme(DesktopTheme::Dark);
-        let lock = files.settings_dir.join("presentation-v1.lock");
-        fs::create_dir(&lock).unwrap();
+        let lock = block_language_write(&files);
         let started = Instant::now();
         session.open_menu_item(3);
         session.dispatch_queued();
@@ -106,9 +132,10 @@ fn support_latency() {
         assert_eq!(restored.theme(), DesktopTheme::System);
         assert_eq!(restored.locale(), language);
         println!(
-            "run={run} delay_ms=150 cadence_ms=40 inline_read_input_us={} inline_save_input_us={} read_input_us={} save_input_us={} failed_us={} retry_input_us={} recovered_us={} polls={polls} recovery_polls={recovery_polls} idle_mail=0",
+            "run={run} delay_ms=150 cadence_ms=40 inline_read_input_us={} inline_save_input_us={} inline_recovered_us={} read_input_us={} save_input_us={} failed_us={} retry_input_us={} recovered_us={} polls={polls} recovery_polls={recovery_polls} idle_mail=0",
             inline_read_input.as_micros(),
             inline_save_input.as_micros(),
+            inline_recovered.as_micros(),
             read_input.as_micros(),
             save_input.as_micros(),
             failed.as_micros(),
@@ -198,6 +225,9 @@ fn support_fixture(root: &Path, scenario: &str) -> Session {
             })
             .unwrap();
     }
+    if scene == "failure" {
+        session.cycle_language();
+    }
     session.save_settings().unwrap();
     let paths = (0..32)
         .map(|index| {
@@ -228,13 +258,13 @@ fn support_fixture(root: &Path, scenario: &str) -> Session {
             };
             session.set_locale(language);
             session.set_motion(DesktopMotion::Reduced);
-            fs::create_dir(files.settings_dir.join("presentation-v1.lock")).unwrap();
+            let lock = block_language_write(&files);
             session.enable_background_jobs();
             session.save_settings().unwrap();
             session.dispatch_queued();
             session.finish_workers();
             assert!(session.save_failure().is_some());
-            fs::remove_dir(files.settings_dir.join("presentation-v1.lock")).unwrap();
+            fs::remove_dir(lock).unwrap();
         }
         "protection" => session.open_menu_item(1),
         "rules" => session.open_menu_item(2),
@@ -254,7 +284,7 @@ fn support_fixture_never_routes_to_host_or_ordinary_workflows() {
     };
     let mut session = support_fixture(&root, "en:light:125:failure");
     assert!(session.host_executor.is_none());
-    assert!(session.save_feedback().contains("未保存"));
+    assert!(session.save_feedback().contains("Unsaved:"));
     session.save_settings().unwrap();
     drain_support(&mut session);
     assert!(!session.settings_dirty());
