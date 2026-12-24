@@ -69,7 +69,10 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `crates/devsweep-core/src/scan/mod.rs` - `Sweeper` merge/progress/report interface and sole
   production ranking call site.
 - `crates/devsweep-core/src/scan/downloads.rs` - opt-in Windows Downloads review and live MSI, age, identity and occupancy checks.
-- `crates/devsweep-core/src/scan/ranking.rs` - pure ordering and conservative default selection.
+- `crates/devsweep-core/src/scan/ranking.rs` - capacity ordering, conservative
+  default selection and order-only repositioning after a reviewed measurement.
+- `crates/devsweep-core/src/scan/tests/reviewed.rs` - live scope, sizing,
+  cancellation, ordering and sibling-preservation scenarios.
 - `crates/devsweep-core/src/scan/project/mod.rs` - marker-first traversal, diagnostics, and reviewed
   target rescan.
 - `crates/devsweep-core/src/scan/project/cargo.rs` - scan-lifetime Cargo workspace cache.
