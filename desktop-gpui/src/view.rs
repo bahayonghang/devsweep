@@ -2703,6 +2703,8 @@ pub fn run(session: Session) {
     // Window HICONs also live for the whole run; `WM_SETICON` does not copy.
     #[cfg(windows)]
     let window_icons = crate::icon::WindowIcons::load();
+    #[cfg(all(windows, test))]
+    let review_fixture = session.review_fixture;
     application()
         .with_assets(PackagedAssets)
         .run(move |cx: &mut App| {
@@ -2775,7 +2777,7 @@ pub fn run(session: Session) {
             };
             let (width, height) = preview_window_size().unwrap_or((1240.0, 820.0));
             #[cfg(all(windows, test))]
-            let (width, height) = if session.activation_release.is_some() {
+            let (width, height) = if session.activation_release.is_some() || review_fixture {
                 match std::env::var("DEVSWEEP_CONFIRM_WINDOW").as_deref() {
                     Ok("720x560") => (720., 560.),
                     Ok("720x820") => (720., 820.),
@@ -2836,6 +2838,8 @@ pub fn run(session: Session) {
                         // The window never blocks its UI thread on host reads.
                         #[cfg(windows)]
                         let enable_workers = !tray_panel::fixture_enabled();
+                        #[cfg(all(windows, test))]
+                        let enable_workers = enable_workers && !review_fixture;
                         #[cfg(not(windows))]
                         let enable_workers = true;
                         if enable_workers {
@@ -2907,6 +2911,16 @@ pub fn run(session: Session) {
                     cx.activate(true);
                 })
                 .expect("focus shell");
+            #[cfg(all(windows, test))]
+            if review_fixture {
+                cx.on_window_closed(move |cx, id| {
+                    if window.window_id() == id {
+                        cx.quit();
+                    }
+                })
+                .detach();
+                return;
+            }
             #[cfg(windows)]
             tray_panel::install(window, cx);
         });

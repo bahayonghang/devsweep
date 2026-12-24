@@ -370,6 +370,134 @@ fn update_observation_has_no_batch_or_dispatch_authority() {
 }
 
 #[cfg(windows)]
+impl Session {
+    pub(crate) fn run_review_receipt(mut self, scene: &str) -> usize {
+        let value = std::env::var("DEVSWEEP_REVIEW_RECEIPT").unwrap();
+        let parts: Vec<_> = value.split(':').collect();
+        let [name, lang, theme, scale, calls] = parts.as_slice() else {
+            panic!("expected scene:en|zh:light|dark:100|110|125:expected_dispatches");
+        };
+        assert_eq!(*name, scene);
+        self.set_locale(match *lang {
+            "en" => Locale::En,
+            "zh" => Locale::ZhCn,
+            _ => panic!("invalid language"),
+        });
+        self.set_theme(match *theme {
+            "dark" => DesktopTheme::Dark,
+            "light" => DesktopTheme::Light,
+            _ => panic!("invalid theme"),
+        });
+        assert!(matches!(*scale, "100" | "110" | "125"));
+        self.set_text_scale(scale.parse().unwrap());
+        let expected = calls.parse().unwrap();
+        assert!(self.files.is_none() && !self.background_jobs);
+        self.review_fixture = true;
+        self.update_probe = update_fixture;
+        crate::view::run(self);
+        expected
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "full Windows shell with isolated maintenance executor and synthetic update observations"]
+fn native_maintenance_review_receipt() {
+    let value = std::env::var("DEVSWEEP_REVIEW_RECEIPT").unwrap();
+    let scene = value.split(':').next().unwrap();
+    let dir = std::env::temp_dir().join(format!("devsweep-review-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("audit.jsonl");
+    let (calls, invoked) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let wait = Mutex::new(wait);
+    let pause = scene == "cancel";
+    let mut session = Session::unbacked();
+    session.optimize_batch.executor = Some(Arc::new(MaintenanceExecutor::observed_batch_fixture(
+        &path,
+        move |id| {
+            calls.send(id.to_owned()).unwrap();
+            if pause && id == "dns.flush" {
+                wait.lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(120))
+                    .expect("activate Stop after current item");
+            }
+        },
+    )));
+    session.optimize_batch.fixture = true;
+    session.show_mode(Mode::Optimize);
+    let ids: &[&str] = match scene {
+        "catalogue" => &[],
+        "single" => &["dns.flush"],
+        "refused" => &["maintenance.retrim"],
+        "mixed" => &[
+            "maintenance.clock_probe",
+            "maintenance.clock_sync",
+            "dns.flush",
+            "maintenance.image_scan",
+            "maintenance.retrim",
+        ],
+        "cancel" => {
+            session.optimize_batch.stop_release = Some(release);
+            &["dns.flush", "maintenance.clock_probe", "maintenance.retrim"]
+        }
+        "settings" => {
+            session.toggle_batch_guidance();
+            session.activate_mode_row(Mode::Optimize, "settings.search");
+            &[]
+        }
+        _ => panic!("unknown scene"),
+    };
+    for id in ids {
+        assert!(session.focus_visible_row(id));
+        session.toggle_batch_item(id);
+    }
+    if !ids.is_empty() {
+        session.review_batch();
+    }
+    let expected = session.run_review_receipt(scene);
+    let targets: Vec<_> = invoked.try_iter().collect();
+    eprintln!("scene={scene} targets={targets:?}");
+    assert_eq!(targets.len(), expected);
+    if expected != 0 {
+        match scene {
+            "mixed" => assert_eq!(
+                targets,
+                [
+                    "maintenance.clock_probe",
+                    "dns.flush",
+                    "maintenance.image_scan"
+                ]
+            ),
+            "settings" => assert_eq!(targets, ["settings.search"]),
+            "cancel" | "single" => assert_eq!(targets, ["dns.flush"]),
+            "catalogue" => (),
+            _ => panic!("refused operation was dispatched"),
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn review_window_restricts_navigation_without_granting_execution() {
+    let mut session = Session::unbacked();
+    session.show_mode(Mode::Optimize);
+    session.review_fixture = true;
+    session.show_mode(Mode::Status);
+    session.apply_key(NavKey::Left);
+    session.toggle_menu();
+    session.open_settings();
+    assert_eq!(session.shell().mode(), Mode::Optimize);
+    assert!(!session.shell().menu_open());
+    assert_eq!(session.shell().surface(), Surface::Mode);
+    session.toggle_batch_item("dns.flush");
+    session.review_batch();
+    assert!(session.take_jobs().is_empty());
+}
+
+#[cfg(windows)]
 #[test]
 #[ignore = "opens an isolated native Optimize page for acceptance"]
 fn native_windows_update_receipt() {

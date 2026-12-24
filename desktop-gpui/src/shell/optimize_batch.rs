@@ -24,6 +24,8 @@ pub(crate) struct BatchState {
     interrupted: Option<usize>,
     executor: Option<Arc<MaintenanceExecutor>>,
     pub fixture: bool,
+    #[cfg(all(windows, test))]
+    stop_release: Option<std::sync::mpsc::Sender<()>>,
 }
 
 #[derive(Clone, Copy)]
@@ -441,6 +443,10 @@ impl Session {
     pub(crate) fn cancel_batch(&self, generation: u64) {
         if self.batch_surface() && self.batch_generation() == generation {
             self.optimize_batch.cancel();
+            #[cfg(all(windows, test))]
+            if let Some(release) = &self.optimize_batch.stop_release {
+                let _ = release.send(());
+            }
         }
     }
     pub(super) fn apply_batch(

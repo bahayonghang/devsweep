@@ -1238,6 +1238,8 @@ pub struct Session {
     close_blocked: bool,
     #[cfg(all(windows, test))]
     pub(crate) activation_release: Option<std::sync::mpsc::Sender<&'static str>>,
+    #[cfg(all(windows, test))]
+    pub(crate) review_fixture: bool,
     files: Option<PreferenceFiles>,
     draft: Draft,
     desktop_blocked: bool,
@@ -1630,6 +1632,8 @@ impl Session {
             close_blocked: false,
             #[cfg(all(windows, test))]
             activation_release: None,
+            #[cfg(all(windows, test))]
+            review_fixture: false,
             files,
             draft: Draft {
                 close_to_tray: !loaded.desktop.close_behavior.is_exit(),
@@ -2058,6 +2062,15 @@ impl Session {
     }
 
     pub fn apply_key(&mut self, key: NavKey) {
+        #[cfg(all(windows, test))]
+        if self.review_fixture
+            && matches!(
+                key,
+                NavKey::Left | NavKey::Right | NavKey::Up | NavKey::Down
+            )
+        {
+            return;
+        }
         if self.clean.native_fixture().is_some()
             && (self.shell.menu_open()
                 || matches!(
@@ -2531,6 +2544,10 @@ impl Session {
 
     /// Switches the one Software workspace. Repeated tab activation is a no-op.
     pub fn software_open_segment(&mut self, segment: crate::workbench::SoftwareSegment) {
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
         if self.clean.native_fixture().is_some() {
             return;
         }
@@ -3432,6 +3449,10 @@ impl Session {
     /// Explicit, read-only discovery for the focused row. Eligibility to
     /// uninstall is deliberately irrelevant and no selection plan is created.
     pub fn software_preview_related(&mut self, id: &str) {
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
         if self.shell.selection(Mode::Software) != Some(id)
             || self.software_review.segment() != Some(crate::workbench::SoftwareSegment::Uninstall)
         {
@@ -3468,6 +3489,10 @@ impl Session {
     }
 
     pub fn software_refresh(&mut self) {
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
         self.host_cancel();
         let locale = self.locale();
         if self.software_review.loading() {
@@ -3982,6 +4007,10 @@ impl Session {
     }
 
     pub fn show_mode(&mut self, mode: Mode) {
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
         if self.clean.native_fixture().is_some() && mode != Mode::Clean {
             return;
         }
@@ -3997,6 +4026,10 @@ impl Session {
     }
 
     pub fn toggle_menu(&mut self) {
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
         if self.clean.native_fixture().is_some() {
             return;
         }
@@ -4053,6 +4086,10 @@ impl Session {
     }
 
     pub fn open_settings(&mut self) {
+        #[cfg(all(windows, test))]
+        if self.review_fixture {
+            return;
+        }
         if self.clean.native_fixture().is_some() {
             return;
         }

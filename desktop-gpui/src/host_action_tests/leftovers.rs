@@ -187,6 +187,26 @@ pub(super) fn start_review(session: &mut Session) {
     assert!(session.choose_leftover(session.host_review.generation, 0));
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "full Windows shell with synthetic leftover paths and counting adapter"]
+fn native_long_host_review_receipt() {
+    assert!(std::env::var_os(crate::software_review::INVENTORY_ENV).is_none());
+    let value = std::env::var("DEVSWEEP_REVIEW_RECEIPT").unwrap();
+    let scene = value.split(':').next().unwrap();
+    let (mut session, fixture) = Fixture::session();
+    match scene {
+        "picker" => assert!(session.review_leftovers(session.host_review.generation)),
+        "host" => start_review(&mut session),
+        _ => panic!("expected host or picker"),
+    }
+    apply_one(&mut session);
+    let expected = session.run_review_receipt(scene);
+    let calls = fixture.calls.load(Ordering::SeqCst);
+    eprintln!("scene={scene} target=fixture-candidate dispatches={calls}");
+    assert_eq!(calls as usize, expected);
+}
+
 #[test]
 fn read_only_rows_cannot_be_chosen_or_confirmed() {
     let (mut session, fixture) = Fixture::session();
