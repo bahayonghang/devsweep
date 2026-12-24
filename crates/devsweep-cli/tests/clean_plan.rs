@@ -1,0 +1,285 @@
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+use devsweep_core::model::{
+    CleanupIntent, Ecosystem, Evidence, RiskLevel, ScanHealth, ScanReport, Scope, TargetId,
+    TargetKind, UntrustedPlan, UntrustedTarget,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+fn devsweep(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_devsweep"));
+    for key in ["LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "HOME"] {
+        command.env(key, root);
+    }
+    command.current_dir(root);
+    command
+}
+
+fn report(root: &Path, count: usize) -> ScanReport {
+    let mut plan = UntrustedPlan::empty();
+    for i in 0..count {
+        let project = root.join(format!("project-{i}"));
+        let rule = "node.next_cache";
+        plan.targets.push(UntrustedTarget {
+            id: TargetId::new(format!("cache-{i}")),
+            rule_id: rule.into(),
+            path: Some(project.join(".next/cache")),
+            scope: Scope::Project { root: project },
+            ecosystem: Ecosystem::Node,
+            kind: TargetKind::BuildArtifacts,
+            estimated_bytes: i as u64,
+            size_complete: true,
+            sizing_warnings: Vec::new(),
+            last_modified: None,
+            risk: RiskLevel::Low,
+            reversible: true,
+            selected_by_default: false,
+            evidence: vec![Evidence::RuleMatched {
+                rule_id: rule.into(),
+            }],
+            intent: CleanupIntent::TrashProjectArtifact {
+                rule_id: rule.into(),
+            },
+        });
+    }
+    ScanReport::new(plan, ScanHealth::complete())
+}
+
+fn scan(root: &Path) -> Value {
+    json!({
+        "schema_version": 1, "command": "clean.scan", "outcome": "succeeded",
+        "data": report(root, 3), "warnings": [], "error": null
+    })
+}
+
+fn plan(root: &Path, observation: &[u8], ids: &[&str]) -> Output {
+    fs::write(root.join("scan.json"), observation).unwrap();
+    let mut command = devsweep(root);
+    command.args([
+        "clean",
+        "plan",
+        "--observation",
+        "scan.json",
+        "--output",
+        "plan.json",
+    ]);
+    for id in ids {
+        command.args(["--select", id]);
+    }
+    command.output().unwrap()
+}
+
+fn refused(root: &Path, observation: &[u8], ids: &[&str], code: &str) {
+    let output = plan(root, observation, ids);
+    assert_eq!(output.status.code(), Some(6), "{ids:?}: {output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).starts_with(code),
+        "{output:?}"
+    );
+    assert!(!root.join("plan.json").exists());
+}
+
+#[test]
+fn clean_plan_requires_a_scan_document_and_all_supported_versions() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    let envelope = scan(root);
+    let report = &envelope["data"];
+    let ids = [report["plan"]["targets"][0]["id"].as_str().unwrap()];
+    for (pointer, replacement) in [
+        ("/command", json!("clean.review")),
+        ("/command", json!("analyze.scan")),
+        ("/schema_version", json!(2)),
+        ("/data/version", json!(2)),
+        ("/data", Value::Null),
+        ("/data", report["plan"].clone()),
+    ] {
+        let mut bad = envelope.clone();
+        *bad.pointer_mut(pointer).unwrap() = replacement;
+        refused(
+            root,
+            &serde_json::to_vec(&bad).unwrap(),
+            &ids,
+            "invalid_observation",
+        );
+    }
+    for version in [1, 3] {
+        let mut bad = envelope.clone();
+        bad["data"]["plan"]["version"] = json!(version);
+        refused(
+            root,
+            &serde_json::to_vec(&bad).unwrap(),
+            &ids,
+            "invalid_plan",
+        );
+    }
+    let mut missing = envelope.clone();
+    missing.as_object_mut().unwrap().remove("command");
+    let mut future = report.clone();
+    future["version"] = json!(2);
+    let mut mixed = report.clone();
+    mixed["schema_version"] = json!(1);
+    mixed["command"] = json!("clean.scan");
+    mixed["data"] = Value::Null;
+    for bad in [missing, future, mixed, report["plan"].clone()] {
+        refused(
+            root,
+            &serde_json::to_vec(&bad).unwrap(),
+            &ids,
+            "invalid_observation",
+        );
+    }
+    refused(root, b"{", &ids, "invalid_observation");
+}
+
+#[test]
+fn clean_plan_distinguishes_ambiguous_observations_from_duplicate_arguments() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    let mut envelope = scan(root);
+    let targets = envelope["data"]["plan"]["targets"].as_array_mut().unwrap();
+    let first = targets[0]["id"].as_str().unwrap().to_owned();
+    let second = targets[1]["id"].as_str().unwrap().to_owned();
+    let third = targets[2]["id"].as_str().unwrap().to_owned();
+    targets[2]["intent"] = json!({"type": "inspect_only", "rule_id": "node.next_cache"});
+    let bytes = serde_json::to_vec(&envelope).unwrap();
+    refused(
+        root,
+        &bytes,
+        &[&first, &first],
+        "invalid_plan: duplicate cleanup target id:",
+    );
+    refused(
+        root,
+        &bytes,
+        &[&first, &first, "missing", &third],
+        "unknown_target:",
+    );
+    refused(
+        root,
+        &bytes,
+        &[&first, &first, &third, "missing"],
+        "inspect_only_target:",
+    );
+    envelope["data"]["plan"]["targets"][2]["id"] = json!(first);
+    let conflict = serde_json::to_vec(&envelope).unwrap();
+    for id in [&first, &second] {
+        refused(root, &conflict, &[id], "ambiguous_target:");
+    }
+}
+
+#[test]
+fn clean_plan_preserves_explicit_order_and_validates_only_selected_targets() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    let mut envelope = scan(root);
+    let targets = envelope["data"]["plan"]["targets"]
+        .as_array()
+        .unwrap()
+        .clone();
+    envelope["outcome"] = json!("partial");
+    envelope["data"]["health"]["completeness"] = json!("partial");
+    assert!(envelope["data"]["health"].get("coverage").is_none());
+    for (source, order) in [
+        (&envelope, &[2usize, 1, 0][..]),
+        (&envelope["data"], &[2, 0][..]),
+        (&envelope["data"], &[1][..]),
+    ] {
+        let ids: Vec<_> = order
+            .iter()
+            .map(|&i| targets[i]["id"].as_str().unwrap())
+            .collect();
+        let output = plan(root, &serde_json::to_vec(source).unwrap(), &ids);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let path = root.join("plan.json");
+        let saved = fs::read(&path).unwrap();
+        let expected: Vec<_> = order
+            .iter()
+            .map(|&i| {
+                let mut target = targets[i].clone();
+                target["selected_by_default"] = json!(true);
+                target
+            })
+            .collect();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&saved).unwrap(),
+            json!({"version": 2, "targets": expected})
+        );
+        let retry = plan(root, &serde_json::to_vec(source).unwrap(), &ids);
+        assert_eq!(retry.status.code(), Some(6));
+        assert!(String::from_utf8_lossy(&retry.stderr).starts_with("output_exists:"));
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        fs::remove_file(path).unwrap();
+    }
+
+    let first = targets[0]["id"].as_str().unwrap();
+    let second = targets[1]["id"].as_str().unwrap();
+    for (pointer, replacement) in [
+        ("/path", json!("relative")),
+        ("/intent/rule_id", json!("other")),
+        ("/reversible", json!(false)),
+    ] {
+        let mut bad = envelope.clone();
+        *bad["data"]["plan"]["targets"][0]
+            .pointer_mut(pointer)
+            .unwrap() = replacement;
+        refused(
+            root,
+            &serde_json::to_vec(&bad).unwrap(),
+            &[first],
+            "invalid_plan:",
+        );
+    }
+    let mut alias = targets[0].clone();
+    alias["id"] = json!(second);
+    envelope["data"]["plan"]["targets"][1] = alias;
+    let bytes = serde_json::to_vec(&envelope).unwrap();
+    refused(
+        root,
+        &bytes,
+        &[first, second],
+        "invalid_plan: duplicate canonical action fingerprint:",
+    );
+    assert!(plan(root, &bytes, &[first]).status.success());
+}
+
+#[test]
+fn clean_plan_selects_half_of_ten_thousand_rows_in_reverse_in_process() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    let input = root.join("large.json");
+    let output = root.join("large-plan.json");
+    fs::write(&input, serde_json::to_vec(&report(root, 10_000)).unwrap()).unwrap();
+
+    // The public in-process dispatcher uses the real parser without a Windows argv limit.
+    let mut args = vec![
+        "devsweep".into(),
+        "clean".into(),
+        "plan".into(),
+        "--observation".into(),
+        input.into_os_string(),
+        "--output".into(),
+        output.clone().into_os_string(),
+        "--select".into(),
+    ];
+    args.extend(
+        (1..10_000)
+            .step_by(2)
+            .rev()
+            .map(|i| format!("cache-{i}").into()),
+    );
+    devsweep::run_with_args(args).unwrap();
+    let saved: UntrustedPlan = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    assert_eq!(saved.targets.len(), 5_000);
+    for (index, target) in saved.targets.iter().enumerate() {
+        let expected = 9_999 - 2 * index;
+        assert_eq!(target.id.as_str(), format!("cache-{expected}"));
+        assert_eq!(target.estimated_bytes, expected as u64);
+        assert!(target.selected_by_default);
+    }
+}

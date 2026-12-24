@@ -988,9 +988,9 @@ pub(super) fn rescan_target_size(
     plan: &mut CleanupPlan,
     target_id: &TargetId,
     cancel: Option<&Arc<FlagCancelObserver>>,
-) -> Result<()> {
-    let probe = SystemPathReparseProbe;
-    rescan_target_size_with_probe(plan, target_id, REVIEW_SIZE_ENTRY_BUDGET, cancel, &probe)
+    probe: &dyn PathReparseProbe,
+) -> Result<usize> {
+    rescan_target_size_with_probe(plan, target_id, REVIEW_SIZE_ENTRY_BUDGET, cancel, probe)
 }
 
 pub(crate) fn rescan_target_size_with_probe(
@@ -999,7 +999,7 @@ pub(crate) fn rescan_target_size_with_probe(
     entry_budget: usize,
     cancel: Option<&Arc<FlagCancelObserver>>,
     probe: &dyn PathReparseProbe,
-) -> Result<()> {
+) -> Result<usize> {
     if entry_budget <= DEFAULT_SIZE_ENTRY_BUDGET {
         bail!(
             "target size rescan budget must exceed the default {} entries",
@@ -1007,10 +1007,11 @@ pub(crate) fn rescan_target_size_with_probe(
         );
     }
 
-    let target = plan
+    let (index, target) = plan
         .targets
         .iter_mut()
-        .find(|target| target.id == *target_id)
+        .enumerate()
+        .find(|(_, target)| target.id == *target_id)
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "target {} was not found in the current scan",
@@ -1019,9 +1020,9 @@ pub(crate) fn rescan_target_size_with_probe(
         })?;
     let path = target
         .path
-        .clone()
+        .as_deref()
         .ok_or_else(|| anyhow::anyhow!("target {} has no path to rescan", target_id.as_str()))?;
-    let metadata = fs::symlink_metadata(&path)
+    let metadata = fs::symlink_metadata(path)
         .with_context(|| format!("failed to inspect rescan target {}", path.display()))?;
     if !metadata.is_dir() && !metadata.is_file() {
         bail!(
@@ -1029,7 +1030,7 @@ pub(crate) fn rescan_target_size_with_probe(
             path.display()
         );
     }
-    let path_safety = inspect_path_no_follow(&path, &metadata, probe);
+    let path_safety = inspect_path_no_follow(path, &metadata, probe);
     if !matches!(path_safety, PathSafety::Safe) {
         bail!(
             "rescan target {} is unsafe: {}",
@@ -1039,11 +1040,13 @@ pub(crate) fn rescan_target_size_with_probe(
     }
 
     let estimate =
-        estimate_tree_with_budget_and_cancel_and_probe(&path, entry_budget, cancel, probe);
+        estimate_tree_with_budget_and_cancel_and_probe(path, entry_budget, cancel, probe);
     target.estimated_bytes = estimate.display_bytes();
     target.size_complete = estimate.complete;
     target.sizing_warnings = estimate.warnings;
-    if matches!(target.action, CleanAction::NoopInspectOnly) {
+    if matches!(target.action, CleanAction::NoopInspectOnly)
+        && !cancel.is_some_and(|flag| flag.is_cancel_requested())
+    {
         let rule_id = target
             .evidence
             .iter()
@@ -1054,7 +1057,7 @@ pub(crate) fn rescan_target_size_with_probe(
             .unwrap_or_default();
         let eligibility = if let Some(family) = crate::rules::windows_cache_family(rule_id) {
             Some(crate::rules::windows_caches::validate_windows_cache(
-                family, &path,
+                family, path,
             ))
         } else if let (Some(rule), Scope::Project { root }) = (
             crate::rules::GENERATED_PROJECT_RULES
@@ -1082,7 +1085,7 @@ pub(crate) fn rescan_target_size_with_probe(
     if !target.size_complete {
         target.selected_by_default = false;
     }
-    Ok(())
+    Ok(index)
 }
 
 pub(crate) fn analyze_cargo_target(
@@ -1285,7 +1288,7 @@ mod tests {
                 target.action,
                 crate::model::CleanAction::NoopInspectOnly
             ));
-            super::rescan_target_size(&mut plan, &id, None).unwrap();
+            super::rescan_target_size(&mut plan, &id, None, &SystemPathReparseProbe).unwrap();
             let target = plan.targets.iter().find(|target| target.id == id).unwrap();
             assert!(
                 target
@@ -1294,7 +1297,7 @@ mod tests {
                     .any(|warning| warning.detail.contains("owner is running"))
             );
             with_owner_state_for_test(OwnerState::Idle, || {
-                super::rescan_target_size(&mut plan, &id, None)
+                super::rescan_target_size(&mut plan, &id, None, &SystemPathReparseProbe)
             })
             .unwrap();
             let target = plan.targets.iter().find(|target| target.id == id).unwrap();

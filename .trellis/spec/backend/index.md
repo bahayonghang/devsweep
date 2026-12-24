@@ -17,7 +17,7 @@ domain model, scanner, and future execution/audit code.
 |-------|-------------|--------|
 | [Directory Structure](./directory-structure.md) | Module organization and file layout | Rust crate conventions |
 | [Database Guidelines](./database-guidelines.md) | File persistence and compatibility | JSON plans, audit, and settings |
-| [Scan Coverage](./scan-coverage.md) | Root/provider accounting and legacy report compatibility | Shared CLI/TUI/GPUI observation contract |
+| [Scan Coverage](./scan-coverage.md) | Root/provider accounting, saved report decoding and explicit CLI selection | Shared CLI/TUI/GPUI observation contract |
 | [Project Occupancy](./project-occupancy.md) | Observational ownership, overlap and qualified mbx reporting | Pure snapshot projection and shared Cargo refusal |
 | [Clean Advisories](./clean-advisories.md) | Confidence-aware project capacity warnings and focused threshold persistence | Pure snapshot projection, closed V1 DTO and store |
 | [Clean Review](./clean-review.md) | GPUI grouped review, recycle-only selection and completion evidence | Explicit scope consent, preview invalidation and native tri-state |

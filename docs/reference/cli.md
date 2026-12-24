@@ -40,6 +40,28 @@ folder has its own failed coverage row. An explicit `--root` conflicts with
   resolve against the process working directory. Input and output must differ.
 - `--help` prints help and `--version` prints the DevSweep version.
 
+### Saving action results
+
+Choose a new filename in an existing directory. Before changing the host or
+saved settings, DevSweep checks `--output` without creating the file. An
+existing destination (`output_exists`) or an invalid or inaccessible parent
+(`output_open_failed`) stops the action with exit 6. With `--output`, a closed
+stdout pipe does not block the action.
+
+Without `--output`, Windows checks whether the stdout reader has already
+closed the pipe. If detected, DevSweep reports `broken_pipe` on stderr and
+exits 0 without starting the action. Other platforms detect a closed pipe
+only when writing. If the reader disconnects after dispatch, both human and
+JSON output preserve the action's exit code: 0 for success, 5 for partial
+completion, 6 for failure or an unknown result, 130 for cancellation before
+dispatch. **Exit 0 alone does not prove whether the action ran.**
+
+The check cannot reserve a filename or guarantee that storage stays writable.
+If another writer takes the name, DevSweep leaves that file intact. A late
+file conflict, write error or sync failure exits 6. DevSweep does not undo or
+repeat the action. Check the resulting state and any available `history`
+records before deciding whether to run it again.
+
 ## Shell completion
 
 `devsweep completion <powershell|bash|zsh|fish>` writes the selected shell's script to stdout. Redirect it to a file your shell loads. The [installation guide](../guide/getting-started.md#shell-completion) gives the commands and profile locations for all four shells.
@@ -48,7 +70,7 @@ folder has its own failed coverage row. An explicit `--root` conflicts with
 
 | Command | Options and defaults |
 | --- | --- |
-| `clean scan` | Repeat `--root <PATH>` (default `.`); `--scope <projects|global|all|downloads>` (default `all`); optional `--rescan-target <TARGET_ID>`; `--format <human|json>`; optional `--output`. A rescan requires one root and a project-containing scope. |
+| `clean scan` | Repeat `--root <PATH>` (default `.`); `--scope <projects|global|all|downloads>` (default `all`); optional `--rescan-target <TARGET_ID>`; `--format <human|json>`; optional `--output`. With one root and `projects` or `all`, a rescan first scans that scope, then gives only the matching live ID a larger sizing budget. Both formats rank targets by the updated estimates. |
 | `clean plan` | Required `--observation <FILE>`, one or more `--select <TARGET_ID>`, and create-new `--output <FILE>`. Emits only a versioned plan. |
 | `clean preview` | Required `--plan <FILE>`; `--format <human|json>`; optional `--output`. |
 | `clean execute` | Required `--plan <FILE>`, `--preview-digest sha256:<64-lowercase-hex>`, and `--confirm`; `--format <human|json>`; optional `--output`. |
@@ -56,6 +78,29 @@ folder has its own failed coverage row. An explicit `--root` conflicts with
 | `clean protect add` / `clean protect remove` | Required `--path <PATH>` and `--confirm`; `--format <human|json>`; optional `--output`. |
 | `clean rules list` | `--format <human|json>`; optional `--output`. |
 | `clean rules show` | Required `--id <RULE_ID>`; `--format <human|json>`; optional `--output`. |
+
+### Choosing targets from a scan
+
+`clean plan --observation` accepts a saved `clean.scan` V1 JSON envelope or its
+bare Scan Report V1, both with a V2 Cleanup Plan. Partial reports and older
+reports without coverage are supported. A scan preview is not a report.
+
+Repeat `--select` in the order you want the targets saved. Only those IDs go
+into the new V2 plan. Unknown IDs, repeated selections and Inspect Only targets
+are refused. If the report contains two rows with the same ID, rescan rather
+than choosing between them. DevSweep validates the selected actions and paths
+before creating the file and never replaces an existing plan.
+
+`clean preview` lists only selected targets in plan order. Each row is marked
+`Skipped (dry run)`: no cleanup command ran, no path moved and no execution
+audit was written. A valid plan with nothing selected still returns a live
+digest and exits 0. Compare the human output with `data.report.outcomes`,
+`data.report.estimated_recoverable` and `data.digest` in JSON:
+
+```powershell
+devsweep --language en clean preview --plan plan.json
+devsweep clean preview --plan plan.json --format json
+```
 
 ## AI tool versions
 
@@ -159,7 +204,7 @@ progress and diagnostics use stderr.
 
 | Exit | Meaning |
 | ---: | --- |
-| 0 | Success, including a gracefully joined broken pipe. |
+| 0 | Success or graceful stdout pipe closure (see [Saving action results](#saving-action-results)). |
 | 2 | Usage, TTY, or option conflict. |
 | 3 | Stale or invalid authority. |
 | 4 | Unavailable, unsupported, or permission denied. |

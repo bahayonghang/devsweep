@@ -27,7 +27,7 @@ There is no `--execute` flag.
 ## Safety
 
 - Scan results are not selectable until a completed report exists.
-- Preview is always a dry run. It never runs a command or moves trash.
+- Preview checks the selected targets without running cleanup commands or moving anything to the Recycle Bin. Check each ID, full path, rule, risk and action before confirming.
 - Execute requires the saved plan, the live `sha256:` digest from that preview, and `--confirm`.
 - Permanent delete is disabled. Docker is out of scope. Cargo home is inspect-only.
 - Command cleanup keeps program and argv separate. There is no `--audit-log` flag.

@@ -54,6 +54,15 @@ embedded untrusted cleanup plan remains version 2.
 - Missing legacy `coverage` decodes as an empty vector and reserializes without
   that field. It means coverage was not recorded, not that all folders were
   checked. Preserve legacy completeness/diagnostics without inventing scope.
+- CLI `load_scan_report` reads a bare V1 Scan Report or the `data` in a
+  `clean.scan` V1 envelope. Check the nested V2 plan independently and
+  reject duplicate target IDs, including conflicts outside a selection.
+  Decoding never probes target paths or calls the executor. An invalid
+  envelope cannot fall back to a bare report.
+- `clean plan` preserves explicit ID order. Check unknown and Inspect Only
+  IDs in argument order before rejecting repeated selections. Keep the
+  selected plan's `validate_plan` and create-new output boundary separate
+  from read-only report decoding.
 - An independently failed root/provider does not erase healthy observations.
   Invalid external plans still fail whole-plan validation. Discovery diagnostics
   are not an exception to the execution trust boundary.
@@ -110,6 +119,11 @@ embedded untrusted cleanup plan remains version 2.
   or Windows rule's current eligibility to retain a useful refusal reason.
   Successful sizing or newly idle ownership never promotes an existing Inspect
   Only intent; eligibility changes require a fresh scan and preview.
+- Reviewed scans run the requested discovery phases first. A canceled scan
+  cannot start a review, even if it already found the ID. Cancellation during
+  review stops at a safe boundary and returns a cancellation error, not a
+  completed report. Updating a size changes the row's position and totals,
+  never the other rows' observations, evidence or selection.
 
 ## 4. Validation & Error Matrix
 

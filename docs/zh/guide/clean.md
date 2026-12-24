@@ -25,7 +25,7 @@ devsweep clean execute --plan plan.json --preview-digest sha256:DIGEST --confirm
 ## 安全
 
 - 扫描完成前结果不可选。
-- 预览始终是演练，不会运行命令或移入回收站。
+- 预览只核对已选目标，不会执行清理命令或将目标移入回收站。确认前，逐项检查 ID、完整路径、规则、风险和操作。
 - 执行必须同时提供已保存计划、该次预览的 `sha256:` 摘要和 `--confirm`。
 - 永久删除保持关闭。Docker 不在范围内。Cargo home 仅为检查。
 - 命令清理保持 program 与 argv 分离。没有 `--audit-log` 参数。
