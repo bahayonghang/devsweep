@@ -17,6 +17,7 @@ use super::CapacityEstimate;
 
 const SCHEMA_VERSION: u8 = 1;
 const DOMAIN: &str = "clean";
+pub(super) const CLEAN_LOCK_FILE: &str = "clean.lock";
 const LOCK_RETRIES: usize = 500;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(10);
 
@@ -621,7 +622,7 @@ fn append_to_path(path: &Path, record: &CleanAuditRecordV1) -> Result<(), CleanA
         parent,
         fs::create_dir_all(parent),
     )?;
-    let lock_path = parent.join("clean.lock");
+    let lock_path = parent.join(CLEAN_LOCK_FILE);
     let _lock = SidecarLock::acquire(lock_path)?;
     let existing = if io_result("probe_journal", path, path.try_exists())? {
         io_result("read_journal", path, fs::read(path))?

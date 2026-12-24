@@ -111,6 +111,67 @@ fn refused_outputs(home: &Path, command: impl Fn() -> Command) {
 }
 
 #[test]
+fn configuration_edits_cannot_use_their_own_files_as_results() {
+    let roots = Path::new("DevSweep/settings/clean-scan-roots-v1.json");
+    let protections = if cfg!(target_os = "macos") {
+        Path::new("Library/Application Support/devsweep/protected-paths.json")
+    } else {
+        Path::new("devsweep/protected-paths.json")
+    };
+    let audit = Path::new("DevSweep/audit/v1/clean.jsonl");
+    let protection_lock = protections.with_extension("lock");
+    let audit_lock = audit.with_extension("lock");
+    for (group, store, result) in [
+        ("roots", roots, roots),
+        ("protect", protections, protections),
+        ("protect", protections, &protection_lock),
+        ("protect", protections, audit),
+        ("protect", protections, &audit_lock),
+    ] {
+        let temp = isolated();
+        let home = temp.path();
+        let destination = home.join(result);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        let edit = |verb: &str, output: &Path| {
+            cli(home)
+                .args(["clean", group, verb, "--path"])
+                .arg(home)
+                .args(["--confirm", "--format", "json", "--output"])
+                .arg(output)
+                .output()
+                .unwrap()
+        };
+        for (verb, output) in [("add", destination.as_path()), ("remove", result)] {
+            let out = edit(verb, output);
+            assert_eq!(out.status.code(), Some(6), "{result:?}: {out:?}");
+            assert!(out.stdout.is_empty());
+            for path in [store, audit, &protection_lock, &audit_lock] {
+                assert!(!home.join(path).exists(), "{group} {verb} created {path:?}");
+            }
+            assert!(String::from_utf8_lossy(&out.stderr).contains("output_open_failed"));
+        }
+        #[cfg(windows)]
+        {
+            let alias = destination.as_os_str().to_ascii_uppercase();
+            let out = edit("add", Path::new(&alias));
+            assert_eq!(out.status.code(), Some(6), "{out:?}");
+            assert!(!home.join(store).exists());
+            assert!(!home.join(audit).exists());
+        }
+
+        let other = home.join(result.file_name().unwrap());
+        let out = edit("add", &other);
+        assert!(out.status.success(), "{out:?}");
+        assert!(other.is_file());
+        let before = fs::read(&destination).unwrap();
+        let out = edit("remove", &destination);
+        assert_eq!(out.status.code(), Some(6));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("output_exists"));
+        assert_eq!(fs::read(&destination).unwrap(), before);
+    }
+}
+
+#[test]
 fn configuration_edits_do_not_change_the_list_or_append_audit_on_refusal() {
     for group in ["protect", "roots"] {
         let dir = isolated();

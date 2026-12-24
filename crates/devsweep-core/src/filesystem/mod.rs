@@ -32,6 +32,33 @@ pub(crate) use sizing::{
 #[cfg(windows)]
 pub(crate) use sizing::{StreamedSizeEstimates, estimate_streamed_trees};
 
+/// A new file checked against the paths a transaction may create. Resolving the
+/// existing parent handles aliases without having to reserve the file first.
+pub struct ProposedFile(std::path::PathBuf);
+
+impl ProposedFile {
+    pub fn new(path: &std::path::Path) -> std::io::Result<Self> {
+        let absolute = std::path::absolute(path)?;
+        Ok(Self(normalize_path_for_compare(&absolute)))
+    }
+
+    /// A destination may need this name for itself or as a directory.
+    pub fn conflicts_with(&self, destination: &std::path::Path) -> bool {
+        let destination = normalize_path_for_compare(destination);
+        #[cfg(windows)]
+        {
+            let proposed = self.0.as_os_str();
+            destination
+                .ancestors()
+                .any(|path| path.as_os_str().eq_ignore_ascii_case(proposed))
+        }
+        #[cfg(not(windows))]
+        {
+            destination.starts_with(&self.0)
+        }
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn local_disk_root(path: &std::path::Path) -> Option<[u16; 4]> {
     use std::path::{Component, Prefix};

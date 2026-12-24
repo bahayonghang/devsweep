@@ -6,6 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use devsweep_core::filesystem::ProposedFile;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub(super) enum ExitClass {
@@ -219,6 +221,28 @@ pub(super) fn preflight_action_output(path: Option<&Path>) -> Result<(), Applica
             "output_open_failed",
             format!("invalid output path: {}", path.display()),
         ));
+    }
+    Ok(())
+}
+
+pub(super) fn preflight_config_output(
+    output: Option<&Path>,
+    reserved: impl FnOnce(&ProposedFile) -> bool,
+) -> Result<(), ApplicationError> {
+    preflight_action_output(output)?;
+    if let Some(path) = output {
+        let proposed = ProposedFile::new(path).map_err(|error| {
+            ApplicationError::sink(
+                "output_open_failed",
+                format!("failed to resolve output {}: {error}", path.display()),
+            )
+        })?;
+        if reserved(&proposed) {
+            return Err(ApplicationError::sink(
+                "output_open_failed",
+                format!("output conflicts with configuration edit: {}", path.display()),
+            ));
+        }
     }
     Ok(())
 }

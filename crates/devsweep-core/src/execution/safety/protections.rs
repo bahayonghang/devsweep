@@ -20,6 +20,7 @@ use crate::{
 use super::resolve_home_dir;
 
 const USER_PROTECTION_VERSION: u32 = 1;
+const PROTECTION_LOCK_FILE: &str = "protected-paths.lock";
 const LOCK_RETRIES: usize = 500;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(10);
 
@@ -301,6 +302,18 @@ impl UserProtectionList {
         &self.entries
     }
 
+    /// Check all fixed files used by an add/remove, before either lock or audit is opened.
+    pub fn mutation_requires_path(&self, proposed: &crate::filesystem::ProposedFile) -> bool {
+        use crate::execution::{audit::CLEAN_LOCK_FILE, clean_audit_v1_path};
+
+        proposed.conflicts_with(&self.path)
+            || proposed.conflicts_with(&self.path.with_file_name(PROTECTION_LOCK_FILE))
+            || clean_audit_v1_path().is_ok_and(|audit| {
+                proposed.conflicts_with(&audit)
+                    || proposed.conflicts_with(&audit.with_file_name(CLEAN_LOCK_FILE))
+            })
+    }
+
     /// Adds an existing path and persists the updated list under the sidecar lock.
     pub fn add(&mut self, path: &Path) -> Result<ProtectionMutationReport, ProtectionError> {
         self.mutate(ProtectionMutationAction::Add, path, |record| {
@@ -521,7 +534,7 @@ impl UserProtectionList {
             parent,
             fs::create_dir_all(parent),
         )?;
-        SidecarLock::acquire(parent.join("protected-paths.lock"))
+        SidecarLock::acquire(parent.join(PROTECTION_LOCK_FILE))
     }
 
     fn reload_locked(&mut self) -> Result<(), ProtectionError> {
