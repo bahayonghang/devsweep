@@ -927,7 +927,12 @@ impl ShellView {
             .child(self.status_processes(t, snapshot, columns == 2, cx))
             .child(self.status_volumes(t, snapshot))
             .into_any_element();
-        sheet_frame(bar, body, self.host_review_bar(t, cx))
+        scrollable_frame(
+            bar,
+            body,
+            self.host_review_bar(t, cx),
+            Some(&self.paging.page),
+        )
     }
 
     /// Eight tiles in rows of `columns`.
@@ -1369,7 +1374,7 @@ impl ShellView {
                             .child(per_second(row.write_bytes_per_second)),
                     )
                 });
-            body.push(element.into_any_element());
+            body.push(self.reveal_section(element, cx).into_any_element());
             // The explanation opens under its row so the table does not jump.
             if selected && let Some(panel) = detail.take() {
                 body.push(panel);
@@ -1390,7 +1395,7 @@ impl ShellView {
             .aria_label(copy::pick(locale, "Processes", "进程"))
             .gap(ui::SPACE_2)
             .child(
-                ui::card_header(t, copy::pick(locale, "Processes", "进程"))
+                self.reveal_section(ui::card_header(t, copy::pick(locale, "Processes", "进程")).id("status-process-toolbar"), cx)
                     .flex_wrap()
                     .child(div().flex_1())
                     .child(
@@ -1504,7 +1509,7 @@ impl ShellView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{} · PID {}", pick.name, pick.pid)),
             )
-            .child(close);
+            .child(self.reveal_section(close, cx));
         let lines = match pick.find(snapshot) {
             Some(row) => crate::status_panel::process_explanation(locale, row, snapshot),
             None => vec![
@@ -1546,7 +1551,7 @@ impl ShellView {
         Some(
             panel
                 .child(header)
-                .child(action)
+                .child(self.reveal_section(action, cx))
                 .children(
                     error.map(|code| ui::muted(t, crate::host_review::result_label(locale, code))),
                 )

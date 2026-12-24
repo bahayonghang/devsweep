@@ -53,9 +53,8 @@ pub(super) fn install(main: WindowHandle<ShellView>, cx: &mut App) {
             .is_some_and(|p| p.window_id() == id)
         {
             cx.global_mut::<Runtime>().panel = None;
-            let _ = main.update(cx, |shell, _, cx| {
+            let _ = main.update(cx, |shell, _, _| {
                 shell.session.status_set_tray_visible(false);
-                cx.notify();
             });
         }
     })
@@ -131,13 +130,17 @@ fn event_received(event: Event, cx: &mut App) {
             let _ = main.update(cx, |shell, window, cx| {
                 let selected = shell.session.shell().mode() == Mode::Status
                     && shell.session.shell().surface() == Surface::Mode;
-                shell
-                    .session
-                    .status_set_main_visible(selected && tray::main_visible(window));
+                let visible = selected && tray::main_visible(window);
+                if visible == shell.session.status_main_visible() {
+                    return;
+                }
+                shell.session.status_set_main_visible(visible);
                 if let Some(gen_id) = shell.session.take_status_poll_request() {
                     shell.start_status_poll(gen_id, cx);
                 }
-                cx.notify();
+                if visible {
+                    cx.notify();
+                }
             });
         }
     }
@@ -190,9 +193,9 @@ fn open_panel(main: WindowHandle<ShellView>, anchor: POINT, cx: &mut App) {
         if let Some(gen_id) = shell.session.take_status_poll_request() {
             shell.start_status_poll(gen_id, cx);
         }
-        cx.notify();
     });
     let _ = panel.update(cx, |_, window, cx| {
+        cx.notify();
         tray::place_panel(window, anchor);
         window.activate_window();
         cx.spawn(async move |this, cx| {
