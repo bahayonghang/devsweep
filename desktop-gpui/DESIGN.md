@@ -521,6 +521,59 @@ this file and `palette style:airy-glass --palette mint --format json`
 (checked by `evidence/check_tokens.py` of task
 `11-18-gpui-clean-airy-glass-material`).
 
+### Adaptation Boundary
+
+- Keep: the opaque Windows client, hand-painted mint field, Figtree, installed
+  font preference and DirectWrite CJK fallback, five named modes, window menu,
+  native caption hit areas, keyboard shortcuts, and explicit scan consent.
+- Replace: a fixed-width title row with a reserved caption strip and a wrapping
+  text tab group. Replace the two full-width landing papers and duplicate Scan
+  button with a single start sheet. In reading order: choose a scope, see what
+  it covers, check the actual folders, then take one primary action. Put the AI
+  tools shortcut after that decision, with secondary emphasis.
+- Never Copy: another cleaner's assets, copy, deletion rules or selection
+  defaults. No system backdrop, captured blur, animated field or looping meter.
+
+### Interaction and grouping
+
+Use `ui.rs` for surfaces, type, spacing, focus and state colours. On the 4px
+base grid, use 8px between an icon and label, 12px within a control group,
+16px between related blocks, 24px between groups, 32px and 48px for larger
+breaks. These are rem tokens, not device pixels. Hairlines, focus rings and
+native caption targets are optical or system geometry, not text spacing.
+
+- Buttons, tabs, segments, menu items, interactive list rows and checkboxes
+  retain their real tab stops. Selection is a persistent wash or check mark;
+  keyboard focus is a separate inset ring. Hover and press change the fill,
+  not the layout. A disabled control does not advertise activation. Pair each
+  action icon with text or a native accessible name.
+- Keep inputs and search on the control fill with a visible edge. Match the
+  text baseline of adjacent controls. Use compact meta labels for tags and
+  legend entries; align quantities with tabular figures. Identify categories
+  by text, not only by swatches.
+- Use flat wells inside paper. Group status and its explanation in the same
+  block. Pair errors with a reason and recovery action, progress with the
+  observed phase, empty states with the next step. Do not show a capacity
+  until there is a measurement. Menus, dialogs and pinned actions use solid
+  paper. Text including filled button labels needs 4.5:1 contrast; required
+  edges and focus need 3:1 against the adjacent surface.
+- On Clean, Project and All require a folder. Before one is selected, only
+  Choose folder is primary. With folders, show complete paths and make Scan
+  primary; editing or dismissing the picker never starts a scan. All defaults
+  to projects only. Global access needs fresh consent per scan. Downloads is
+  independent. Show the effective scope beside the control, not in a tooltip.
+- At 720 by 560 logical px and 125% text, keep a drag target, the window menu,
+  theme, settings and caption controls on the first row. Move modes below
+  when needed; omit decorative icons before ever omitting a word. Wrap long
+  paths and let the page scroll. Preserve unscaled labels at every DPI by
+  scaling geometry with the same rem as the text.
+- Check both locales at 100/110/125% text, 125/150% DPI, minimum and regular
+  windows, both palettes, system appearance, solid paper and high contrast.
+  Verify selection versus focus with native keyboard and UIA. Compare like
+  screenshots for primary count, helper distance and overflow. Validate
+  the document separately; only real foreground presents count toward the
+  idle limit (Release, five seconds warm-up, at most one in sixty seconds).
+
 ### Material as built
 
 - The window is opaque. It requests no system backdrop, acrylic or Mica; the
@@ -591,7 +644,7 @@ product keeps one named weight per role.
 - Radii: paper 20px, well 16px, inner item (row, input, tile, treemap canvas)
   12px, buttons, tags and segments pill. A checkbox glyph, a treemap cell and
   a legend swatch keep a 4px corner.
-- The first row of a mode page is status, then the figure, then the action. On
+- Outside setup, the first row is status, then the figure, then the action. On
   the field the status is set in `{colors.ink}` at title size, because
   secondary text does not sit on the field.
 - The smallest window is 720 by 560 logical px. Mode tabs keep their text
