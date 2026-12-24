@@ -27,14 +27,18 @@ There is no `--execute` flag.
 ## Safety
 
 - Scan results are not selectable until a completed report exists.
-- Preview is always a dry run. It never runs a command or moves trash.
+- Preview checks the selected targets without running cleanup commands or moving anything to the Recycle Bin. Check each ID, full path, rule, risk and action before confirming.
 - Execute requires the saved plan, the live `sha256:` digest from that preview, and `--confirm`.
 - Permanent delete is disabled. Docker is out of scope. Cargo home is inspect-only.
 - Command cleanup keeps program and argv separate. There is no `--audit-log` flag.
 
 ## Capacity
 
-Size labels show verified, partial lower-bound, or unknown evidence. Incomplete totals are never shown as exact. A trash success says the target was moved to trash; capacity becomes available after trash is emptied.
+Preview shows three estimates for the selection together. For example,
+`Verified: 100 B | Partial lower bound: 50 B | Unknown targets: 1` means
+DevSweep measured 100 B in full, counted at least 50 B elsewhere and could not
+size one target. These are not bytes freed. Moving a target to the Recycle Bin
+does not free its space until the bin is emptied.
 
 ## Protect and rules
 

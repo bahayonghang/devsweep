@@ -50,6 +50,13 @@ cargo run --locked -p devsweep-cli --bin devsweep -- <COMMAND>
 | `clean rules list` | `--format <human|json>`；可选 `--output`。 |
 | `clean rules show` | 必需 `--id <RULE_ID>`；`--format <human|json>`；可选 `--output`。 |
 
+`clean preview` 按计划顺序只列出已选目标。每项都标为“已跳过（仅预览）”，表示没有执行清理命令、移动路径或写入执行审计。合法计划未选中任何目标时，仍返回实时摘要，退出码为 0。可对照 JSON 中的 `data.report.outcomes`、`data.report.estimated_recoverable` 和 `data.digest` 核对结果：
+
+```powershell
+devsweep --language zh-CN clean preview --plan plan.json
+devsweep clean preview --plan plan.json --format json
+```
+
 ## AI 工具旧版本
 
 使用 `clean ai scan --provider github-copilot-cli` 扫描 Windows 版 Copilot CLI 包缓存，或使用 `--provider cursor-agent` 扫描独立安装的 Cursor Agent。可用绝对路径 `--home` 指定主目录。两个提供方只提供 `superseded_version` 类别。用 `--output` 保存扫描结果，再用 `clean ai plan --scan FILE --class superseded_version --output PLAN` 保存计划。预览后将当前摘要和确认参数交给 `clean ai execute`。通过 `clean ai recovery-list` 查看恢复包，使用 `clean ai restore-plan` 生成单独的恢复计划后重新预览。
