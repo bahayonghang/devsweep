@@ -4428,12 +4428,17 @@ impl Session {
 
     /// Opens the AI review subview from the Clean surface. Opening never scans.
     pub fn clean_ai_open(&mut self) -> bool {
+        self.open_ai_with(crate::clean::explicit_ai_review_home())
+    }
+
+    fn open_ai_with(&mut self, gate: crate::clean::ExplicitAiHome) -> bool {
         if self.clean.native_fixture().is_some() || self.shell.operation_id().is_some() {
             return false;
         }
         if !self.clean_ai.open_subview() {
             return false;
         }
+        self.clean_ai.set_gate(gate);
         self.shell.clear_row_selection(Mode::Clean);
         self.shell.set_row_query(Mode::Clean, "");
         self.reload_clean_ai_rows();
@@ -4489,39 +4494,25 @@ impl Session {
     /// Scans only an explicit temporary home. Unset and refused overrides do
     /// not fall back to `USERPROFILE`, `.codex`, `.claude`, or Cursor.
     pub fn clean_ai_scan(&mut self) -> bool {
-        let home = match crate::clean::explicit_ai_review_home() {
-            crate::clean::ExplicitAiHome::Isolated(home) => home,
-            crate::clean::ExplicitAiHome::Refused(reason) => {
-                self.clean_ai
-                    .on_scan_unavailable(&format!("explicit AI review home refused: {reason:?}"));
-                return false;
-            }
-            crate::clean::ExplicitAiHome::Unset => {
-                self.clean_ai
-                    .on_scan_unavailable(crate::copy::clean_ai_isolated_home_required(
-                        self.locale(),
-                    ));
-                return false;
-            }
+        let Some(home) = self.clean_ai.home() else {
+            return false;
         };
-        self.clean_ai_scan_home(home)
+        self.clean_ai_scan_home(home.to_owned())
     }
 
     /// Scans one explicit temporary AI home on a worker. A real profile is
     /// refused before any provider directory is opened.
     pub fn clean_ai_scan_home(&mut self, home: PathBuf) -> bool {
-        if !matches!(
-            crate::clean::classify_explicit_ai_review_home(
-                Some(home.as_os_str()),
-                &std::env::temp_dir(),
-            ),
-            crate::clean::ExplicitAiHome::Isolated(_)
-        ) {
-            self.clean_ai
-                .on_scan_unavailable(crate::copy::clean_ai_isolated_home_required(self.locale()));
+        if self.shell.operation_id().is_some() || !self.clean_ai.open() {
             return false;
         }
-        if self.shell.operation_id().is_some() || !self.clean_ai.open() {
+        let gate = crate::clean::classify_explicit_ai_review_home(
+            Some(home.as_os_str()),
+            &std::env::temp_dir(),
+        );
+        if !matches!(gate, crate::clean::ExplicitAiHome::Isolated(_)) {
+            self.clean_ai.set_gate(gate);
+            self.reload_clean_ai_rows();
             return false;
         }
         let provider = self.clean_ai.provider();
@@ -8727,88 +8718,52 @@ mod tests {
         ai_cleanup(&home);
     }
 
-    fn ai_home_env_lock() -> &'static std::sync::Mutex<()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
-    }
-
-    struct AiHomeEnvGuard {
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl AiHomeEnvGuard {
-        fn replace(value: Option<&std::ffi::OsStr>) -> Self {
-            let previous = env::var_os("DEVSWEEP_AI_REVIEW_HOME");
-            unsafe {
-                match value {
-                    Some(value) => env::set_var("DEVSWEEP_AI_REVIEW_HOME", value),
-                    None => env::remove_var("DEVSWEEP_AI_REVIEW_HOME"),
-                }
-            }
-            Self { previous }
-        }
-    }
-
-    impl Drop for AiHomeEnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                match self.previous.take() {
-                    Some(value) => env::set_var("DEVSWEEP_AI_REVIEW_HOME", value),
-                    None => env::remove_var("DEVSWEEP_AI_REVIEW_HOME"),
-                }
-            }
-        }
-    }
-
     #[test]
-    fn window_ai_scan_does_not_read_a_real_profile_without_a_temp_home() {
-        use devsweep_core::ai::AiProvider;
-
-        let _guard = ai_home_env_lock().lock().expect("ai home env lock");
-        let _restore = AiHomeEnvGuard::replace(None);
-        let real = crate::clean::ai_provider_home_from_env(AiProvider::Codex);
+    fn window_ai_scan_rejects_before_activation_and_rechecks_a_vanished_directory() {
+        use crate::clean::{
+            ExplicitAiHome, ExplicitAiHomeRefusal, classify_explicit_ai_review_home,
+        };
+        for gate in [
+            ExplicitAiHome::Unset,
+            ExplicitAiHome::Refused(ExplicitAiHomeRefusal::OutsideTemp),
+            ExplicitAiHome::Refused(ExplicitAiHomeRefusal::NotAbsolute),
+            ExplicitAiHome::Refused(ExplicitAiHomeRefusal::MissingPrefix),
+        ] {
+            let mut session = Session::unbacked();
+            assert!(session.open_ai_with(gate.clone()));
+            assert_eq!(session.clean_ai().gate(), &gate);
+            for locale in [Locale::En, Locale::ZhCn] {
+                session.set_locale(locale);
+                let explanation = crate::copy::clean_ai_gate(locale, &gate);
+                assert!(crate::view::panel_lines(&session, None).contains(&explanation));
+                session.apply_key(NavKey::Enter);
+                assert!(!session.clean_ai_scan());
+                assert!(!session.workers_pending());
+                assert!(session.clean_ai().home().is_none());
+                assert_eq!(session.shell().activity(), Activity::Idle);
+            }
+        }
+        let home = crate::clean_ai::isolated_ai_review_home();
+        let gate = classify_explicit_ai_review_home(Some(home.as_os_str()), &env::temp_dir());
         let mut session = Session::unbacked();
-        session.show_mode(Mode::Clean);
-        assert!(session.clean_ai_open());
-        assert!(!session.clean_ai_scan());
-        assert!(session.clean_ai().home().is_none());
-        assert_eq!(session.shell().activity(), Activity::Idle);
-        assert_eq!(session.shell().operation_id(), None);
+        assert!(session.open_ai_with(gate));
+        crate::clean::cleanup(&home);
+        session.apply_key(NavKey::Enter);
         assert_eq!(
-            session.clean_ai().failure_detail(),
-            Some(crate::copy::clean_ai_isolated_home_required(Locale::En))
+            session.clean_ai().gate(),
+            &ExplicitAiHome::Refused(ExplicitAiHomeRefusal::NotADirectory)
         );
-        if let Some(real) = real {
-            assert!(
-                !session
-                    .clean_ai()
-                    .failure_detail()
-                    .unwrap_or("")
-                    .contains(&real.display().to_string()),
-                "refusal must not name the real profile"
-            );
-            assert!(!session.clean_ai_scan_home(real));
-            assert!(session.clean_ai().home().is_none());
-            assert_eq!(session.shell().activity(), Activity::Idle);
-        }
-        if let Some(profile) = env::var_os("USERPROFILE") {
-            assert!(!session.clean_ai_scan_home(PathBuf::from(profile)));
-            assert!(session.clean_ai().home().is_none());
-        }
+        assert!(!session.workers_pending());
     }
 
     #[test]
     fn window_ai_scan_uses_only_the_explicit_temp_home() {
         use crate::clean_ai::{AiCategory, isolated_ai_review_home};
-        use devsweep_core::ai::AiProvider;
 
-        let _guard = ai_home_env_lock().lock().expect("ai home env lock");
         let home = isolated_ai_review_home();
-        let _restore = AiHomeEnvGuard::replace(Some(home.as_os_str()));
-        let real = crate::clean::ai_provider_home_from_env(AiProvider::Codex);
         let mut session = Session::unbacked();
         session.show_mode(Mode::Clean);
-        assert!(session.clean_ai_open());
+        assert!(session.open_ai_with(crate::clean::ExplicitAiHome::Isolated(home.clone())));
         assert!(session.clean_ai_scan());
         assert!(drain_until_idle(&mut session) > 0);
         let scanned = session
@@ -8817,9 +8772,6 @@ mod tests {
             .expect("explicit home")
             .to_path_buf();
         assert_eq!(scanned, home);
-        if let Some(real) = real {
-            assert_ne!(scanned, real);
-        }
         assert!(
             !session
                 .clean_ai()

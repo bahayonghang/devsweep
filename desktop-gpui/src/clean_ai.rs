@@ -249,7 +249,7 @@ pub struct CleanAiView {
     provider: AiProvider,
     phase: AiSubviewPhase,
     category: AiCategory,
-    home: Option<PathBuf>,
+    gate: crate::clean::ExplicitAiHome,
     observation: Option<AiObservationV1>,
     rows: Vec<AiRowView>,
     row_index: HashMap<String, usize>,
@@ -276,7 +276,7 @@ impl CleanAiView {
             provider: AiProvider::Codex,
             phase: AiSubviewPhase::Landing,
             category: AiCategory::Cache,
-            home: None,
+            gate: crate::clean::ExplicitAiHome::Unset,
             observation: None,
             rows: Vec::new(),
             row_index: HashMap::new(),
@@ -337,6 +337,7 @@ impl CleanAiView {
         };
         *self = Self {
             open: self.open,
+            gate: self.gate.clone(),
             observation_epoch: self.observation_epoch,
             provider,
             category: if matches!(
@@ -352,9 +353,28 @@ impl CleanAiView {
         provider
     }
 
-    /// The explicit home of the last scan, when one started.
+    pub fn gate(&self) -> &crate::clean::ExplicitAiHome {
+        &self.gate
+    }
+
+    pub fn set_gate(&mut self, gate: crate::clean::ExplicitAiHome) {
+        if self.gate != gate {
+            *self = Self {
+                open: self.open,
+                provider: self.provider,
+                category: self.category,
+                observation_epoch: self.observation_epoch,
+                gate,
+                ..Self::new()
+            };
+        }
+    }
+
     pub fn home(&self) -> Option<&Path> {
-        self.home.as_deref()
+        match &self.gate {
+            crate::clean::ExplicitAiHome::Isolated(home) => Some(home),
+            _ => None,
+        }
     }
 
     pub fn category(&self) -> AiCategory {
@@ -487,7 +507,7 @@ impl CleanAiView {
 
     /// Records one explicit scan start for one explicit home.
     pub fn on_scan_started(&mut self, home: PathBuf) {
-        self.home = Some(home);
+        self.gate = crate::clean::ExplicitAiHome::Isolated(home);
         self.phase = AiSubviewPhase::Scanning;
         self.rows.clear();
         self.row_index.clear();
@@ -504,13 +524,6 @@ impl CleanAiView {
         self.restore_refused_bundle = None;
         self.failure_detail = None;
         self.set_notice(None);
-    }
-
-    /// Records that no provider home could be resolved. Nothing was scanned.
-    pub fn on_scan_unavailable(&mut self, detail: &str) {
-        self.phase = AiSubviewPhase::Failed;
-        self.failure_detail = Some(bounded_detail(detail));
-        self.set_notice(Some(CleanOutcomeNotice::Unavailable));
     }
 
     /// Applies one accepted or failed scan payload and derives the phase.
@@ -1492,13 +1505,6 @@ mod tests {
             }),
         });
         assert_eq!(view.notice(), Some(CleanOutcomeNotice::Canceled));
-
-        // No resolvable home is an explicit unavailable refusal.
-        let mut view = CleanAiView::new();
-        view.open_subview();
-        view.on_scan_unavailable("no AI provider home is available");
-        assert_eq!(view.phase(), AiSubviewPhase::Failed);
-        assert_eq!(view.notice(), Some(CleanOutcomeNotice::Unavailable));
     }
 
     #[test]

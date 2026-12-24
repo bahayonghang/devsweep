@@ -129,41 +129,6 @@ pub struct AiPreviewDigest {
     pub digest: String,
 }
 
-/// One provider home from the shared core resolver.
-///
-/// This wraps the shared core default-home resolver; it never invents a path
-/// and it never reads the environment itself. `userprofile` stands in for
-/// `USERPROFILE` (or `HOME`) and `appdata` for `APPDATA`, so an isolated test
-/// environment resolves the same way the production environment does.
-pub fn ai_provider_home(
-    provider: AiProvider,
-    userprofile: Option<&Path>,
-    appdata: Option<&Path>,
-    local: Option<&Path>,
-) -> Option<PathBuf> {
-    devsweep_core::ai::default_home_path_with_local(provider, userprofile, appdata, local)
-}
-
-/// Production path the window must not scan.
-///
-/// Reads `USERPROFILE` (falling back to `HOME`) and `APPDATA`, then delegates
-/// to [`ai_provider_home`]. The Clean AI button does not call this. A test may
-/// compare it to prove the window left the real profile unread.
-#[allow(dead_code)]
-pub fn ai_provider_home_from_env(provider: AiProvider) -> Option<PathBuf> {
-    let userprofile = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from);
-    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    ai_provider_home(
-        provider,
-        userprofile.as_deref(),
-        appdata.as_deref(),
-        local.as_deref(),
-    )
-}
-
 /// Why an explicit AI review home was refused. A refusal never falls back to
 /// `USERPROFILE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,10 +180,31 @@ pub fn classify_explicit_ai_review_home(
     if !path.is_absolute() {
         return ExplicitAiHome::Refused(ExplicitAiHomeRefusal::NotAbsolute);
     }
-    if !path.starts_with(temp) {
-        return ExplicitAiHome::Refused(ExplicitAiHomeRefusal::OutsideTemp);
+    use ExplicitAiHomeRefusal as Reason;
+    // Core plans normalize Windows paths to lower case and forward slashes.
+    // Compare components, never string prefixes such as Temp and Temp-other.
+    let mut parts = path.iter();
+    for expected in temp {
+        if !parts.next().is_some_and(|actual| {
+            actual == expected || cfg!(windows) && actual.eq_ignore_ascii_case(expected)
+        }) {
+            return ExplicitAiHome::Refused(Reason::OutsideTemp);
+        }
     }
-    let prefixed = path.components().any(|component| {
+    let relative = parts.as_path();
+    // Check the spelling before probing anything. In particular, never stat
+    // the target of a '..' escape or accept a prefix inherited from TEMP.
+    if relative.components().any(|part| {
+        !matches!(part, std::path::Component::Normal(_))
+            || cfg!(windows)
+                && part
+                    .as_os_str()
+                    .to_str()
+                    .is_none_or(|s| s.ends_with(['.', ' ']) || s.contains(':'))
+    }) {
+        return ExplicitAiHome::Refused(Reason::OutsideTemp);
+    }
+    let prefixed = relative.components().any(|component| {
         component
             .as_os_str()
             .to_str()
@@ -227,10 +213,47 @@ pub fn classify_explicit_ai_review_home(
     if !prefixed {
         return ExplicitAiHome::Refused(ExplicitAiHomeRefusal::MissingPrefix);
     }
-    if !path.is_dir() {
-        return ExplicitAiHome::Refused(ExplicitAiHomeRefusal::NotADirectory);
+    // Stop at the first link, including a Windows directory junction. A
+    // canonicalize of the entire path would already follow it.
+    let mut cursor = temp.to_owned();
+    for part in relative {
+        cursor.push(part);
+        let Ok(meta) = std::fs::symlink_metadata(&cursor) else {
+            return ExplicitAiHome::Refused(Reason::NotADirectory);
+        };
+        if linked(&meta) {
+            return ExplicitAiHome::Refused(Reason::OutsideTemp);
+        }
+        if !meta.is_dir() {
+            return ExplicitAiHome::Refused(Reason::NotADirectory);
+        }
     }
     ExplicitAiHome::Isolated(path)
+}
+
+fn linked(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+    #[cfg(not(windows))]
+    meta.file_type().is_symlink()
+}
+
+/// Check again at each worker boundary, not only when the page opened.
+pub(crate) fn require_isolated_home(home: &Path) -> std::result::Result<(), AiError> {
+    if !matches!(
+        classify_explicit_ai_review_home(Some(home.as_os_str()), &std::env::temp_dir()),
+        ExplicitAiHome::Isolated(_)
+    ) {
+        return Err(AiError {
+            exit: devsweep_core::ai::AiExit::Unavailable,
+            code: "source_unavailable",
+            message: "The isolated AI folder is no longer available.".into(),
+        });
+    }
+    Ok(())
 }
 
 /// Scan one explicit AI provider home. Never falls back to a production
@@ -240,6 +263,7 @@ pub fn ai_scan_home(
     home: &Path,
     cancel: &dyn CancelObserver,
 ) -> std::result::Result<AiObservationV1, AiError> {
+    require_isolated_home(home)?;
     scan_ai(
         &AiScanRequest {
             provider: Some(provider),
@@ -262,6 +286,7 @@ pub fn ai_plan(
 /// The shell does not hash locally. This does not mutate the home and does not
 /// move files to the Recycle Bin.
 pub fn ai_preview_digest(plan: &AiPlanV1) -> Result<AiPreviewDigest> {
+    require_isolated_home(Path::new(&plan.home))?;
     let preview = preview_ai(plan)?;
     if !preview.digest.starts_with("sha256:") {
         bail!("AI preview digest is missing the sha256: prefix");
@@ -273,11 +298,13 @@ pub fn ai_preview_digest(plan: &AiPlanV1) -> Result<AiPreviewDigest> {
 
 /// Recovery bundles under an isolated AI home. Does not restore files.
 pub fn ai_recovery_list(home: impl AsRef<Path>) -> Result<AiRecoveryListV1> {
+    require_isolated_home(home.as_ref())?;
     Ok(recovery_list(home.as_ref())?)
 }
 
 /// Restore plan for one recovery bundle. Does not copy payload bytes.
 pub fn ai_restore_plan(home: impl AsRef<Path>, bundle_id: &str) -> Result<AiPlanV1> {
+    require_isolated_home(home.as_ref())?;
     Ok(restore_plan(home.as_ref(), bundle_id)?)
 }
 
@@ -293,6 +320,7 @@ pub fn ai_execute(
     cancel: &dyn CancelObserver,
     trash: &dyn TrashRunner,
 ) -> Result<AiExecuteReportV1> {
+    require_isolated_home(Path::new(&plan.home))?;
     Ok(execute_ai(plan, preview_digest, confirmed, cancel, trash)?)
 }
 
@@ -307,13 +335,7 @@ pub fn ai_execute_production(
     confirmed: bool,
     cancel: &dyn CancelObserver,
 ) -> Result<AiExecuteReportV1> {
-    Ok(execute_ai(
-        plan,
-        preview_digest,
-        confirmed,
-        cancel,
-        &SystemTrashRunner,
-    )?)
+    ai_execute(plan, preview_digest, confirmed, cancel, &SystemTrashRunner)
 }
 
 #[cfg(test)]
@@ -459,7 +481,7 @@ mod tests {
             classify_explicit_ai_review_home(None, &temp),
             ExplicitAiHome::Unset
         );
-        let real = PathBuf::from(r"C:\Users\lyh\.codex");
+        let real = temp.parent().unwrap().join("synthetic-profile");
         assert_eq!(
             classify_explicit_ai_review_home(Some(real.as_os_str()), &temp),
             ExplicitAiHome::Refused(ExplicitAiHomeRefusal::OutsideTemp)
@@ -472,6 +494,19 @@ mod tests {
         let isolated = temp.join(format!("devsweep-gpui-c11-explicit-{}", std::process::id()));
         let _ = fs::remove_dir_all(&isolated);
         fs::create_dir_all(&isolated).unwrap();
+        for (path, reason) in [
+            (PathBuf::new(), ExplicitAiHomeRefusal::Empty),
+            (
+                PathBuf::from("devsweep-gpui-c11-relative"),
+                ExplicitAiHomeRefusal::NotAbsolute,
+            ),
+            (isolated.join(".."), ExplicitAiHomeRefusal::OutsideTemp),
+        ] {
+            assert_eq!(
+                classify_explicit_ai_review_home(Some(path.as_os_str()), &temp),
+                ExplicitAiHome::Refused(reason)
+            );
+        }
         assert_eq!(
             classify_explicit_ai_review_home(Some(isolated.as_os_str()), &temp),
             ExplicitAiHome::Isolated(isolated.clone())

@@ -212,6 +212,54 @@ fn terminal_inventory_b_survives_late_a_and_an_empty_icon_receipt() {
 }
 
 #[test]
+#[ignore = "Release measurement: scan and preview 128 synthetic AI caches, no execution"]
+fn ai_review_latency() {
+    let home = crate::clean_ai::isolated_ai_review_home();
+    for i in 0..128 {
+        std::fs::write(home.join(format!("cache/regen-bench-{i:03}")), [42; 8192]).unwrap();
+    }
+    let mut session = Session::unbacked();
+    assert!(session.clean_ai_open());
+    let scan = Instant::now();
+    assert!(session.clean_ai_scan_home(home.clone()));
+    let scan_feedback = scan.elapsed();
+    flush(&mut session);
+    let scanned = scan.elapsed();
+    session.clean_set_search("bench-");
+    for page in 0..3 {
+        if page > 0 {
+            assert!(session.scroll_rows(48));
+        }
+        for id in session.shell().visible_row_ids(Mode::Clean).to_vec() {
+            assert!(session.clean_click_row(&id));
+        }
+    }
+    assert_eq!(session.clean_ai().selected_count(), 128);
+    let preview = Instant::now();
+    assert!(session.clean_ai_preview());
+    let feedback = preview.elapsed();
+    let pending = session.workers_pending();
+    flush(&mut session);
+    let ready = preview.elapsed();
+    assert_eq!(session.clean_ai().preview().unwrap().count, 128);
+    let checks = Instant::now();
+    for _ in 0..10_000 {
+        assert!(std::hint::black_box(&session).confirmation().is_some());
+    }
+    let checks = checks.elapsed();
+    let cancel = Instant::now();
+    assert!(session.clean_ai_preview());
+    let requested = session.clean_request_cancel();
+    flush(&mut session);
+    eprintln!(
+        "scan_feedback={scan_feedback:?} scan={scanned:?} preview_feedback={feedback:?} pending={pending} preview={ready:?} ready_checks_10000={checks:?} cancel_requested={requested} cancel_total={:?}",
+        cancel.elapsed()
+    );
+    assert!(home.join("cache/regen-bench-127").is_file());
+    crate::clean::cleanup(&home);
+}
+
+#[test]
 fn terminal_ai_recovery_refusal_and_interrupted_change_leave_the_isolated_files_intact() {
     use crate::clean_ai::{AiCategory, isolated_ai_review_home};
     let home = isolated_ai_review_home();

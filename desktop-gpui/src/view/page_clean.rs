@@ -48,6 +48,7 @@ impl ShellView {
             copy::clean_ai_open_action(locale),
             ButtonKind::Ghost,
         )
+        .accessibility_id("clean-ai-open")
         .on_click(cx.listener(|this, _, _, cx| this.clean_ai_open(cx)))
         .on_a11y_action(
             gpui::AccessibleAction::Click,
@@ -1544,30 +1545,36 @@ impl ShellView {
         let view = self.session.clean_ai();
         let phase = view.phase();
         let busy = matches!(phase, AiSubviewPhase::Scanning | AiSubviewPhase::Cleaning);
-        let mut actions = Vec::new();
-        if !busy {
-            actions.push(ui::any(
+        let eligible = view.home().is_some();
+        let available = !busy && self.session.shell().operation_id().is_none();
+        let bar = self.page_title(
+            t,
+            copy::clean_ai_title(locale),
+            vec![ui::any(
                 ui::icon_button(
                     t,
-                    "clean-ai-provider",
-                    "refresh",
-                    copy::clean_ai_provider(locale, view.provider().as_str()),
-                    ButtonKind::Secondary,
+                    "clean-ai-close",
+                    "chevron-left",
+                    copy::clean_ai_close_action(locale),
+                    if available {
+                        ButtonKind::Ghost
+                    } else {
+                        ButtonKind::Disabled
+                    },
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.clean_ai_provider(cx))),
-            ));
-        }
-        actions.push(ui::any(
-            ui::icon_button(
-                t,
-                "clean-ai-close",
-                "chevron-left",
-                copy::clean_ai_close_action(locale),
-                ButtonKind::Ghost,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.clean_ai_close(cx))),
-        ));
-        let bar = self.page_title(t, copy::clean_ai_title(locale), actions);
+                .accessibility_id("clean-ai-close")
+                .when(available, |button| {
+                    button
+                        .on_click(cx.listener(|this, _, _, cx| this.clean_ai_close(cx)))
+                        .on_a11y_action(
+                            gpui::AccessibleAction::Click,
+                            on_view_a11y(cx, |this, cx| this.clean_ai_close(cx)),
+                        )
+                }),
+            )],
+        );
+        let gate = copy::clean_ai_gate(locale, view.gate());
+        let scan = available && eligible;
         let mut page = div()
             .id("clean-ai-controls")
             .role(gpui::Role::Group)
@@ -1581,12 +1588,80 @@ impl ShellView {
                 ui::paper(t)
                     .p(ui::SPACE_3)
                     .gap(ui::SPACE_1)
+                    .child(
+                        div()
+                            .id("clean-ai-isolation")
+                            .accessibility_id("clean-ai-isolation")
+                            .role(gpui::Role::Status)
+                            .aria_label(gate.clone())
+                            .text_color(rgb(if eligible { t.ink } else { t.warning }))
+                            .child(gate),
+                    )
                     .child(ui::muted(t, copy::clean_ai_subtitle(locale)))
-                    .when_some(view.home(), |intro, home| {
-                        intro.child(ui::muted(
-                            t,
-                            copy::clean_ai_home_line(locale, &ui::display_path(home)),
-                        ))
+                    .when(!busy, |intro| {
+                        intro.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(ui::SPACE_2)
+                                .child(
+                                    ui::icon_button(
+                                        t,
+                                        "clean-ai-provider",
+                                        "refresh",
+                                        copy::clean_ai_provider(locale, view.provider().as_str()),
+                                        if available {
+                                            ButtonKind::Secondary
+                                        } else {
+                                            ButtonKind::Disabled
+                                        },
+                                    )
+                                    .accessibility_id("clean-ai-provider")
+                                    .when(
+                                        available,
+                                        |button| {
+                                            button
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.clean_ai_provider(cx)
+                                                }))
+                                                .on_a11y_action(
+                                                    gpui::AccessibleAction::Click,
+                                                    on_view_a11y(cx, |this, cx| {
+                                                        this.clean_ai_provider(cx)
+                                                    }),
+                                                )
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    ui::icon_button(
+                                        t,
+                                        "clean-ai-scan",
+                                        "search",
+                                        copy::clean_ai_scan_action(locale),
+                                        if !scan {
+                                            ButtonKind::Disabled
+                                        } else if phase == AiSubviewPhase::Review {
+                                            ButtonKind::Secondary
+                                        } else {
+                                            ButtonKind::Primary
+                                        },
+                                    )
+                                    .accessibility_id("clean-ai-scan")
+                                    .when(scan, |button| {
+                                        button
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.clean_ai_scan(cx)
+                                                }),
+                                            )
+                                            .on_a11y_action(
+                                                gpui::AccessibleAction::Click,
+                                                on_view_a11y(cx, |this, cx| this.clean_ai_scan(cx)),
+                                            )
+                                    }),
+                                ),
+                        )
                     }),
             )
             .children(self.shared_notices(t));
@@ -1603,27 +1678,14 @@ impl ShellView {
             page = page.child(ui::notice(t, Tone::Warning, detail.to_owned()));
         }
         let body = match phase {
-            AiSubviewPhase::Landing => ui::any(
-                ui::paper(t)
-                    .p(ui::SPACE_3)
-                    .items_center()
-                    .child(ui::empty_state(
-                        t,
-                        "sparkle",
-                        copy::clean_ai_title(locale),
-                        copy::clean_ai_landing_prompt(locale),
-                    ))
-                    .child(
-                        ui::icon_button(
-                            t,
-                            "clean-ai-scan",
-                            "search",
-                            copy::clean_ai_scan_action(locale),
-                            ButtonKind::Primary,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.clean_ai_scan(cx))),
-                    ),
-            ),
+            AiSubviewPhase::Landing => {
+                return scrollable_frame(
+                    bar,
+                    page.into_any_element(),
+                    None,
+                    Some(&self.paging.page),
+                );
+            }
             AiSubviewPhase::Scanning | AiSubviewPhase::Cleaning => {
                 let title = if phase == AiSubviewPhase::Scanning {
                     copy::clean_ai_phase_scanning(locale)
@@ -1693,16 +1755,6 @@ impl ShellView {
                                 .when_some(view.failure_detail(), |d, detail| {
                                     d.child(ui::muted(t, detail.to_string()))
                                 }),
-                        )
-                        .child(
-                            ui::icon_button(
-                                t,
-                                "clean-ai-scan",
-                                "refresh",
-                                copy::clean_ai_scan_action(locale),
-                                ButtonKind::Secondary,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.clean_ai_scan(cx))),
                         ),
                 )
             }

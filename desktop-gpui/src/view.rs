@@ -2443,12 +2443,7 @@ fn push_clean_ai_lines(session: &Session, entries: &mut Vec<PanelEntry>) {
         locale,
         view.provider().as_str(),
     )));
-    if let Some(home) = view.home() {
-        entries.push(PanelEntry::Text(copy::clean_ai_home_line(
-            locale,
-            &home.display().to_string(),
-        )));
-    }
+    entries.push(PanelEntry::Text(copy::clean_ai_gate(locale, view.gate())));
     entries.push(PanelEntry::Text(
         copy::clean_ai_keys_hint(locale).to_string(),
     ));
