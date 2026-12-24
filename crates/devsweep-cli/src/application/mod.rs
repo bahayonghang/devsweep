@@ -20,7 +20,7 @@ pub(crate) mod presentation;
 pub(crate) fn run(args: Vec<std::ffi::OsString>) -> Result<()> {
     init_tracing();
     if let Err(error) = validate_embedded_catalogues() {
-        eprintln!("catalogue_invalid: {error}");
+        let _ = writeln!(std::io::stderr().lock(), "catalogue_invalid: {error}");
         std::process::exit(ExitClass::Failed.code());
     }
 
@@ -118,7 +118,9 @@ fn terminate(cli: &Cli, error: ApplicationError) -> ! {
 }
 
 fn diagnostic(error: &ApplicationError) -> ExitClass {
-    eprintln!(
+    // stderr can share the closed stdout pipe. Keep the original exit class.
+    let _ = writeln!(
+        std::io::stderr().lock(),
         "{}: {}",
         error.code,
         crate::i18n::sanitize_terminal_data(&error.message)

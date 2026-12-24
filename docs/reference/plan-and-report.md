@@ -20,8 +20,13 @@ Health totals distinguish verified bytes, partial lower bounds, and unknown
 target count. Incomplete sizing is evidence of uncertainty, not a reason to
 assume an exact size.
 
-Pass this file to `clean plan --observation`. Do not pass it to
-`clean preview` or `clean execute`.
+`clean plan` and `clean review` accept the envelope or the report object
+alone as `--observation`. The envelope must contain all six fields.
+`outcome` must match the report: `succeeded` for a complete scan or
+`partial` for a partial scan. `warnings` is an array of strings and
+`error` must be `null`. A failed scan is not valid input even if `data`
+contains a report. Do not pass either object to `clean preview` or
+`clean execute`.
 
 ## Offline review page
 
@@ -42,6 +47,10 @@ just the visible rows. Its `data` contains:
 - Each row's `size_confidence` qualifies `estimated_bytes`: `verified` includes
   measured zero, `lower_bound` is a positive minimum, and `unknown` has
   `null` bytes.
+
+For `known_cache_dir` evidence, both human and JSON output show only the
+evidence type and path. The scan report's `source` field can contain a command
+line, so `clean review` omits it even when reading older reports.
 
 The page omits cleanup intents, command lines, default selections and preview
 digests. It cannot replace the scan file in `clean plan`.

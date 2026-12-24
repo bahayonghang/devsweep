@@ -154,10 +154,10 @@ fn row_json(target: &UntrustedTarget) -> Value {
         .evidence
         .iter()
         .map(|fact| match fact {
-            // Historical reports can include command lines even in discovery evidence.
+            // Cache sources can also contain probe commands, including in older reports.
             Evidence::OfficialCommand { .. } => json!({"type":"official_command"}),
+            Evidence::KnownCacheDir { path, .. } => json!({"type":"known_cache_dir","path":path}),
             Evidence::MarkerFile { .. }
-            | Evidence::KnownCacheDir { .. }
             | Evidence::RuleMatched { .. }
             | Evidence::ProjectOccupancy { .. }
             | Evidence::UserConfigured => json!(fact),
@@ -265,11 +265,10 @@ fn append_evidence(text: &mut String, locale: Locale, target: &UntrustedTarget) 
                 human_message(locale, "clean.v1.review.rule"),
                 sanitize_terminal_data(rule_id)
             ),
-            Evidence::KnownCacheDir { source, path } => write!(
+            Evidence::KnownCacheDir { path, .. } => write!(
                 text,
-                "\n  {}: {} | {}",
+                "\n  {}: {}",
                 human_message(locale, "clean.v1.review.cache"),
-                sanitize_terminal_data(source),
                 sanitize_terminal_data(&path.to_string_lossy())
             ),
             Evidence::OfficialCommand { .. } => write!(
