@@ -12,6 +12,7 @@ pub(super) enum Kind {
     CleanScan,
     CleanExecute,
     AiScan,
+    AiPreview,
     AiExecute,
     AiRecovery,
     AiRestore,
@@ -51,6 +52,7 @@ impl TaskId {
             CleanScan | CleanExecute | AiScan | AiExecute | AiRecovery | AiRestore => {
                 session.shell.operation_id()
             }
+            AiPreview => session.ai_preview_job,
             CleanRoots => session.root_check,
             Doctor => session.diagnostics_job,
             Awake => session.awake_poll_job,
@@ -444,6 +446,23 @@ impl Session {
                 generation,
                 result: Err(fault.code().into()),
             },
+            AiPreview => {
+                self.clean_ai.on_preview_result(Err(AiError {
+                    exit: if matches!(fault, Fault::Canceled) {
+                        AiExit::Canceled
+                    } else {
+                        AiExit::Failed
+                    },
+                    code: fault.code(),
+                    message: message.into(),
+                }));
+                if matches!(fault, Fault::NotStarted) {
+                    self.clean_ai
+                        .set_notice(Some(CleanOutcomeNotice::NotStarted));
+                }
+                self.finish_clean(generation);
+                return;
+            }
             CleanScan | CleanExecute | AiScan | AiExecute | AiRecovery | AiRestore => {
                 if task.kind.writes() {
                     let domain = if task.kind == AiExecute {

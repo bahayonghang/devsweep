@@ -579,12 +579,12 @@ impl ShellView {
     }
 
     fn clean_ai_preview(&mut self, cx: &mut Context<Self>) {
-        self.session.clean_ai_preview();
-        cx.notify();
+        let started = self.session.clean_ai_preview();
+        self.after_clean_action(started, cx);
     }
 
-    fn clean_ai_clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.session.clean_ai_clear_selected();
+    fn clean_ai_bulk(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.session.clean_ai_select_matches(checked);
         cx.notify();
     }
 
@@ -2457,12 +2457,7 @@ fn push_clean_ai_lines(session: &Session, entries: &mut Vec<PanelEntry>) {
         locale,
         view.provider().as_str(),
     )));
-    if let Some(home) = view.home() {
-        entries.push(PanelEntry::Text(copy::clean_ai_home_line(
-            locale,
-            &home.display().to_string(),
-        )));
-    }
+    entries.push(PanelEntry::Text(copy::clean_ai_gate(locale, view.gate())));
     entries.push(PanelEntry::Text(
         copy::clean_ai_keys_hint(locale).to_string(),
     ));
@@ -2473,8 +2468,7 @@ fn push_clean_ai_lines(session: &Session, entries: &mut Vec<PanelEntry>) {
             copy::clean_ai_phase_review(locale, view.rows().len(), view.sensitive_count())
         }
         AiSubviewPhase::Cleaning => copy::clean_ai_phase_cleaning(locale).to_string(),
-        AiSubviewPhase::Completed => copy::clean_ai_phase_completed(locale).to_string(),
-        AiSubviewPhase::Failed => copy::clean_ai_phase_failed(locale).to_string(),
+        AiSubviewPhase::Completed | AiSubviewPhase::Failed => view.result_status(locale).2,
     };
     entries.push(PanelEntry::Text(phase_line));
     if let Some(detail) = view.failure_detail() {
