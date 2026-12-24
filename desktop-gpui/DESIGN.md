@@ -629,6 +629,21 @@ native caption targets are optical or system geometry, not text spacing.
   inset `{colors.input}` ring. A 2px `{colors.input}` ring alone cannot be seen
   on the primary button, whose fill is `{colors.input}`.
 
+### AI tools in Clean
+
+- Lead with the isolated folder status and reason, then the provider and one
+  scan control. Keep that control visibly disabled without an eligible folder.
+  Do not print a refused path. Use the same mint paper, wells and focus rings
+  as project review, with no animation while a read is pending.
+- Review one category at a time. Keep the matched range and bulk controls
+  together. A solid action strip distinguishes selected matches, hidden
+  selections and other categories. Preview shows every selected path in the
+  category through the paged list and keeps the digest separate from the
+  named confirmation. No AI size estimate is implied by an item count.
+- Name the actual result beside its status icon. Reserve the completion check
+  for confirmed moves. Show reported moves and new bundles separately from
+  the recovery listing. A restore plan is not a restored file.
+
 ### Explicit confirmation and close feedback
 
 - Preview and confirmation are separate tab stops with different identities.
@@ -694,6 +709,19 @@ product keeps one named weight per role.
 - The smallest window is 720 by 560 logical px. Mode tabs keep their text
   labels at 720 and wider, at every text scale.
 
+### Status and tray
+
+- Lead with sampling state and time. Pair each metric with its unit, scope
+  and explanation. Label the trend window and its peak; leave missing and
+  stale points as gaps. A paused page holds its readings and chart together.
+- Separate system process count, retained rows and matches. Keep PID visible
+  beside the name, and explain CPU as a share of one logical core. Sustained
+  CPU is an observation over time, not a score or a termination recommendation.
+- Use the same family, scaled type, tabular figures, warning ink and keyboard
+  focus in the opaque popup. Put the latest readings first, let values wrap
+  and keep the actions reachable independently of the scrolling details.
+  Neither surface animates between observations.
+
 ### Paged lists
 
 - Keep the range, number of matches and any selection outside the filter
@@ -704,6 +732,20 @@ product keeps one named weight per role.
   Never append a second copy of an off-page row as a focus target. A cursor
   moves independently of checkmarks; reveal the focused row inside both the
   list and the page without animation.
+
+### Analyze snapshot navigation
+
+- Show the open folder separately from the focused item's full path. Keep
+  the list and map alongside each other when wide; stack the list, details
+  and map in reading order on narrow windows. Wrap evidence and path text.
+- Map at most 60 positive observations from the current folder or largest-file
+  ranking. Label the drawn byte total, lower bounds, omitted items, zeros
+  and unknowns. When no areas qualify, explain why beside the usable list.
+  Keep the snapshot boundary, ranking threshold and page range distinct.
+- Use the existing category hues with text keys for folders, files, links
+  and Clean-managed items. Match each key and observed size across the map,
+  list and details. Focus moves the detail cursor, not the checkmarks.
+  Directory navigation keeps the selection; Clean starts a separate review.
 
 ## Known Gaps
 

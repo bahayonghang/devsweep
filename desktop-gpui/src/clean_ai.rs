@@ -15,6 +15,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use devsweep_core::ai::{
@@ -225,7 +226,7 @@ pub struct AiPreviewState {
     /// The selected subset of the class plan.
     pub plan: AiPlanV1,
     /// Selected id snapshot the digest was computed for.
-    pub selected_snapshot: BTreeSet<String>,
+    pub selected_snapshot: Arc<BTreeSet<String>>,
     /// Accepted-observation epoch the digest was computed for.
     pub observation_epoch: u64,
 }
@@ -249,14 +250,15 @@ pub struct CleanAiView {
     provider: AiProvider,
     phase: AiSubviewPhase,
     category: AiCategory,
-    home: Option<PathBuf>,
-    observation: Option<AiObservationV1>,
+    gate: crate::clean::ExplicitAiHome,
+    observation: Option<Arc<AiObservationV1>>,
     rows: Vec<AiRowView>,
     row_index: HashMap<String, usize>,
     category_ids: BTreeMap<AiCategory, Vec<String>>,
     sensitive_count: usize,
     hidden_tool_rows: usize,
-    selected: BTreeMap<AiCategory, BTreeSet<String>>,
+    selected: BTreeMap<AiCategory, Arc<BTreeSet<String>>>,
+    showing_selected: bool,
     observation_epoch: u64,
     preview: Option<AiPreviewState>,
     notice: Option<CleanOutcomeNotice>,
@@ -264,6 +266,7 @@ pub struct CleanAiView {
     execution: Option<(usize, usize)>,
     recovery: Vec<AiRecoveryBundle>,
     recovery_loaded: bool,
+    recovery_issue: Option<CleanOutcomeNotice>,
     restore: Option<AiPlanV1>,
     restore_refused_bundle: Option<String>,
 }
@@ -276,7 +279,7 @@ impl CleanAiView {
             provider: AiProvider::Codex,
             phase: AiSubviewPhase::Landing,
             category: AiCategory::Cache,
-            home: None,
+            gate: crate::clean::ExplicitAiHome::Unset,
             observation: None,
             rows: Vec::new(),
             row_index: HashMap::new(),
@@ -284,6 +287,7 @@ impl CleanAiView {
             sensitive_count: 0,
             hidden_tool_rows: 0,
             selected: BTreeMap::new(),
+            showing_selected: false,
             observation_epoch: 0,
             preview: None,
             notice: None,
@@ -291,6 +295,7 @@ impl CleanAiView {
             execution: None,
             recovery: Vec::new(),
             recovery_loaded: false,
+            recovery_issue: None,
             restore: None,
             restore_refused_bundle: None,
         }
@@ -337,6 +342,7 @@ impl CleanAiView {
         };
         *self = Self {
             open: self.open,
+            gate: self.gate.clone(),
             observation_epoch: self.observation_epoch,
             provider,
             category: if matches!(
@@ -352,9 +358,28 @@ impl CleanAiView {
         provider
     }
 
-    /// The explicit home of the last scan, when one started.
+    pub fn gate(&self) -> &crate::clean::ExplicitAiHome {
+        &self.gate
+    }
+
+    pub fn set_gate(&mut self, gate: crate::clean::ExplicitAiHome) {
+        if self.gate != gate {
+            *self = Self {
+                open: self.open,
+                provider: self.provider,
+                category: self.category,
+                observation_epoch: self.observation_epoch,
+                gate,
+                ..Self::new()
+            };
+        }
+    }
+
     pub fn home(&self) -> Option<&Path> {
-        self.home.as_deref()
+        match &self.gate {
+            crate::clean::ExplicitAiHome::Isolated(home) => Some(home),
+            _ => None,
+        }
     }
 
     pub fn category(&self) -> AiCategory {
@@ -364,9 +389,10 @@ impl CleanAiView {
     /// Switches the active section. The digest belongs to the previous section,
     /// so it is invalidated here.
     pub fn set_category(&mut self, category: AiCategory) -> bool {
-        if self.category == category {
+        if self.category == category && !self.showing_selected && self.preview.is_none() {
             return false;
         }
+        self.showing_selected = false;
         self.category = category;
         self.preview = None;
         true
@@ -419,12 +445,12 @@ impl CleanAiView {
 
     /// Selected rows in the active section.
     pub fn selected_count(&self) -> usize {
-        self.selected.get(&self.category).map_or(0, BTreeSet::len)
+        self.selection_for(self.category).len()
     }
 
     /// Selected rows across every section.
     pub fn total_selected_count(&self) -> usize {
-        self.selected.values().map(BTreeSet::len).sum()
+        self.selected.values().map(|ids| ids.len()).sum()
     }
 
     pub fn selection_for(&self, category: AiCategory) -> &BTreeSet<String> {
@@ -435,13 +461,111 @@ impl CleanAiView {
     }
 
     pub fn is_selected(&self, id: &str) -> bool {
-        self.selected
-            .get(&self.category)
-            .is_some_and(|set| set.contains(id))
+        self.row(id)
+            .and_then(|row| row.category)
+            .is_some_and(|category| self.selection_for(category).contains(id))
+    }
+
+    pub fn showing_selected(&self) -> bool {
+        self.showing_selected
+    }
+
+    pub fn show_selected(&mut self) {
+        self.showing_selected = true;
+    }
+
+    /// Only rebuild the projection on a transition, never during paint.
+    pub fn review_ids(&self) -> Vec<String> {
+        if let Some(preview) = self.preview() {
+            preview
+                .plan
+                .targets
+                .iter()
+                .map(|row| row.id.clone())
+                .collect()
+        } else if self.showing_selected {
+            self.selected
+                .values()
+                .flat_map(|ids| ids.iter().cloned())
+                .collect()
+        } else {
+            self.active_row_ids().to_vec()
+        }
     }
 
     pub fn notice(&self) -> Option<CleanOutcomeNotice> {
-        self.notice
+        self.notice.or(self.recovery_issue)
+    }
+
+    pub fn recovery_issue(&self) -> Option<CleanOutcomeNotice> {
+        self.recovery_issue
+    }
+
+    /// A worker returning is not evidence of a move. Only report counts
+    /// actually supplied by the executor, independently of the current listing.
+    pub fn result_status(&self, locale: Locale) -> (&'static str, crate::ui::Tone, String) {
+        use crate::{copy::pick, ui::Tone};
+        use CleanOutcomeNotice::*;
+        let (icon, tone, title) = match self.notice {
+            Some(TrashReported) => (
+                "check-circle",
+                Tone::Success,
+                pick(locale, "AI move completed", "AI 移出完成"),
+            ),
+            Some(Mixed | Partial) => (
+                "alert",
+                Tone::Warning,
+                pick(
+                    locale,
+                    "AI operation partially completed",
+                    "AI 操作部分完成",
+                ),
+            ),
+            Some(Canceled) => (
+                "stop",
+                Tone::Neutral,
+                pick(locale, "AI operation canceled", "AI 操作已取消"),
+            ),
+            Some(ConfirmationRequired | Unavailable) => (
+                "lock",
+                Tone::Warning,
+                pick(locale, "AI operation refused", "AI 操作被拒绝"),
+            ),
+            Some(StalePreview) => (
+                "refresh",
+                Tone::Warning,
+                pick(
+                    locale,
+                    "AI preview expired. Scan again.",
+                    "AI 预览已过期，请重新扫描。",
+                ),
+            ),
+            Some(NotStarted) => (
+                "alert",
+                Tone::Danger,
+                pick(locale, "AI task did not start", "AI 任务未启动"),
+            ),
+            Some(Failed) => (
+                "x",
+                Tone::Danger,
+                pick(locale, "AI operation failed", "AI 操作失败"),
+            ),
+            Some(UnknownAfterDispatch | Empty) | None => {
+                ("alert", Tone::Warning, copy::clean_outcome_unknown(locale))
+            }
+        };
+        let label = match self.execution {
+            Some((moved, bundles)) => match locale {
+                Locale::En => {
+                    format!("{title} · Reported moves: {moved} · New recovery bundles: {bundles}")
+                }
+                Locale::ZhCn => {
+                    format!("{title} · 已报告移出 {moved} 项 · 新增恢复包 {bundles} 个")
+                }
+            },
+            None => title.to_owned(),
+        };
+        (icon, tone, label)
     }
 
     pub fn set_notice(&mut self, notice: Option<CleanOutcomeNotice>) {
@@ -462,7 +586,10 @@ impl CleanAiView {
         self.preview.as_ref().is_some_and(|preview| {
             preview.class == self.category
                 && preview.observation_epoch == self.observation_epoch
-                && &preview.selected_snapshot == self.selection_for(self.category)
+                && self
+                    .selected
+                    .get(&self.category)
+                    .is_some_and(|ids| Arc::ptr_eq(ids, &preview.selected_snapshot))
         })
     }
 
@@ -487,7 +614,8 @@ impl CleanAiView {
 
     /// Records one explicit scan start for one explicit home.
     pub fn on_scan_started(&mut self, home: PathBuf) {
-        self.home = Some(home);
+        self.gate = crate::clean::ExplicitAiHome::Isolated(home);
+        self.showing_selected = false;
         self.phase = AiSubviewPhase::Scanning;
         self.rows.clear();
         self.row_index.clear();
@@ -500,17 +628,11 @@ impl CleanAiView {
         self.execution = None;
         self.recovery.clear();
         self.recovery_loaded = false;
+        self.recovery_issue = None;
         self.restore = None;
         self.restore_refused_bundle = None;
         self.failure_detail = None;
         self.set_notice(None);
-    }
-
-    /// Records that no provider home could be resolved. Nothing was scanned.
-    pub fn on_scan_unavailable(&mut self, detail: &str) {
-        self.phase = AiSubviewPhase::Failed;
-        self.failure_detail = Some(bounded_detail(detail));
-        self.set_notice(Some(CleanOutcomeNotice::Unavailable));
     }
 
     /// Applies one accepted or failed scan payload and derives the phase.
@@ -555,13 +677,30 @@ impl CleanAiView {
                     self.hidden_tool_rows += 1;
                     continue;
                 };
+                // Core may observe a candidate that cannot be planned or
+                // dispatched. Keep its evidence visible, but never check it.
+                let refusal = if row.disposition != AiDisposition::Candidate {
+                    None
+                } else if row.class == AiClass::Worktree {
+                    Some("deletion_policy")
+                } else if row.class == AiClass::SessionArchive && provider.session_bounded {
+                    Some("incomplete_observation")
+                } else if row.content_sha256.is_none() {
+                    Some("unreadable")
+                } else {
+                    None
+                };
                 let index = self.rows.len();
                 self.rows.push(AiRowView {
                     id: row.id.clone(),
                     class: row.class,
                     relative_path: row.relative_path.clone(),
-                    disposition: row.disposition,
-                    reason: row.reason.clone(),
+                    disposition: if refusal.is_some() {
+                        AiDisposition::InspectOnly
+                    } else {
+                        row.disposition
+                    },
+                    reason: refusal.unwrap_or(&row.reason).to_owned(),
                     sensitive,
                     category: Some(category),
                 });
@@ -572,7 +711,7 @@ impl CleanAiView {
                     .push(row.id.clone());
             }
         }
-        self.observation = Some(observation);
+        self.observation = Some(Arc::new(observation));
         self.observation_epoch += 1;
         self.failure_detail = None;
         // A bounded session enumeration is a truthful partial result; the
@@ -596,7 +735,7 @@ impl CleanAiView {
             return false;
         }
         self.preview = None;
-        let bucket = self.selected.entry(self.category).or_default();
+        let bucket = Arc::make_mut(self.selected.entry(self.category).or_default());
         if bucket.remove(id) {
             false
         } else {
@@ -605,73 +744,75 @@ impl CleanAiView {
         }
     }
 
-    /// Clears the active section's selection. Other sections keep theirs.
-    pub fn clear_selected(&mut self) {
+    pub fn select_matches(&mut self, ids: &[String], checked: bool) -> bool {
+        let mut changed = false;
+        for id in ids {
+            if self.is_selected(id) != checked && self.row(id).is_some_and(AiRowView::selectable) {
+                self.toggle_selected(id);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn invalidate_preview(&mut self) {
         self.preview = None;
-        self.selected.remove(&self.category);
     }
 
-    /// Builds the class plan restricted to the active selection.
-    fn build_selected_plan(&self) -> Result<Option<AiPlanV1>, AiError> {
-        let Some(class) = self.category.class() else {
-            return Ok(None);
-        };
-        let selected = self.selected.get(&self.category);
-        let Some(selected) = selected.filter(|set| !set.is_empty()) else {
-            return Ok(None);
-        };
-        let Some(observation) = self.observation.as_ref() else {
-            return Ok(None);
-        };
-        let mut plan = crate::clean::ai_plan(observation, class)?;
-        plan.targets.retain(|target| selected.contains(&target.id));
-        if plan.targets.is_empty() {
-            return Ok(None);
+    /// Capture immutable inputs only. Both plan construction and live reads
+    /// run on the owning worker. A concurrent edit detaches the selected IDs.
+    pub fn prepare_preview(
+        &mut self,
+    ) -> Option<impl FnOnce() -> anyhow::Result<AiPreviewState> + Send + 'static> {
+        if self.phase != AiSubviewPhase::Review || self.selected_count() == 0 {
+            return None;
         }
-        Ok(Some(plan))
+        let category = self.category;
+        let class = category.class()?;
+        let selected = self.selected.get(&category)?.clone();
+        let observation = self.observation.clone()?;
+        let observation_epoch = self.observation_epoch;
+        self.preview = None;
+        self.failure_detail = None;
+        self.notice = None;
+        Some(move || {
+            let mut plan = crate::clean::ai_plan(&observation, class)?;
+            plan.targets.retain(|target| selected.contains(&target.id));
+            if plan.targets.len() != selected.len() {
+                return Err(AiError {
+                    exit: devsweep_core::ai::AiExit::Stale,
+                    code: "changed_identity",
+                    message: "The selected targets are no longer eligible.".into(),
+                }
+                .into());
+            }
+            let preview = crate::clean::ai_preview_digest(&plan)?;
+            Ok(AiPreviewState {
+                class: category,
+                count: plan.targets.len(),
+                plan,
+                digest: preview.digest,
+                selected_snapshot: selected,
+                observation_epoch,
+            })
+        })
     }
 
-    /// Computes the live preview digest over the selected subset plan. The
-    /// digest comes from the shared core AI preview service; this never hashes.
-    pub fn preview_selection(&mut self) -> bool {
-        if self.phase != AiSubviewPhase::Review {
-            return false;
-        }
-        let plan = match self.build_selected_plan() {
-            Ok(Some(plan)) => plan,
-            Ok(None) => {
-                self.preview = None;
-                return false;
+    pub fn on_preview_result(&mut self, result: Result<AiPreviewState, AiError>) {
+        match result {
+            Ok(preview) => {
+                self.preview = Some(preview);
+                if !self.preview_matches_current() {
+                    self.preview = None;
+                    self.notice = Some(CleanOutcomeNotice::StalePreview);
+                }
             }
             Err(error) => {
                 self.preview = None;
                 self.failure_detail = Some(bounded_detail(&error.message));
-                self.set_notice(Some(
-                    CleanOutcomeNotice::from_ai_error(&error)
-                        .unwrap_or(CleanOutcomeNotice::Unavailable),
-                ));
-                return false;
-            }
-        };
-        match crate::clean::ai_preview_digest(&plan) {
-            Ok(preview) => {
-                let snapshot = self.selection_for(self.category).clone();
-                self.preview = Some(AiPreviewState {
-                    class: self.category,
-                    digest: preview.digest,
-                    count: plan.targets.len(),
-                    plan,
-                    selected_snapshot: snapshot,
-                    observation_epoch: self.observation_epoch,
-                });
-                self.set_notice(None);
-                true
-            }
-            Err(error) => {
-                self.preview = None;
-                self.failure_detail = Some(bounded_detail(&error.to_string()));
-                self.set_notice(Some(CleanOutcomeNotice::Unavailable));
-                false
+                self.notice = Some(
+                    CleanOutcomeNotice::from_ai_error(&error).unwrap_or(CleanOutcomeNotice::Failed),
+                );
             }
         }
     }
@@ -695,11 +836,11 @@ impl CleanAiView {
             self.set_notice(Some(CleanOutcomeNotice::StalePreview));
             return None;
         }
-        let preview = self.preview.as_ref().expect("preview survived the gate");
+        let preview = self.preview.take()?;
         let start = AiExecutionStart {
             class: preview.class,
-            plan: preview.plan.clone(),
-            digest: preview.digest.clone(),
+            plan: preview.plan,
+            digest: preview.digest,
         };
         self.phase = AiSubviewPhase::Cleaning;
         self.failure_detail = None;
@@ -718,12 +859,13 @@ impl CleanAiView {
             .as_ref()
             .and_then(CleanOutcomeNotice::from_ai_execute_report)
             .or_else(|| {
-                payload
-                    .error
-                    .as_ref()
-                    .and_then(CleanOutcomeNotice::from_ai_error)
+                payload.error.as_ref().map(|error| {
+                    CleanOutcomeNotice::from_ai_error(error)
+                        .unwrap_or(CleanOutcomeNotice::Unavailable)
+                })
             })
-            .or(payload.canceled.then_some(CleanOutcomeNotice::Canceled));
+            .or(payload.canceled.then_some(CleanOutcomeNotice::Canceled))
+            .unwrap_or(CleanOutcomeNotice::UnknownAfterDispatch);
         self.failure_detail = payload
             .error
             .as_ref()
@@ -731,24 +873,17 @@ impl CleanAiView {
         if let Some(report) = payload.report.as_ref() {
             self.execution = Some((report.moved.len(), report.bundle_ids.len()));
         }
-        match notice {
-            Some(notice) => {
-                self.phase = if notice == CleanOutcomeNotice::Failed {
-                    AiSubviewPhase::Failed
-                } else {
-                    AiSubviewPhase::Completed
-                };
-                self.set_notice(Some(notice));
-            }
-            None => {
-                self.phase = if payload.error.is_some() {
-                    AiSubviewPhase::Failed
-                } else {
-                    AiSubviewPhase::Completed
-                };
-                self.set_notice(None);
-            }
-        }
+        self.phase = if notice == CleanOutcomeNotice::Failed {
+            AiSubviewPhase::Failed
+        } else {
+            AiSubviewPhase::Completed
+        };
+        self.set_notice(Some(notice));
+        self.recovery.clear();
+        self.recovery_loaded = false;
+        self.recovery_issue = None;
+        self.restore = None;
+        self.restore_refused_bundle = None;
     }
 
     pub(crate) fn worker_failed(
@@ -760,11 +895,12 @@ impl CleanAiView {
         if recovery {
             self.restore = None;
             self.restore_refused_bundle = None;
-        } else {
-            self.phase = AiSubviewPhase::Failed;
-            self.preview = None;
-            self.execution = None;
+            self.recovery_issue = Some(notice);
+            return;
         }
+        self.phase = AiSubviewPhase::Failed;
+        self.preview = None;
+        self.execution = None;
         self.failure_detail = Some(bounded_detail(message));
         self.set_notice(Some(notice));
     }
@@ -773,58 +909,51 @@ impl CleanAiView {
     pub fn on_recovery_result(&mut self, payload: CleanAiRecoveryPayload) {
         self.restore = None;
         self.restore_refused_bundle = None;
-        match payload.list {
-            Some(list) => {
-                self.recovery = list.bundles;
-                self.recovery_loaded = true;
-                self.failure_detail = None;
-                self.set_notice(None);
-            }
+        self.recovery_issue = None;
+        self.recovery_loaded = payload.list.is_some();
+        self.recovery = match payload.list {
+            Some(list) => list.bundles,
             None => {
-                let error = payload.error;
-                self.failure_detail = error.as_ref().map(|error| bounded_detail(&error.message));
-                self.set_notice(Some(
-                    error
+                self.recovery_issue = Some(
+                    payload
+                        .error
                         .as_ref()
                         .and_then(CleanOutcomeNotice::from_ai_error)
                         .unwrap_or(CleanOutcomeNotice::Unavailable),
-                ));
+                );
+                Vec::new()
             }
-        }
+        };
     }
 
-    /// Applies one restore-plan result. The plan never copies payload bytes.
+    /// A plan is not a restore receipt, nor can it amend an earlier move.
     pub fn on_restore_result(&mut self, payload: CleanAiRestorePayload) {
-        match payload.plan {
-            Some(plan) => {
-                self.restore = Some(plan);
-                self.restore_refused_bundle = None;
-                self.failure_detail = None;
-                self.set_notice(None);
-            }
-            None => {
-                self.restore = None;
-                self.restore_refused_bundle = Some(payload.bundle_id);
-                let error = payload.error;
-                self.failure_detail = error.as_ref().map(|error| bounded_detail(&error.message));
-                self.set_notice(Some(
-                    error
-                        .as_ref()
-                        .and_then(CleanOutcomeNotice::from_ai_error)
-                        .unwrap_or(CleanOutcomeNotice::Failed),
-                ));
-            }
+        self.restore = payload.plan;
+        self.restore_refused_bundle = None;
+        self.recovery_issue = None;
+        if self.restore.is_none() {
+            self.restore_refused_bundle = Some(payload.bundle_id);
+            self.recovery_issue = Some(
+                payload
+                    .error
+                    .as_ref()
+                    .and_then(CleanOutcomeNotice::from_ai_error)
+                    .unwrap_or(CleanOutcomeNotice::Failed),
+            );
         }
     }
 
     /// Truthful history entry for the last terminal execution, if any.
     pub fn history_entry(&self, locale: Locale) -> Option<String> {
-        let (moved, bundles) = self.execution?;
+        let Some((moved, bundles)) = self.execution else {
+            return self.notice.map(|_| self.result_status(locale).2);
+        };
         let mut entry = copy::history_clean_ai_executed(locale, moved, bundles);
         let qualification = match self.notice() {
             Some(CleanOutcomeNotice::UnknownAfterDispatch) => copy::clean_outcome_unknown(locale),
             Some(CleanOutcomeNotice::Mixed) => copy::clean_outcome_mixed(locale),
             Some(CleanOutcomeNotice::Failed) => copy::clean_outcome_failed(locale),
+            Some(CleanOutcomeNotice::Canceled) => copy::clean_outcome_canceled(locale),
             _ => return Some(entry),
         };
         entry.push(' ');
@@ -912,7 +1041,7 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::*;
-    use crate::clean::{self, IsolatedRenameTrash, cleanup};
+    use crate::clean::{self, RecordingAiTrash, cleanup};
 
     const RECOVERY_BUNDLE_ID: &str = "0123456789abcdef0123456789abcdef";
     const RECOVERY_RELATIVE: &str = "cache/regen-a";
@@ -1080,6 +1209,40 @@ mod tests {
     }
 
     #[test]
+    fn ai_selection_respects_planner_and_executor_refusals() {
+        let home = isolated_ai_review_home();
+        let mut observation =
+            clean::ai_scan_home(AiProvider::Codex, &home, &FlagCancelObserver::new()).unwrap();
+        let provider = &mut observation.providers[0];
+        provider.session_bounded = true;
+        for row in &mut provider.rows {
+            if row.relative_path == "cache/regen-a" {
+                row.content_sha256 = None;
+            } else if row.class == AiClass::Worktree {
+                row.disposition = AiDisposition::Candidate;
+                row.content_sha256 = Some("a".repeat(64));
+            }
+        }
+        let mut view = CleanAiView::new();
+        view.on_scan_result(CleanAiScanPayload {
+            observation: Some(observation),
+            error: None,
+        });
+        for category in [
+            AiCategory::Cache,
+            AiCategory::Sessions,
+            AiCategory::Worktrees,
+        ] {
+            view.set_category(category);
+            let ids = view.active_row_ids().to_vec();
+            view.select_matches(&ids, true);
+        }
+        assert_eq!(view.total_selected_count(), 1);
+        assert!(view.is_selected(&row_id_ending(&view, "cache/regen-b")));
+        cleanup(&home);
+    }
+
+    #[test]
     fn ai_sensitive_rows_stay_visible_and_refuse_selection() {
         let home = isolated_ai_review_home();
         let mut view = reviewed_view(&home);
@@ -1164,7 +1327,8 @@ mod tests {
 
         // The preview digest comes from the shared core preview over the
         // selected subset plan.
-        assert!(view.preview_selection());
+        let result = view.prepare_preview().unwrap()().map_err(ai_error);
+        view.on_preview_result(result);
         let preview = view.preview().expect("preview").clone();
         assert!(preview.digest.starts_with("sha256:"));
         assert_eq!(preview.count, 1);
@@ -1184,7 +1348,8 @@ mod tests {
         assert!(view.preview().is_none());
 
         // Preview again over both targets and pass the gate.
-        assert!(view.preview_selection());
+        let result = view.prepare_preview().unwrap()().map_err(ai_error);
+        view.on_preview_result(result);
         let preview = view.preview().expect("second preview").clone();
         assert_eq!(preview.count, 2);
         let start = view.begin_execute().expect("gate passes");
@@ -1194,7 +1359,7 @@ mod tests {
 
         // Wrong digest and missing confirmation never reach the trash runner.
         let cancel = FlagCancelObserver::new();
-        let trash = IsolatedRenameTrash::new(home.clone());
+        let trash = RecordingAiTrash::new(home.clone());
         let mut wrong = format!("sha256:{}", "0".repeat(64));
         if wrong == start.digest {
             wrong = format!("sha256:{}", "1".repeat(64));
@@ -1212,16 +1377,28 @@ mod tests {
         }
         assert!(home.join("cache/regen-a/data.bin").is_file());
 
-        // The confirmed matching digest executes with the injected rename
-        // runner inside the isolated home.
+        // Validate the actual target set without moving even the synthetic input.
         let report = clean::ai_execute(&start.plan, &start.digest, true, &cancel, &trash)
             .expect("confirmed execute");
         assert_eq!(trash.call_count(), 2);
         assert_eq!(report.outcome, "succeeded");
         assert_eq!(report.moved.len(), 2);
         assert_eq!(report.bundle_ids.len(), 2);
-        assert!(!home.join("cache/regen-a").exists());
-        assert!(!home.join("cache/regen-b").exists());
+        assert_eq!(
+            trash.paths(),
+            [
+                PathBuf::from("cache/regen-a"),
+                PathBuf::from("cache/regen-b")
+            ]
+        );
+        assert_eq!(
+            fs::read(home.join("cache/regen-a/data.bin")).unwrap(),
+            b"cache-bytes-a"
+        );
+        assert_eq!(
+            fs::read(home.join("cache/regen-b/data.bin")).unwrap(),
+            b"cache-bytes-b"
+        );
         for (relative, bytes) in sensitive_planted() {
             assert_eq!(
                 fs::read(home.join(relative)).expect("sensitive file must survive execute"),
@@ -1242,6 +1419,37 @@ mod tests {
         assert!(entry.contains("AI review executed"), "{entry}");
         assert!(entry.contains("2 targets moved"), "{entry}");
         assert!(!entry.to_ascii_lowercase().contains("succeeded"), "{entry}");
+        cleanup(&home);
+    }
+
+    #[test]
+    fn ai_recovery_cannot_turn_an_unknown_move_into_success() {
+        let home = isolated_ai_review_home();
+        let mut view = reviewed_view(&home);
+        view.on_execute_result(CleanAiExecutePayload {
+            report: Some(AiExecuteReportV1 {
+                schema: "devsweep.ai.execute.v1".into(),
+                version: 1,
+                outcome: "unknown".into(),
+                code: Some("unknown_after_dispatch".into()),
+                bundle_ids: vec![RECOVERY_BUNDLE_ID.into(), "b".repeat(32)],
+                moved: vec!["cache/regen-a".into()],
+            }),
+            error: None,
+            canceled: true,
+        });
+        view.on_recovery_result(CleanAiRecoveryPayload {
+            list: Some(clean::ai_recovery_list(&home).unwrap()),
+            error: None,
+        });
+        assert_eq!(
+            view.notice(),
+            Some(CleanOutcomeNotice::UnknownAfterDispatch)
+        );
+        let entry = view.history_entry(Locale::En).unwrap();
+        assert!(entry.contains("unknown after dispatch"));
+        assert!(entry.contains("1 targets moved with 2 recovery bundles"));
+        assert!(view.recovery().is_empty());
         cleanup(&home);
     }
 
@@ -1492,13 +1700,6 @@ mod tests {
             }),
         });
         assert_eq!(view.notice(), Some(CleanOutcomeNotice::Canceled));
-
-        // No resolvable home is an explicit unavailable refusal.
-        let mut view = CleanAiView::new();
-        view.open_subview();
-        view.on_scan_unavailable("no AI provider home is available");
-        assert_eq!(view.phase(), AiSubviewPhase::Failed);
-        assert_eq!(view.notice(), Some(CleanOutcomeNotice::Unavailable));
     }
 
     #[test]
