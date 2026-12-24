@@ -380,6 +380,69 @@ fn ai_slow_confirm_is_single_use_and_recovery_is_read_only() {
 }
 
 #[test]
+fn ai_preview_retries_wait_for_the_retired_reader_and_timeout_releases_the_slot() {
+    let home = crate::clean_ai::isolated_ai_review_home();
+    let mut session = Session::unbacked();
+    assert!(session.clean_ai_open());
+    assert!(session.clean_ai_scan_home(home.clone()));
+    flush(&mut session);
+    session.clean_set_search("regen-a");
+    assert!(session.clean_ai_select_matches(true));
+    let (release, started) = hold(&mut session);
+    assert!(session.clean_ai_preview());
+    let (first, cancel) = started.recv().unwrap();
+
+    let (finish, second) = hold(&mut session);
+    for _ in 0..3 {
+        assert!(session.clean_ai_select_matches(false));
+        assert!(cancel.is_cancel_requested());
+        assert!(session.clean_ai_select_matches(true));
+        assert!(session.clean_ai_preview());
+        assert!(session.ai_preview_pending());
+        assert!(!session.clean_ai_preview());
+        assert!(session.confirmation().is_none());
+        assert_eq!(session.workers.running.len(), 1, "readers must not pile up");
+    }
+    release
+        .send(JobResult::Clean(MailEvent::CleanAiPreview {
+            id: first.generation,
+            payload: Err(ai_failure(anyhow::anyhow!("old reader"))),
+        }))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (current, cancel) = loop {
+        session.drain_mail();
+        if let Ok(started) = second.try_recv() {
+            break started;
+        }
+        assert!(Instant::now() < deadline);
+        thread::yield_now();
+    };
+    assert!(!cancel.is_cancel_requested());
+    assert!(session.clean_ai().failure_detail().is_none());
+    let now = Instant::now() + WORKER_DEADLINE;
+    assert_eq!(session.poll_workers(now).applied, 1);
+    assert!(cancel.is_cancel_requested());
+    assert!(session.worker_wait_message().is_some());
+    assert!(session.ai_preview_pending());
+    finish
+        .send(JobResult::Clean(MailEvent::CleanAiPreview {
+            id: current.generation,
+            payload: Err(ai_failure(anyhow::anyhow!("late response"))),
+        }))
+        .unwrap();
+    assert_eq!(flush(&mut session), 1);
+    assert_eq!(session.shell().activity(), Activity::Idle);
+    assert!(session.confirmation().is_none());
+    assert_eq!(session.clean_ai().notice(), Some(CleanOutcomeNotice::Failed));
+    session.workers.spawn = None;
+    assert!(session.clean_ai_preview());
+    flush(&mut session);
+    assert!(session.confirmation().is_some());
+    crate::clean::cleanup(&home);
+}
+
+#[test]
 fn ai_replaced_preview_cannot_override_new_confirmation_and_stale_input_never_moves() {
     let home = crate::clean_ai::isolated_ai_review_home();
     let adapter = Arc::new(crate::clean::RecordingAiTrash::new(home.clone()));
@@ -399,19 +462,20 @@ fn ai_replaced_preview_cannot_override_new_confirmation_and_stale_input_never_mo
     assert!(cancel.is_cancel_requested());
     session.workers.spawn = None;
     assert!(session.clean_ai_preview());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while session.confirmation().is_none() {
-        session.drain_mail();
-        assert!(Instant::now() < deadline);
-        thread::yield_now();
-    }
-    let current = session.confirmation().unwrap();
+    let old_preview = late(&FlagCancelObserver::new()).unwrap();
     release
         .send(JobResult::Clean(MailEvent::CleanAiPreview {
             id: old.generation,
-            payload: Ok(Box::new(late().unwrap())),
+            payload: Ok(Box::new(old_preview.clone())),
         }))
         .unwrap();
+    assert_eq!(flush(&mut session), 1);
+    let current = session.confirmation().unwrap();
+    // Even a duplicate delivery after the new confirmation cannot rearm A.
+    assert!(!session.apply_clean_mail(MailEvent::CleanAiPreview {
+        id: old.generation,
+        payload: Ok(Box::new(old_preview)),
+    }));
     assert_eq!(flush(&mut session), 0);
     assert_eq!(session.confirmation(), Some(current));
     assert_eq!(session.clean_ai().preview().unwrap().count, 2);
