@@ -20,7 +20,7 @@ use devsweep_core::{
         AiRecoveryListV1, AiScanRequest, execute_ai, plan_ai, preview_ai, recovery_list,
         restore_plan, scan_ai,
     },
-    execution::{SystemTrashRunner, TrashRunner, confirmation_digest},
+    execution::{TrashRunner, confirmation_digest},
     model::{ScanCoverageScope, ScanReport, Scope, TargetId, UntrustedPlan},
     plan::{ValidatedPlan, validate_plan},
     process::CancelObserver,
@@ -152,12 +152,14 @@ pub enum ExplicitAiHome {
     Refused(ExplicitAiHomeRefusal),
 }
 
+#[cfg(not(test))]
 const AI_REVIEW_HOME_ENV: &str = "DEVSWEEP_AI_REVIEW_HOME";
 const AI_REVIEW_HOME_PREFIX: &str = "devsweep-gpui-c11-";
 
 /// Reads `DEVSWEEP_AI_REVIEW_HOME`. Unset is not a real profile. A set value
 /// is accepted only when it is an absolute directory under the temp root whose
 /// path contains the isolated-fixture prefix.
+#[cfg(not(test))]
 pub fn explicit_ai_review_home() -> ExplicitAiHome {
     classify_explicit_ai_review_home(
         std::env::var_os(AI_REVIEW_HOME_ENV).as_deref(),
@@ -329,13 +331,20 @@ pub fn ai_execute(
 /// This is the only entry that owns the real move, and only the shell's
 /// confirmed user action reaches it. A stale digest or a missing confirmation
 /// returns before the runner is touched.
+#[cfg(not(test))]
 pub fn ai_execute_production(
     plan: &AiPlanV1,
     preview_digest: &str,
     confirmed: bool,
     cancel: &dyn CancelObserver,
 ) -> Result<AiExecuteReportV1> {
-    ai_execute(plan, preview_digest, confirmed, cancel, &SystemTrashRunner)
+    ai_execute(
+        plan,
+        preview_digest,
+        confirmed,
+        cancel,
+        &devsweep_core::execution::SystemTrashRunner,
+    )
 }
 
 #[cfg(test)]

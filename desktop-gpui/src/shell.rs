@@ -1304,6 +1304,10 @@ pub struct Session {
     clean: CleanWorkbench,
     clean_ai: CleanAiView,
     ai_preview_job: Option<u64>,
+    #[cfg(test)]
+    ai_trash: Option<Arc<dyn devsweep_core::execution::TrashRunner + Send + Sync>>,
+    #[cfg(test)]
+    pub(crate) ai_window: bool,
     clean_cancel: Option<Arc<FlagCancelObserver>>,
     /// Out-of-band scan progress. Progress never occupies the mailbox, so the
     /// only event a woken drain can observe is a terminal payload.
@@ -1700,6 +1704,10 @@ impl Session {
             clean,
             clean_ai: CleanAiView::new(),
             ai_preview_job: None,
+            #[cfg(test)]
+            ai_trash: None,
+            #[cfg(test)]
+            ai_window: false,
             clean_cancel: None,
             clean_progress: None,
             clean_observations: None,
@@ -2064,8 +2072,16 @@ impl Session {
             .and_then(StatusPanel::displayed_pid_line)
     }
 
+    fn navigation_isolated(&self) -> bool {
+        #[cfg(test)]
+        if self.ai_window {
+            return true;
+        }
+        self.clean.native_fixture().is_some()
+    }
+
     pub fn apply_key(&mut self, key: NavKey) {
-        if self.clean.native_fixture().is_some()
+        if self.navigation_isolated()
             && (self.shell.menu_open()
                 || matches!(
                     key,
@@ -3994,7 +4010,7 @@ impl Session {
     }
 
     pub fn show_mode(&mut self, mode: Mode) {
-        if self.clean.native_fixture().is_some() && mode != Mode::Clean {
+        if self.navigation_isolated() && mode != Mode::Clean {
             return;
         }
         if mode != self.shell.mode() {
@@ -4010,7 +4026,7 @@ impl Session {
     }
 
     pub fn toggle_menu(&mut self) {
-        if self.clean.native_fixture().is_some() {
+        if self.navigation_isolated() {
             return;
         }
         self.cancel_uninstall_review();
@@ -4019,7 +4035,7 @@ impl Session {
     }
 
     pub fn open_menu_item(&mut self, index: usize) {
-        if self.clean.native_fixture().is_some() {
+        if self.navigation_isolated() {
             return;
         }
         let before = self.shell.surface();
@@ -4067,7 +4083,7 @@ impl Session {
     }
 
     pub fn open_settings(&mut self) {
-        if self.clean.native_fixture().is_some() {
+        if self.navigation_isolated() {
             return;
         }
         self.cancel_uninstall_review();
@@ -4450,7 +4466,11 @@ impl Session {
 
     /// Opens the AI review subview from the Clean surface. Opening never scans.
     pub fn clean_ai_open(&mut self) -> bool {
-        self.open_ai_with(crate::clean::explicit_ai_review_home())
+        #[cfg(test)]
+        let gate = crate::clean::ExplicitAiHome::Unset;
+        #[cfg(not(test))]
+        let gate = crate::clean::explicit_ai_review_home();
+        self.open_ai_with(gate)
     }
 
     fn open_ai_with(&mut self, gate: crate::clean::ExplicitAiHome) -> bool {
@@ -4475,6 +4495,18 @@ impl Session {
         }
         if !self.clean_ai.close_subview() {
             return false;
+        }
+        #[cfg(test)]
+        if self.ai_window {
+            // Leaving the receipt returns to the existing non-dispatching
+            // display fixture, never to a host-backed landing page.
+            let locale = match self.locale() {
+                Locale::En => "en",
+                Locale::ZhCn => "zh",
+            };
+            assert!(
+                self.install_clean_review_fixture(&format!("{locale}:empty:{}", self.text_scale()))
+            );
         }
         self.reset_clean_row_view();
         true
@@ -4638,20 +4670,40 @@ impl Session {
     /// Executes the confirmed AI plan. The gate refuses a missing or stale
     /// digest before any worker starts.
     pub fn clean_ai_confirm_execute(&mut self) -> bool {
-        if self.shell.operation_id().is_some() {
+        if self.shell.operation_id().is_some()
+            || !self.clean_ai.open()
+            || self.shell.mode() != Mode::Clean
+            || self.shell.surface() != Surface::Mode
+            || self.shell.menu_open()
+            || self.shell.screen_covered()
+        {
             return false;
         }
         let Some(start) = self.clean_ai.begin_execute() else {
             return false;
         };
         let id = self.shell.begin_operation(OperationClass::Mutating);
+        #[cfg(test)]
+        let trash = self.ai_trash.clone();
         self.start_mail(Kind::AiExecute, id, move |cancel| {
-            let payload = match crate::clean::ai_execute_production(
+            #[cfg(test)]
+            let result = crate::clean::ai_execute(
                 &start.plan,
                 &start.digest,
                 true,
                 cancel.as_ref(),
-            ) {
+                trash
+                    .as_deref()
+                    .expect("AI tests require an isolated adapter"),
+            );
+            #[cfg(not(test))]
+            let result = crate::clean::ai_execute_production(
+                &start.plan,
+                &start.digest,
+                true,
+                cancel.as_ref(),
+            );
+            let payload = match result {
                 Ok(report) => CleanAiExecutePayload {
                     report: Some(report),
                     error: None,
@@ -4757,6 +4809,9 @@ impl Session {
             return false;
         }
         if self.clean_ai.open() {
+            if self.clean_ai.showing_selected() || self.clean_ai.preview().is_some() {
+                return false;
+            }
             let memory = &mut self.shell.memories[Mode::Clean.index()];
             let anchor = memory.take_anchor();
             memory.row_query = query;
