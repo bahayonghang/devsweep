@@ -18,7 +18,7 @@ use crate::{execution::TrashRunner, filesystem::ProposedFile, process::CancelObs
 const RECOVERY_DIR: &str = ".devsweep-recovery";
 
 impl AiPlanV1 {
-    /// Check only destinations known before execution. Bundle IDs are generated
+    /// Check sources and destinations known before execution. Bundle IDs are generated
     /// at dispatch; neither this check nor the saved plan grants authority.
     pub fn execution_requires_path(&self, output: &ProposedFile) -> bool {
         let home = Path::new(&self.home);
@@ -26,7 +26,11 @@ impl AiPlanV1 {
             AiPlanKind::Cleanup => {
                 !self.targets.is_empty()
                     && self.class != AiClass::Worktree
-                    && output.conflicts_with(&home.join(RECOVERY_DIR))
+                    && (output.conflicts_with(&home.join(RECOVERY_DIR))
+                        || self.targets.iter().any(|target| {
+                            super::plan::resolve_inside(home, &target.relative_path)
+                                .is_ok_and(|source| output.is_within(&source))
+                        }))
             }
             AiPlanKind::Restore => self.targets.iter().any(|target| {
                 super::plan::resolve_inside(home, &target.relative_path)

@@ -448,7 +448,8 @@ fn ai_output_cannot_take_the_recovery_directory() {
     let home = temp.path();
     fs::create_dir(home.join("cache")).unwrap();
     let cache = home.join("cache/regen-test");
-    fs::write(&cache, b"fixture").unwrap();
+    fs::create_dir(&cache).unwrap();
+    fs::write(cache.join("keep"), b"fixture").unwrap();
     let observation = scan_ai(
         &AiScanRequest {
             provider: Some(AiProvider::Codex),
@@ -464,7 +465,12 @@ fn ai_output_cannot_take_the_recovery_directory() {
         &mut unconfirmed_digest_action(home, "clean ai execute"),
         Path::new(".devsweep-recovery"),
     );
-    assert_eq!(fs::read(cache).unwrap(), b"fixture");
+    refuses_action_file(
+        &mut unconfirmed_digest_action(home, "clean ai execute"),
+        &cache.join("result"),
+    );
+    assert!(!home.join(".devsweep-recovery").exists());
+    assert_eq!(fs::read(cache.join("keep")).unwrap(), b"fixture");
 }
 
 #[test]
@@ -847,6 +853,48 @@ fn dangling_destinations_and_uninspectable_parents_do_not_create_a_store() {
                 .exists()
         );
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn analyze_result_cannot_move_with_a_selected_directory() {
+    let dir = isolated();
+    let home = dir.path();
+    let root = home.join("root");
+    let source = root.join("docs");
+    fs::create_dir_all(&source).unwrap();
+    let node = |id, parent: Option<u32>, name, count| {
+        json!({
+            "id":id, "parent_id":parent, "kind":"directory", "name":name,
+            "bytes":0, "immediate_count":count, "recursive_count":count,
+            "evidence":"complete", "warnings":[], "mtime_ms":1
+        })
+    };
+    // Deliberately unbound: even a preflight regression cannot reach a move
+    // or discover live providers through a successful identity check.
+    let plan = json!({
+        "version":2, "operation_id":"test", "selected_node_ids":[1],
+        "root_identity_sha256":"0".repeat(64),
+        "selected_bindings":[{"node_id":1,"kind":"directory","mtime_ms":1,
+            "identity_sha256":"0".repeat(64)}],
+        "snapshot":{
+            "version":1, "warnings":[], "completeness":"complete","accounted_owned_bytes":0,
+            "root":{"input":root, "volume":"unknown",
+                "normalized":devsweep_core::filesystem::project_root_key(&root).unwrap()},
+            "nodes":[node(0, None, "root", 1), node(1, Some(0), "docs", 0)]
+        }
+    });
+    fs::write(home.join("plan"), plan.to_string()).unwrap();
+    let execute = || unconfirmed_digest_action(home, "analyze trash-execute");
+    refuses_action_file(&mut execute(), &source.join("receipt"));
+    let sibling = execute()
+        .arg("--output")
+        .arg(root.join("receipt"))
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&sibling.stderr).contains("identity_unavailable"));
+    assert!(source.is_dir());
+    assert!(!home.join("DevSweep/audit").exists());
 }
 
 #[cfg(windows)]

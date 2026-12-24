@@ -113,6 +113,9 @@ explicitly adds cleanup support.
   cleanup paths, not unselected targets or siblings. Resolve existing parent
   aliases and compare missing names by component, including canonical Unicode
   equivalence on macOS but not Windows or Linux.
+  Apply this to Clean, AI cleanup and Analyze moves. Software leftover plans
+  store candidate IDs, not paths: check the bound selection before opening the
+  support journal. Reject conflicts on stderr, never inside a moved directory.
   Check stdout only without a named destination. Windows can detect an already
   closed pipe and stop before dispatch with exit 0; other platforms detect
   closure at write time only.

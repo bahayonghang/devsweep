@@ -19,7 +19,7 @@ use super::super::{
     },
     output::{
         ApplicationError, ExitClass, OutputSink, ResultFormat, from_domain_code,
-        preflight_action_output, write_json,
+        preflight_action_files, preflight_action_output, write_json,
     },
     presentation,
 };
@@ -351,7 +351,7 @@ fn run_trash_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    preflight_action_output(cli)?;
+    preflight_action_files(cli, |output| plan.execution_requires_path(output))?;
     let report = execute_analyze_trash_plan(&plan, &command.preview_digest, command.confirm, None)
         .map_err(map_saved)?;
     emit_execute(cli, locale, &report)?;

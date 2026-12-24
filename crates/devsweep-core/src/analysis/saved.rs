@@ -76,6 +76,31 @@ pub struct AnalyzeTrashPlanV1 {
     pub refused: Vec<AnalyzeTrashRefusalV1>,
 }
 
+impl AnalyzeTrashPlanV1 {
+    /// Check the saved selection without running live coverage or opening an
+    /// audit. Invalid plans still go through the normal execution refusal.
+    pub fn execution_requires_path(&self, output: &crate::filesystem::ProposedFile) -> bool {
+        if !cfg!(windows)
+            || require_root_agreement(&self.snapshot).is_err()
+            || !output.is_within(Path::new(&self.snapshot.root.input))
+        {
+            return false;
+        }
+        self.validated_index().is_ok_and(|index| {
+            self.selected_node_ids.iter().any(|&id| {
+                id != 0 && index.path(id).is_ok_and(|path| output.is_within(&path))
+            })
+        })
+    }
+
+    fn validated_index(&self) -> Result<NodeIndex<'_>, AnalyzeSavedError> {
+        validate_plan_shape(self)?;
+        validate_saved_snapshot(&self.snapshot)?;
+        require_root_agreement(&self.snapshot)?;
+        NodeIndex::new(&self.snapshot).map_err(map_action)
+    }
+}
+
 /// Strict preview. `digest` binds the saved plan and the live Clean digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -448,10 +473,7 @@ fn observe_plan(
     environment: &TrashEnvironment,
     plan: &AnalyzeTrashPlanV1,
 ) -> Result<PlanView, AnalyzeSavedError> {
-    validate_plan_shape(plan)?;
-    validate_saved_snapshot(&plan.snapshot)?;
-    require_root_agreement(&plan.snapshot)?;
-    let index = NodeIndex::new(&plan.snapshot).map_err(map_action)?;
+    let index = plan.validated_index()?;
     let live_root_identity_sha256 = match capture_live(&index, 0)? {
         LiveIdentity::Present { hash, .. } => hash,
         LiveIdentity::Missing => {
