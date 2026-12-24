@@ -77,8 +77,78 @@ fn snapshot() -> AnalyzeSnapshotV1 {
 fn open() -> Session {
     let mut session = Session::unbacked();
     session.show_mode(Mode::Analyze);
-    assert!(session.install_analyze_result(AnalyzeWindow::from_snapshot(snapshot())));
+    session.analyze_display_only = true;
+    let mut window = AnalyzeWindow::from_snapshot(snapshot()).unwrap();
+    window.arm_stale();
+    assert!(session.install_analyze_result(Ok(window)));
     session
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "opens a display-only Analyze window on a private Windows desktop"]
+fn native_analyze_navigation() {
+    let scene = std::env::var("DEVSWEEP_MAP_SCENE").expect("en:light:100:mixed");
+    let parts = scene.split(':').collect::<Vec<_>>();
+    let [lang, palette, scale, sample] = parts.as_slice() else {
+        panic!("invalid scene")
+    };
+    let mut session = open();
+    session.set_locale(match *lang {
+        "en" => Locale::En,
+        "zh" => Locale::ZhCn,
+        _ => panic!("language"),
+    });
+    session.set_theme(match *palette {
+        "light" => DesktopTheme::Light,
+        "dark" => DesktopTheme::Dark,
+        _ => panic!("theme"),
+    });
+    session.set_text_scale(match *scale {
+        "100" => 100,
+        "110" => 110,
+        "125" => 125,
+        _ => panic!("scale"),
+    });
+    match *sample {
+        "mixed" => session.analyze_mark(4, false),
+        "zero" | "unknown" => {
+            let mut data = snapshot();
+            for node in &mut data.nodes {
+                node.bytes = 0;
+                node.evidence = if *sample == "zero" {
+                    AnalyzeEvidence::Complete
+                } else {
+                    AnalyzeEvidence::Unknown
+                };
+            }
+            let mut window = AnalyzeWindow::from_snapshot(data).unwrap();
+            window.arm_stale();
+            assert!(session.install_analyze_result(Ok(window)));
+        }
+        _ => panic!("sample"),
+    }
+    assert!(session.take_jobs().is_empty());
+    crate::view::run(session);
+}
+
+#[test]
+fn display_fixture_cannot_dispatch_or_switch_to_a_host_workflow() {
+    let mut session = open();
+    session.enable_background_jobs();
+    session.analyze_mark(4, false);
+    session.show_mode(Mode::Status);
+    assert_eq!(session.shell().mode(), Mode::Analyze);
+    session.apply_key(NavKey::Enter);
+    assert!(session.confirmation().is_none());
+    assert!(session.take_jobs().is_empty());
+    assert!(!session.analyze_preview_recycle());
+    session.analyze_open_clean();
+    assert_eq!(session.shell().mode(), Mode::Clean);
+    assert_eq!(session.clean.phase(), CleanPhase::Landing);
+    assert!(session.clean.native_fixture().is_some());
+    assert!(session.clean.rows().is_empty());
+    assert!(session.take_jobs().is_empty());
 }
 
 #[test]

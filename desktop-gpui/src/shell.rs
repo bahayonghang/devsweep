@@ -1257,6 +1257,8 @@ pub struct Session {
     #[cfg(test)]
     analyze_board: Option<AnalyzeBoard>,
     analyze_window: Option<AnalyzeWindow>,
+    #[cfg(test)]
+    pub(crate) analyze_display_only: bool,
     status_panel: Option<StatusPanel>,
     status_lines: Vec<String>,
     workbench_review: WorkbenchReview,
@@ -1656,6 +1658,8 @@ impl Session {
             #[cfg(test)]
             analyze_board: None,
             analyze_window: None,
+            #[cfg(test)]
+            analyze_display_only: false,
             status_panel: None,
             status_lines: Vec::new(),
             workbench_review: WorkbenchReview::new(),
@@ -2066,6 +2070,19 @@ impl Session {
     }
 
     pub fn apply_key(&mut self, key: NavKey) {
+        #[cfg(test)]
+        if self.analyze_display_only
+            && !matches!(
+                key,
+                NavKey::RowDown
+                    | NavKey::RowUp
+                    | NavKey::RowFirst
+                    | NavKey::RowLast
+                    | NavKey::Enter
+            )
+        {
+            return;
+        }
         if self.clean.native_fixture().is_some()
             && (self.shell.menu_open()
                 || matches!(
@@ -2499,9 +2516,8 @@ impl Session {
         }
     }
 
-    /// Click path for one Software, Optimize, or Analyze row: select it and run
-    /// the same Enter activation the keyboard uses. Activation plans and
-    /// previews; repeated activations are still only review requests.
+    /// Analyze clicks navigate or select by ID, never request a live review.
+    /// Software and Optimize keep the existing Enter activation.
     pub fn activate_mode_row(&mut self, mode: Mode, id: impl Into<String>) {
         if self.clean.native_fixture().is_some() && mode != Mode::Clean {
             return;
@@ -3987,6 +4003,14 @@ impl Session {
     }
 
     pub fn show_mode(&mut self, mode: Mode) {
+        #[cfg(test)]
+        if self.analyze_display_only {
+            if mode != Mode::Clean {
+                return;
+            }
+            assert!(self.clean.install_native_fixture("landing"));
+            self.analyze_display_only = false;
+        }
         if self.clean.native_fixture().is_some() && mode != Mode::Clean {
             return;
         }
@@ -4002,6 +4026,10 @@ impl Session {
     }
 
     pub fn toggle_menu(&mut self) {
+        #[cfg(test)]
+        if self.analyze_display_only {
+            return;
+        }
         if self.clean.native_fixture().is_some() {
             return;
         }
@@ -4058,6 +4086,10 @@ impl Session {
     }
 
     pub fn open_settings(&mut self) {
+        #[cfg(test)]
+        if self.analyze_display_only {
+            return;
+        }
         if self.clean.native_fixture().is_some() {
             return;
         }

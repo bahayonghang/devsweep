@@ -190,6 +190,10 @@ impl ShellView {
         host: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(test)]
+        if self.session.analyze_display_only {
+            return;
+        }
         let Some(window) = self.session.analyze_window() else {
             return;
         };
@@ -372,19 +376,27 @@ impl ShellView {
     ) -> gpui::AnyElement {
         let locale = self.session.locale();
         let detail = self.session.analyze_window().is_some();
+        #[cfg(test)]
+        let browse_host = !self.session.analyze_display_only;
+        #[cfg(not(test))]
+        let browse_host = true;
         let mut actions = vec![ui::any(
             ui::icon_button(
                 t,
                 "analyze-choose-root",
                 "folder",
                 copy::clean_root_choose(locale),
-                if detail || self.session.analyze_roots().is_empty() {
+                if !browse_host {
+                    ButtonKind::Disabled
+                } else if detail || self.session.analyze_roots().is_empty() {
                     ButtonKind::Primary
                 } else {
                     ButtonKind::Secondary
                 },
             )
-            .on_click(cx.listener(|this, _, _, cx| this.analyze_pick_root(cx))),
+            .when(browse_host, |button| {
+                button.on_click(cx.listener(|this, _, _, cx| this.analyze_pick_root(cx)))
+            }),
         )];
         if detail {
             actions.insert(
@@ -394,9 +406,17 @@ impl ShellView {
                         t,
                         "analyze-baseline",
                         copy::pick(locale, "Compare snapshot…", "对比快照…"),
-                        ButtonKind::Secondary,
+                        if browse_host {
+                            ButtonKind::Secondary
+                        } else {
+                            ButtonKind::Disabled
+                        },
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.choose_analyze_baseline(cx))),
+                    .when(browse_host, |button| {
+                        button.on_click(
+                            cx.listener(|this, _, _, cx| this.choose_analyze_baseline(cx)),
+                        )
+                    }),
                 ),
             );
             actions.insert(
@@ -407,12 +427,18 @@ impl ShellView {
                         "analyze-back",
                         "chevron-left",
                         copy::back_label(locale),
-                        ButtonKind::Ghost,
+                        if browse_host {
+                            ButtonKind::Ghost
+                        } else {
+                            ButtonKind::Disabled
+                        },
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.session.close_mode_detail();
-                        cx.notify();
-                    })),
+                    .when(browse_host, |button| {
+                        button.on_click(cx.listener(|this, _, _, cx| {
+                            this.session.close_mode_detail();
+                            cx.notify();
+                        }))
+                    }),
                 ),
             );
         }
