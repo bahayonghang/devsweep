@@ -31,6 +31,8 @@ DevSweep 使用版本化 JSON 文档，使扫描结果可以先被复核，再�
 - `offset` 和 `limit` 表示请求的分页范围，`returned` 是 `rows` 的实际行数。每行列出完整 `id`、`scope`（项目项含 `root`）、已知的 `path`、`rule_id`、`risk`、`action`、`evidence` 和 `sizing_warnings`。动作类别为 `recycle`、`command` 或 `inspect_only`。
 - 每行的 `size_confidence` 说明 `estimated_bytes` 的含义。`verified` 含实测零字节，`lower_bound` 是正数下界，`unknown` 的字节数为 `null`。
 
+对于已知缓存目录（`known_cache_dir`），人读和 JSON 输出都只保留证据类型和路径。扫描报告中的 `source` 字段可能含有命令行，因此 `clean review` 会省略该字段，读取旧报告时也一样。
+
 审阅页不含清理意图、命令行、默认选择或预览摘要，不能替代 `clean plan` 需要的扫描文件。
 
 ## 清理计划
