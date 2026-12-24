@@ -2144,6 +2144,7 @@ impl Session {
                         "Could not load software. Refresh to try again.",
                         "未能读取软件列表，请刷新重试。",
                     ));
+                    self.finish_software_refresh(false);
                 }
                 true
             }
@@ -2687,15 +2688,19 @@ impl Session {
         if lost_selection {
             memory.selection = None;
         }
+        if install {
+            self.sync_software_rows();
+        }
         if lost_cursor {
-            memory.cursor = None;
-            memory.suspended_cursor = None;
+            // Streamed rows are already installed. Only the terminal can rule
+            // out a late match; clamp the old position without selecting it.
+            let memory = &mut self.shell.memories[Mode::Software.index()];
+            if let Some((_, index)) = memory.suspended_cursor.take() {
+                memory.reveal(index);
+            }
         }
         if lost_selection || lost_cursor {
             self.software_review.note_missing_identity(self.locale());
-        }
-        if install {
-            self.sync_software_rows();
         }
     }
 

@@ -93,8 +93,9 @@ in identity/automation fields. Unknown size is not zero.
 The desktop keeps a bounded workspace per Uninstall, Updates and Startup tab.
 Park observations, match order, range, cursor and checks, never a pending
 confirmation or a running read. A return to an unfinished read starts a new
-generation. A missing focused or selected identity must not fall back to the
-row at the old offset on refresh. Retain update checks only for identical
+generation. Wait for the last source before declaring a focused identity
+missing. Keep focus on a visible neighbour if one remains, but never transfer
+the old selection or authority. Retain update checks only for identical
 package, source and installed/target versions. Conflicting provider matches
 are for inspection only.
 

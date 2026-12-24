@@ -145,6 +145,51 @@ fn refresh_retires_the_missing_identity_and_reports_failure_instead_of_an_empty_
 }
 
 #[test]
+fn finished_refresh_focuses_a_neighbour_without_selecting_it_when_the_last_page_disappears() {
+    use crate::software_review::SoftwareHostLoad;
+    let mut rows = inventory(49);
+    let mut session = installed(rows.clone());
+    session.enable_background_jobs();
+    session.set_mode_row_window(Mode::Software, 48);
+    let removed = session.shell().focused_row(Mode::Software).unwrap().to_owned();
+    session.select_mode_row(Mode::Software, &removed);
+    session.software_refresh();
+    let BackgroundJob::SoftwareHost {
+        generation,
+        progress,
+        ..
+    } = session.take_jobs().pop().unwrap()
+    else {
+        panic!("expected refresh");
+    };
+    rows.entries.retain(|entry| entry.id != removed);
+    seal_inventory(&mut rows).unwrap();
+    progress.send(SoftwareHostLoad::Inventory(Ok(rows))).unwrap();
+    assert_eq!(session.drain_mail().applied, 1);
+    assert_eq!(session.shell().focused_row(Mode::Software), None);
+
+    assert!(session.apply_job(JobResult::SoftwareHost {
+        generation,
+        load: Some(SoftwareHostLoad::InventoryFinished),
+    }));
+    let visible = session.shell().visible_row_ids(Mode::Software);
+    assert_eq!(visible.len(), 48);
+    assert_eq!(
+        session.shell().focused_row(Mode::Software),
+        Some(visible[47].as_str())
+    );
+    assert_eq!(session.shell().selection(Mode::Software), None);
+    assert!(session.confirmation().is_none());
+    assert!(
+        session
+            .software_review()
+            .lines()
+            .join(" ")
+            .contains("no longer")
+    );
+}
+
+#[test]
 fn software_inventory_keeps_arrived_rows_when_another_source_fails() {
     use crate::{software_review::SoftwareHostLoad, workbench::SoftwareSegment};
     let mut review = SoftwareReview::new();
