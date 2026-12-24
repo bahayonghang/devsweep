@@ -262,27 +262,6 @@ fn ai_review_latency() {
     crate::clean::cleanup(&home);
 }
 
-struct AiRecorder {
-    home: std::path::PathBuf,
-    calls: AtomicUsize,
-    wait: Option<(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>)>,
-}
-
-impl devsweep_core::execution::TrashRunner for AiRecorder {
-    fn move_to_trash(&self, path: &std::path::Path) -> anyhow::Result<()> {
-        assert!(path.canonicalize()?.starts_with(self.home.canonicalize()?));
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        if let Some((started, release)) = &self.wait {
-            started.send(())?;
-            release
-                .lock()
-                .unwrap()
-                .recv_timeout(std::time::Duration::from_secs(5))?;
-        }
-        Ok(())
-    }
-}
-
 #[cfg(windows)]
 #[test]
 #[ignore = "Full native AI receipt. Use only the isolated fake tray and adapter."]
@@ -328,11 +307,7 @@ fn ai_native_window() {
         _ => panic!("scene"),
     };
     assert!(parts.next().is_none());
-    let adapter = Arc::new(AiRecorder {
-        home: home.clone(),
-        calls: AtomicUsize::new(0),
-        wait: None,
-    });
+    let adapter = Arc::new(crate::clean::RecordingAiTrash::new(home.clone()));
     session.ai_trash = Some(adapter.clone());
     session.ai_window = true;
     session.draft.close_to_tray = false;
@@ -343,8 +318,9 @@ fn ai_native_window() {
         b"cache-bytes-a"
     );
     eprintln!(
-        "AI synthetic adapter calls={}",
-        adapter.calls.load(Ordering::SeqCst)
+        "AI synthetic adapter calls={} paths={:?}",
+        adapter.call_count(),
+        adapter.paths()
     );
     crate::clean::cleanup(&home);
 }
@@ -354,11 +330,8 @@ fn ai_slow_confirm_is_single_use_and_recovery_is_read_only() {
     let home = crate::clean_ai::isolated_ai_review_home();
     let (started, wait_started) = mpsc::channel();
     let (release, wait_release) = mpsc::channel();
-    let adapter = Arc::new(AiRecorder {
-        home: home.clone(),
-        calls: AtomicUsize::new(0),
-        wait: Some((started, Mutex::new(wait_release))),
-    });
+    let adapter =
+        Arc::new(crate::clean::RecordingAiTrash::new(home.clone()).pause(started, wait_release));
     let mut session = Session::unbacked();
     session.ai_trash = Some(adapter.clone());
     assert!(session.clean_ai_open());
@@ -382,7 +355,7 @@ fn ai_slow_confirm_is_single_use_and_recovery_is_read_only() {
     assert_eq!(session.clean_ai().phase(), AiSubviewPhase::Cleaning);
     release.send(()).unwrap();
     flush(&mut session);
-    assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(adapter.paths(), [std::path::PathBuf::from("cache/regen-a")]);
     assert_eq!(
         session.clean_ai().notice(),
         Some(CleanOutcomeNotice::TrashReported)
@@ -402,7 +375,55 @@ fn ai_slow_confirm_is_single_use_and_recovery_is_read_only() {
         Some(CleanOutcomeNotice::TrashReported)
     );
     assert_eq!(std::fs::read(original).unwrap(), bytes);
-    assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(adapter.paths(), [std::path::PathBuf::from("cache/regen-a")]);
+    crate::clean::cleanup(&home);
+}
+
+#[test]
+fn ai_replaced_preview_cannot_override_new_confirmation_and_stale_input_never_moves() {
+    let home = crate::clean_ai::isolated_ai_review_home();
+    let adapter = Arc::new(crate::clean::RecordingAiTrash::new(home.clone()));
+    let mut session = Session::unbacked();
+    session.ai_trash = Some(adapter.clone());
+    assert!(session.clean_ai_open());
+    assert!(session.clean_ai_scan_home(home.clone()));
+    flush(&mut session);
+    session.clean_set_search("regen-a");
+    assert!(session.clean_ai_select_matches(true));
+    let late = session.clean_ai.prepare_preview().unwrap();
+    let (release, started) = hold(&mut session);
+    assert!(session.clean_ai_preview());
+    let (old, cancel) = started.recv().unwrap();
+    session.clean_set_search("regen-b");
+    assert!(session.clean_ai_select_matches(true));
+    assert!(cancel.is_cancel_requested());
+    session.workers.spawn = None;
+    assert!(session.clean_ai_preview());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.confirmation().is_none() {
+        session.drain_mail();
+        assert!(Instant::now() < deadline);
+        thread::yield_now();
+    }
+    let current = session.confirmation().unwrap();
+    release
+        .send(JobResult::Clean(MailEvent::CleanAiPreview {
+            id: old.generation,
+            payload: Ok(Box::new(late().unwrap())),
+        }))
+        .unwrap();
+    assert_eq!(flush(&mut session), 0);
+    assert_eq!(session.confirmation(), Some(current));
+    assert_eq!(session.clean_ai().preview().unwrap().count, 2);
+    std::fs::write(home.join("cache/regen-a/data.bin"), b"changed").unwrap();
+    assert!(session.confirm(current));
+    flush(&mut session);
+    assert_eq!(adapter.call_count(), 0);
+    assert_eq!(
+        session.clean_ai().notice(),
+        Some(CleanOutcomeNotice::StalePreview)
+    );
+    assert!(!session.confirm(current));
     crate::clean::cleanup(&home);
 }
 

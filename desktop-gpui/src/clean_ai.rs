@@ -677,13 +677,30 @@ impl CleanAiView {
                     self.hidden_tool_rows += 1;
                     continue;
                 };
+                // Core may observe a candidate that cannot be planned or
+                // dispatched. Keep its evidence visible, but never check it.
+                let refusal = if row.disposition != AiDisposition::Candidate {
+                    None
+                } else if row.class == AiClass::Worktree {
+                    Some("deletion_policy")
+                } else if row.class == AiClass::SessionArchive && provider.session_bounded {
+                    Some("incomplete_observation")
+                } else if row.content_sha256.is_none() {
+                    Some("unreadable")
+                } else {
+                    None
+                };
                 let index = self.rows.len();
                 self.rows.push(AiRowView {
                     id: row.id.clone(),
                     class: row.class,
                     relative_path: row.relative_path.clone(),
-                    disposition: row.disposition,
-                    reason: row.reason.clone(),
+                    disposition: if refusal.is_some() {
+                        AiDisposition::InspectOnly
+                    } else {
+                        row.disposition
+                    },
+                    reason: refusal.unwrap_or(&row.reason).to_owned(),
                     sensitive,
                     category: Some(category),
                 });
@@ -1024,7 +1041,7 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::*;
-    use crate::clean::{self, IsolatedRenameTrash, cleanup};
+    use crate::clean::{self, RecordingAiTrash, cleanup};
 
     const RECOVERY_BUNDLE_ID: &str = "0123456789abcdef0123456789abcdef";
     const RECOVERY_RELATIVE: &str = "cache/regen-a";
@@ -1192,6 +1209,40 @@ mod tests {
     }
 
     #[test]
+    fn ai_selection_respects_planner_and_executor_refusals() {
+        let home = isolated_ai_review_home();
+        let mut observation =
+            clean::ai_scan_home(AiProvider::Codex, &home, &FlagCancelObserver::new()).unwrap();
+        let provider = &mut observation.providers[0];
+        provider.session_bounded = true;
+        for row in &mut provider.rows {
+            if row.relative_path == "cache/regen-a" {
+                row.content_sha256 = None;
+            } else if row.class == AiClass::Worktree {
+                row.disposition = AiDisposition::Candidate;
+                row.content_sha256 = Some("a".repeat(64));
+            }
+        }
+        let mut view = CleanAiView::new();
+        view.on_scan_result(CleanAiScanPayload {
+            observation: Some(observation),
+            error: None,
+        });
+        for category in [
+            AiCategory::Cache,
+            AiCategory::Sessions,
+            AiCategory::Worktrees,
+        ] {
+            view.set_category(category);
+            let ids = view.active_row_ids().to_vec();
+            view.select_matches(&ids, true);
+        }
+        assert_eq!(view.total_selected_count(), 1);
+        assert!(view.is_selected(&row_id_ending(&view, "cache/regen-b")));
+        cleanup(&home);
+    }
+
+    #[test]
     fn ai_sensitive_rows_stay_visible_and_refuse_selection() {
         let home = isolated_ai_review_home();
         let mut view = reviewed_view(&home);
@@ -1308,7 +1359,7 @@ mod tests {
 
         // Wrong digest and missing confirmation never reach the trash runner.
         let cancel = FlagCancelObserver::new();
-        let trash = IsolatedRenameTrash::new(home.clone());
+        let trash = RecordingAiTrash::new(home.clone());
         let mut wrong = format!("sha256:{}", "0".repeat(64));
         if wrong == start.digest {
             wrong = format!("sha256:{}", "1".repeat(64));
@@ -1326,16 +1377,28 @@ mod tests {
         }
         assert!(home.join("cache/regen-a/data.bin").is_file());
 
-        // The confirmed matching digest executes with the injected rename
-        // runner inside the isolated home.
+        // Validate the actual target set without moving even the synthetic input.
         let report = clean::ai_execute(&start.plan, &start.digest, true, &cancel, &trash)
             .expect("confirmed execute");
         assert_eq!(trash.call_count(), 2);
         assert_eq!(report.outcome, "succeeded");
         assert_eq!(report.moved.len(), 2);
         assert_eq!(report.bundle_ids.len(), 2);
-        assert!(!home.join("cache/regen-a").exists());
-        assert!(!home.join("cache/regen-b").exists());
+        assert_eq!(
+            trash.paths(),
+            [
+                PathBuf::from("cache/regen-a"),
+                PathBuf::from("cache/regen-b")
+            ]
+        );
+        assert_eq!(
+            fs::read(home.join("cache/regen-a/data.bin")).unwrap(),
+            b"cache-bytes-a"
+        );
+        assert_eq!(
+            fs::read(home.join("cache/regen-b/data.bin")).unwrap(),
+            b"cache-bytes-b"
+        );
         for (relative, bytes) in sensitive_planted() {
             assert_eq!(
                 fs::read(home.join(relative)).expect("sensitive file must survive execute"),

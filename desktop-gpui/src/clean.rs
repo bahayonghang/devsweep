@@ -348,7 +348,7 @@ pub fn ai_execute_production(
 }
 
 #[cfg(test)]
-pub(crate) use tests::{IsolatedRenameTrash, cleanup, isolated_pytest_project};
+pub(crate) use tests::{RecordingAiTrash, cleanup, isolated_pytest_project};
 
 #[cfg(test)]
 mod tests {
@@ -375,74 +375,56 @@ mod tests {
     use crate::shell::{CleanOutcomeNotice, Mode, Session};
     use crate::view::panel_lines;
 
-    pub(crate) struct IsolatedRenameTrash {
+    pub(crate) struct RecordingAiTrash {
         home: PathBuf,
-        calls: AtomicU64,
+        paths: std::sync::Mutex<Vec<PathBuf>>,
+        wait: Option<(
+            std::sync::mpsc::Sender<()>,
+            std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        )>,
     }
 
-    impl IsolatedRenameTrash {
-        pub(crate) fn new(home: impl Into<PathBuf>) -> Self {
-            let home = home.into();
-            assert!(
-                home.file_name()
-                    .and_then(|value| value.to_str())
-                    .is_some_and(|value| value.starts_with("devsweep-gpui-c11-")),
-                "refusing a trash runner outside the temp prefix"
-            );
+    impl RecordingAiTrash {
+        pub(crate) fn new(home: PathBuf) -> Self {
+            require_isolated_home(&home).unwrap();
             Self {
-                home,
-                calls: AtomicU64::new(0),
+                home: home.canonicalize().unwrap(),
+                paths: Default::default(),
+                wait: None,
             }
         }
 
-        pub(crate) fn call_count(&self) -> u64 {
-            self.calls.load(Ordering::SeqCst)
+        pub(crate) fn pause(
+            mut self,
+            started: std::sync::mpsc::Sender<()>,
+            release: std::sync::mpsc::Receiver<()>,
+        ) -> Self {
+            self.wait = Some((started, std::sync::Mutex::new(release)));
+            self
+        }
+
+        pub(crate) fn call_count(&self) -> usize {
+            self.paths.lock().unwrap().len()
+        }
+
+        pub(crate) fn paths(&self) -> Vec<PathBuf> {
+            self.paths.lock().unwrap().clone()
         }
     }
 
-    impl TrashRunner for IsolatedRenameTrash {
+    impl TrashRunner for RecordingAiTrash {
         fn move_to_trash(&self, path: &Path) -> anyhow::Result<()> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            if !path_is_inside_temp_home(path, &self.home) {
-                anyhow::bail!("refusing a trash path outside the temp home");
+            let path = path.canonicalize()?;
+            let relative = path.strip_prefix(&self.home)?;
+            self.paths.lock().unwrap().push(relative.to_owned());
+            if let Some((started, release)) = &self.wait {
+                started.send(())?;
+                release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5))?;
             }
-            let name = path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .ok_or_else(|| anyhow::anyhow!("trash path is missing a file name"))?;
-            let dest = path.with_file_name(format!("{name}.trashed-by-test"));
-            if !path_is_inside_temp_home(&dest, &self.home) {
-                anyhow::bail!("refusing a trash destination outside the temp home");
-            }
-            fs::rename(path, dest)?;
             Ok(())
-        }
-    }
-
-    fn path_is_inside_temp_home(path: &Path, home: &Path) -> bool {
-        let isolated = home
-            .file_name()
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| value.starts_with("devsweep-gpui-c11-"));
-        if !isolated {
-            return false;
-        }
-        if path.starts_with(home) {
-            return true;
-        }
-        // The trash destination does not exist yet, so canonicalizing the
-        // whole path fails. Resolve the canonical parent and keep the final
-        // name, which is what `fs::rename` will address.
-        let canonical = |value: &Path| -> Option<PathBuf> {
-            if let Ok(resolved) = fs::canonicalize(value) {
-                return Some(resolved);
-            }
-            let parent = fs::canonicalize(value.parent()?).ok()?;
-            Some(parent.join(value.file_name()?))
-        };
-        match (canonical(path), canonical(home)) {
-            (Some(path), Some(home)) => path.starts_with(home),
-            _ => false,
         }
     }
 
@@ -908,7 +890,7 @@ mod tests {
         let gpui_preview = ai_preview_digest(&plan).expect("GPUI AI preview");
         assert_eq!(gpui_preview.digest, preview.digest);
 
-        let trash = IsolatedRenameTrash::new(PathBuf::from(&plan.home));
+        let trash = RecordingAiTrash::new(PathBuf::from(&plan.home));
         let wrong_digest = format!("sha256:{}", "0".repeat(64));
         assert_ne!(wrong_digest, preview.digest);
         ai_execute(&plan, &wrong_digest, true, &cancel, &trash)
@@ -931,10 +913,8 @@ mod tests {
             .expect("confirmed matching digest");
         assert_eq!(report.outcome, "succeeded");
         assert_eq!(trash.call_count(), 1);
-        assert!(
-            !regen.exists(),
-            "confirmed execute must move the original regen path"
-        );
+        assert_eq!(trash.paths(), [PathBuf::from("cache/regen-a")]);
+        assert_eq!(fs::read(&regen_file).unwrap(), original);
         assert_eq!(report.bundle_ids.len(), 1);
         let payload = home
             .join(".devsweep-recovery")

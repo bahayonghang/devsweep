@@ -1727,6 +1727,11 @@ impl ShellView {
                                         copy::clean_cancel_action(locale),
                                         ButtonKind::Secondary,
                                     )
+                                    .accessibility_id("clean-ai-cancel")
+                                    .on_a11y_action(
+                                        gpui::AccessibleAction::Click,
+                                        on_view_a11y(cx, Self::clean_cancel),
+                                    )
                                     .on_click(cx.listener(|this, _, _, cx| this.clean_cancel(cx))),
                                 ),
                         )
@@ -2143,43 +2148,48 @@ impl ShellView {
             let bundle_id = bundle.id.clone();
             let accessible_id = bundle.id.clone();
             list = list.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(ui::SPACE_1)
-                    .px(ui::SPACE_2)
-                    .py(ui::SPACE_1)
-                    .rounded(ui::RADIUS_ITEM)
-                    .bg(t.well.color())
-                    .child(ui::icon("history", t.muted))
-                    .child(ui::two_line(
+                self.reveal_section(
+                    div().id(SharedString::from(format!("clean-ai-bundle-{bundle_id}"))),
+                    cx,
+                )
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(ui::SPACE_1)
+                .px(ui::SPACE_2)
+                .py(ui::SPACE_1)
+                .rounded(ui::RADIUS_ITEM)
+                .bg(t.well.color())
+                .child(ui::icon("history", t.muted))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(bundle.relative_path.clone())
+                        .child(ui::muted(t, bundle.id.clone())),
+                )
+                .child(
+                    ui::button(
                         t,
-                        bundle.relative_path.clone(),
-                        bundle.id.clone(),
-                    ))
-                    .child(
-                        ui::button(
-                            t,
-                            ElementId::Name(SharedString::from(format!(
-                                "clean-ai-restore-{bundle_id}"
-                            ))),
-                            copy::clean_ai_restore_action(locale),
-                            ButtonKind::Secondary,
-                        )
-                        .accessibility_id(SharedString::from(format!(
+                        ElementId::Name(SharedString::from(format!(
                             "clean-ai-restore-{bundle_id}"
-                        )))
-                        .on_a11y_action(
-                            gpui::AccessibleAction::Click,
-                            on_view_a11y(cx, move |this, cx| {
-                                this.clean_ai_restore(accessible_id.clone(), cx)
-                            }),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.clean_ai_restore(bundle_id.clone(), cx)
-                        })),
-                    ),
+                        ))),
+                        copy::clean_ai_restore_action(locale),
+                        ButtonKind::Secondary,
+                    )
+                    .accessibility_id(SharedString::from(format!("clean-ai-restore-{bundle_id}")))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, move |this, cx| {
+                            this.clean_ai_restore(accessible_id.clone(), cx)
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.clean_ai_restore(bundle_id.clone(), cx)
+                    })),
+                ),
             );
         }
         if let Some(plan) = view.planned_restore()
@@ -2206,7 +2216,12 @@ impl ShellView {
             .p(ui::SPACE_3)
             .gap(ui::SPACE_2)
             .child(
-                ui::card_header(t, copy::clean_ai_recovery_title(locale)).child(
+                self.reveal_section(
+                    ui::card_header(t, copy::clean_ai_recovery_title(locale))
+                        .id("clean-ai-recovery"),
+                    cx,
+                )
+                .child(
                     ui::icon_button(
                         t,
                         "clean-ai-recovery-refresh",

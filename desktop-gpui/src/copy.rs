@@ -1203,6 +1203,14 @@ pub fn clean_ai_row_unsupported(locale: Locale) -> &'static str {
 pub fn clean_ai_reason(locale: Locale, reason: &str) -> String {
     let mapped = match (locale, reason) {
         (_, "selectable") => clean_ai_row_selectable(locale),
+        (_, "deletion_policy") => pick(
+            locale,
+            "Git worktrees cannot be moved safely",
+            "无法安全移出 Git 工作树",
+        ),
+        (_, "incomplete_observation") => {
+            pick(locale, "Session list is incomplete", "会话列表不完整")
+        }
         (_, "protected") => clean_ai_row_protected(locale),
         (_, "unsupported_version") => clean_ai_row_unsupported(locale),
         (Locale::En, "not_regen") => "not a regenerable cache",
