@@ -201,8 +201,7 @@ impl ShellView {
 
     fn clean_edit_folders(&mut self, cx: &mut Context<Self>) {
         self.session.clean_edit_folders();
-        self.clean_page_scroll
-            .set_offset(gpui::point(px(0.), px(0.)));
+        self.paging.page.set_offset(gpui::point(px(0.), px(0.)));
         cx.notify();
     }
 
@@ -290,8 +289,8 @@ impl ShellView {
         } else {
             self.clean_setup_actions(t, cx)
         };
-        setup = setup
-            .child(self.reveal_clean_section(div().id("clean-setup-actions").child(actions), cx));
+        setup =
+            setup.child(self.reveal_section(div().id("clean-setup-actions").child(actions), cx));
         if workbench.prompt() == CleanLandingPrompt::RootRequired
             && !workbench.suggestions().is_empty()
         {
