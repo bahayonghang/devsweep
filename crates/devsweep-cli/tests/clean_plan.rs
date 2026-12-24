@@ -178,6 +178,151 @@ fn require_partial_health(root: &Path, report: Value) {
     reject_observation(root, &envelope);
 }
 
+fn review_error(root: &Path, code: &str, english: &str, chinese: &str) {
+    let review = |args: &[&str]| {
+        let output = devsweep(root)
+            .args(["clean", "review", "--observation", "scan.json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(6), "{output:?}");
+        output
+    };
+    for (language, expected) in [("zh-CN", chinese), ("en", english)] {
+        let output = review(&["--language", language]);
+        assert!(output.stdout.is_empty());
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(text.starts_with(&format!("{code}: ")), "{text}");
+        assert!(text.contains(expected), "{text}");
+        assert_eq!(text.lines().count(), 1, "{text:?}");
+        assert!(!text.contains(['\x1b', '\u{202e}']), "{text:?}");
+    }
+
+    let output = review(&["--format", "json"]);
+    assert!(output.stderr.is_empty());
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["command"], "clean.review");
+    assert_eq!(envelope["outcome"], "failed");
+    assert_eq!(envelope["error"], json!({"code": code, "message": null}));
+}
+
+#[test]
+fn clean_review_localizes_report_read_structure_and_version_errors() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    let path = root.join("scan.json");
+    review_error(
+        root,
+        "observation_read_failed",
+        "failed to read scan.json",
+        "无法读取扫描报告 scan.json",
+    );
+
+    for (input, english, chinese) in [
+        (
+            "[]",
+            "expected a scan report or a clean.scan V1 object",
+            "需要扫描报告或 clean.scan V1 对象",
+        ),
+        (
+            "{",
+            "expected a scan report or a clean.scan V1 object",
+            "需要扫描报告或 clean.scan V1 对象",
+        ),
+        (
+            "{\n\"command\":}",
+            "invalid JSON at line 2",
+            "第 2 行第 11 列的 JSON 语法有误",
+        ),
+        (
+            "{\"command\":false}",
+            "invalid scan report structure at line 1",
+            "第 1 行第 16 列的扫描报告结构有误",
+        ),
+    ] {
+        fs::write(&path, input).unwrap();
+        review_error(root, "invalid_observation", english, chinese);
+    }
+
+    for (pointer, english, chinese) in [
+        (
+            "/schema_version",
+            "expected a matching clean.scan V1 envelope",
+            "需要与报告状态一致的 clean.scan V1 信封",
+        ),
+        (
+            "/data/version",
+            "unsupported scan report version 99",
+            "不支持扫描报告版本 99",
+        ),
+    ] {
+        let mut envelope = scan(root);
+        *envelope.pointer_mut(pointer).unwrap() = json!(99);
+        fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        review_error(root, "invalid_observation", english, chinese);
+    }
+
+    let mut envelope = scan(root);
+    envelope["data"]["plan"]["version"] = json!(99);
+    fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+    review_error(
+        root,
+        "invalid_plan",
+        "unsupported cleanup plan version 99; re-run `devsweep clean scan` and `devsweep clean plan`",
+        "不支持清理计划版本 99。请重新运行 `devsweep clean scan` 和 `devsweep clean plan`",
+    );
+}
+
+#[test]
+fn clean_review_localizes_report_consistency_errors() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    let mut data = json!(report(root, 2));
+    let save = |value: &Value| {
+        fs::write(root.join("scan.json"), serde_json::to_vec(value).unwrap()).unwrap();
+    };
+    data["plan"]["targets"][1]["id"] = json!(" \t");
+    save(&data);
+    review_error(
+        root,
+        "invalid_observation",
+        "cleanup target id must not be empty",
+        "清理目标 ID 不能为空",
+    );
+
+    for target in data["plan"]["targets"].as_array_mut().unwrap() {
+        target["id"] = json!("cache\n\x1b\u{202e}{id}");
+    }
+    save(&data);
+    review_error(
+        root,
+        "ambiguous_target",
+        r"multiple observations for cleanup target: cache\u{a}\u{1b}\u{202e}{id}",
+        r"清理目标 ID 重复：cache\u{a}\u{1b}\u{202e}{id}",
+    );
+
+    let mut plan = report(root, 2).plan;
+    plan.targets[1].size_complete = false;
+    let mut incomplete = json!(ScanReport::new(plan, ScanHealth::complete()));
+    incomplete["health"]["completeness"] = json!("complete");
+    save(&incomplete);
+    review_error(
+        root,
+        "invalid_observation",
+        "complete scan contains incomplete measurements or diagnostics",
+        "扫描标记为完整，但存在未完成的测量或诊断记录",
+    );
+
+    incomplete["health"]["totals"]["verified_bytes"] = json!(42);
+    save(&incomplete);
+    review_error(
+        root,
+        "invalid_observation",
+        "scan totals do not match target measurements",
+        "扫描容量汇总与目标测量结果不一致",
+    );
+}
+
 #[test]
 fn plan_and_review_preserve_nonblank_ids_and_reject_blank_unselected_ids() {
     let fixture = TempDir::new().unwrap();
