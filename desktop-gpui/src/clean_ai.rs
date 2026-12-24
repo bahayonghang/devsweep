@@ -713,7 +713,7 @@ impl CleanAiView {
     pub fn on_execute_result(&mut self, payload: CleanAiExecutePayload) {
         self.preview = None;
         self.execution = None;
-        let mut notice = payload
+        let notice = payload
             .report
             .as_ref()
             .and_then(CleanOutcomeNotice::from_ai_execute_report)
@@ -722,10 +722,8 @@ impl CleanAiView {
                     .error
                     .as_ref()
                     .and_then(CleanOutcomeNotice::from_ai_error)
-            });
-        if payload.canceled && notice != Some(CleanOutcomeNotice::TrashReported) {
-            notice = Some(CleanOutcomeNotice::Canceled);
-        }
+            })
+            .or(payload.canceled.then_some(CleanOutcomeNotice::Canceled));
         self.failure_detail = payload
             .error
             .as_ref()
@@ -822,7 +820,16 @@ impl CleanAiView {
     /// Truthful history entry for the last terminal execution, if any.
     pub fn history_entry(&self, locale: Locale) -> Option<String> {
         let (moved, bundles) = self.execution?;
-        Some(copy::history_clean_ai_executed(locale, moved, bundles))
+        let mut entry = copy::history_clean_ai_executed(locale, moved, bundles);
+        let qualification = match self.notice() {
+            Some(CleanOutcomeNotice::UnknownAfterDispatch) => copy::clean_outcome_unknown(locale),
+            Some(CleanOutcomeNotice::Mixed) => copy::clean_outcome_mixed(locale),
+            Some(CleanOutcomeNotice::Failed) => copy::clean_outcome_failed(locale),
+            _ => return Some(entry),
+        };
+        entry.push(' ');
+        entry.push_str(qualification);
+        Some(entry)
     }
 
     /// Whether one row id matches the user-visible search text.
@@ -1236,6 +1243,54 @@ mod tests {
         assert!(entry.contains("2 targets moved"), "{entry}");
         assert!(!entry.to_ascii_lowercase().contains("succeeded"), "{entry}");
         cleanup(&home);
+    }
+
+    #[test]
+    fn ai_terminal_evidence_survives_a_late_cancel_request() {
+        use CleanOutcomeNotice::{Failed, Mixed, TrashReported, UnknownAfterDispatch};
+
+        let mut view = CleanAiView::new();
+        let unknown_code = Some("unknown_after_dispatch");
+        for (outcome, code, expected) in [
+            ("unknown", unknown_code, UnknownAfterDispatch),
+            ("unknown", None, UnknownAfterDispatch),
+            ("failed", unknown_code, UnknownAfterDispatch),
+            ("partial", Some("partial_execution"), Mixed),
+            ("failed", Some("move_failed"), Failed),
+            ("succeeded", None, TrashReported),
+        ] {
+            for canceled in [false, true] {
+                view.on_execute_result(CleanAiExecutePayload {
+                    report: Some(AiExecuteReportV1 {
+                        schema: "devsweep.ai.execute.v1".into(),
+                        version: 1,
+                        outcome: outcome.into(),
+                        bundle_ids: vec![RECOVERY_BUNDLE_ID.into()],
+                        moved: vec!["target-1".into()],
+                        code: code.map(str::to_owned),
+                    }),
+                    error: None,
+                    canceled,
+                });
+                assert_eq!(view.notice(), Some(expected), "{outcome} {canceled}");
+                let entry = view.history_entry(Locale::En).unwrap();
+                assert!(entry.contains("1 targets moved"));
+                if expected == UnknownAfterDispatch {
+                    assert!(entry.contains("unknown after dispatch"), "{entry}");
+                }
+            }
+        }
+
+        view.on_execute_result(CleanAiExecutePayload {
+            report: None,
+            error: Some(AiError {
+                exit: devsweep_core::ai::AiExit::Failed,
+                code: "unknown_after_dispatch",
+                message: "move outcome unavailable".into(),
+            }),
+            canceled: true,
+        });
+        assert_eq!(view.notice(), Some(UnknownAfterDispatch));
     }
 
     #[test]

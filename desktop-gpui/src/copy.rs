@@ -361,6 +361,10 @@ pub fn clean_outcome_failed(locale: Locale) -> &'static str {
     }
 }
 
+pub fn clean_outcome_unknown(locale: Locale) -> &'static str {
+    pick(locale, "Result unknown after dispatch.", "派发后结果未知。")
+}
+
 pub fn clean_outcome_canceled(locale: Locale) -> &'static str {
     match locale {
         Locale::En => "The clean was canceled.",

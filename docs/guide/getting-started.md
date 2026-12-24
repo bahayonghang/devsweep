@@ -128,5 +128,9 @@ use **Refresh**. Missing icons do not prevent you from reading the list. After
 For a change, “still waiting” does not mean cancellation. DevSweep keeps the
 action locked until the worker finishes and never retries it automatically. If
 the result is unknown after dispatch, check History and the affected files or
-application before deciding whether to start a new review. Entries marked
-**This session** are not persisted audit records.
+application before deciding whether to start a new review.
+
+If you switch pages during a software update, check **History** for the result
+of each package. **This session** keeps the last 20 receipts. A batch counts
+as one receipt, regardless of how many packages it contains. These entries
+are not persisted audit records.

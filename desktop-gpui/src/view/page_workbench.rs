@@ -5,6 +5,28 @@ use super::*;
 use crate::software_review::{SoftwareFilter, SoftwareSize, SoftwareSort};
 use crate::workbench::SoftwareSegment;
 
+pub(super) fn software_status(session: &Session, loading: bool) -> String {
+    let locale = session.locale();
+    let review = session.software_review();
+    if loading || (review.item_count() == 0 && !review.lines().is_empty()) {
+        review
+            .lines()
+            .iter()
+            .map(|line| copy::software_review_line(locale, line))
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else if review.item_count() > 0 {
+        let visible = session.shell().window_row_count(Mode::Software);
+        let total = review.item_count();
+        match locale {
+            copy::Locale::En => format!("{visible} of {total}"),
+            copy::Locale::ZhCn => format!("{visible} / {total} 项"),
+        }
+    } else {
+        copy::software_empty_status(locale).to_string()
+    }
+}
+
 impl ShellView {
     pub(super) fn software_page(
         &mut self,
@@ -76,37 +98,8 @@ impl ShellView {
                 }),
             )
         });
-        let review = self.session.software_review();
-        let status = if loading || (review.item_count() == 0 && !review.lines().is_empty()) {
-            Some(
-                review
-                    .lines()
-                    .iter()
-                    .map(|line| copy::software_review_line(locale, line))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            )
-        } else if review.item_count() > 0 {
-            Some(match locale {
-                copy::Locale::En => {
-                    format!(
-                        "{} of {}",
-                        self.session.shell().window_row_count(Mode::Software),
-                        review.item_count()
-                    )
-                }
-                copy::Locale::ZhCn => {
-                    format!(
-                        "{} / {} 项",
-                        self.session.shell().window_row_count(Mode::Software),
-                        review.item_count()
-                    )
-                }
-            })
-        } else {
-            Some(copy::software_empty_status(locale).to_string())
-        };
-        let bar = page_bar(t, status, None, vec![ui::any(refresh)]);
+        let status = software_status(&self.session, loading);
+        let bar = page_bar(t, Some(status), None, vec![ui::any(refresh)]);
         let mut page = div()
             .flex()
             .flex_col()

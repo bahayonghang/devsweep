@@ -179,7 +179,7 @@ impl Fault {
 
 impl Session {
     #[cfg(test)]
-    pub(super) fn refuse_worker_start(&mut self) {
+    pub(crate) fn refuse_worker_start(&mut self) {
         self.workers.spawn = Some(Box::new(|_, _| Err(std::io::ErrorKind::WouldBlock.into())));
     }
 
@@ -452,7 +452,7 @@ impl Session {
                         "Clean"
                     };
                     self.shell
-                        .push_history(format!("{domain} #{generation}: {message}"));
+                        .push_history(vec![format!("{domain} #{generation}: {message}")]);
                 }
                 let notice = match fault {
                     Fault::NotStarted => CleanOutcomeNotice::NotStarted,

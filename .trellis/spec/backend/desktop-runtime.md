@@ -76,6 +76,12 @@ of successful dispatch. They must never acquire execution authority.
   returned per-item outcomes, mark an interrupted dispatch unknown, and do not
   submit remaining items or retry. Preserve late session receipts separately
   from the fixed audit stores. Neither grants authority to execute again.
+  Retain the latest 20 session receipts by operation, keeping each batch's
+  rows in dispatch order. A cancellation request must not replace a returned
+  AI result, including partial progress or an unknown move after dispatch.
+- Give the page status a stable accessibility ID and an explicit name matching
+  its visible status and figure. An inventory start failure must be distinct
+  from an empty list, and Refresh must replace the failure on the same page.
 - Run one poll only while workers remain. Notify on progress, a wait-state
   transition or an applied terminal. On teardown request read cancellation and
   join all owned handles. Cover start refusal, panic, deadline and reordered

@@ -1577,6 +1577,22 @@ fn page_bar_on_field(
     page_bar_styled(t, status, figure, actions, true)
 }
 
+fn page_status_access<T: gpui::StatefulInteractiveElement>(
+    node: T,
+    status: Option<&SharedString>,
+    figure: Option<&SharedString>,
+) -> T {
+    // UIA does not derive the status name from the painted child text.
+    let name = match (status, figure) {
+        (Some(status), Some(figure)) => format!("{status} {figure}").into(),
+        (Some(text), None) | (None, Some(text)) => text.clone(),
+        (None, None) => return node,
+    };
+    node.role(gpui::Role::Status)
+        .accessibility_id("page-status")
+        .aria_label(name)
+}
+
 fn page_bar_styled(
     t: &Theme,
     status: Option<String>,
@@ -1584,8 +1600,9 @@ fn page_bar_styled(
     actions: Vec<gpui::AnyElement>,
     on_field: bool,
 ) -> gpui::AnyElement {
-    let status = status.filter(|status| !status.trim().is_empty());
-    let figure = figure.filter(|figure| !figure.trim().is_empty());
+    let text = |value: String| (!value.trim().is_empty()).then(|| SharedString::from(value));
+    let status = status.and_then(text);
+    let figure = figure.and_then(text);
     let lead = status.is_some() || figure.is_some();
     let has_actions = !actions.is_empty();
     div()
@@ -1596,9 +1613,7 @@ fn page_bar_styled(
         .gap(ui::SPACE_3)
         .when(lead, |row| {
             row.child(
-                div()
-                    .id("page-status")
-                    .role(gpui::Role::Status)
+                page_status_access(div().id("page-status"), status.as_ref(), figure.as_ref())
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -1959,9 +1974,7 @@ fn clean_outcome_line(locale: copy::Locale, notice: CleanOutcomeNotice) -> &'sta
         CleanOutcomeNotice::NotStarted => {
             copy::pick(locale, "The task did not start.", "任务未启动。")
         }
-        CleanOutcomeNotice::UnknownAfterDispatch => {
-            copy::pick(locale, "Result unknown after dispatch.", "派发后结果未知。")
-        }
+        CleanOutcomeNotice::UnknownAfterDispatch => copy::clean_outcome_unknown(locale),
         CleanOutcomeNotice::Canceled => copy::clean_outcome_canceled(locale),
         CleanOutcomeNotice::StalePreview => copy::clean_outcome_stale_preview(locale),
         CleanOutcomeNotice::ConfirmationRequired => {
@@ -3567,6 +3580,84 @@ mod tests {
             "second RowDown must mark row-b: {lines:?}"
         );
         assert_eq!(session.shell().mode(), Mode::Clean);
+    }
+
+    #[test]
+    fn software_status_announces_worker_start_failure_and_retry() {
+        use crate::shell::{BackgroundJob, JobResult};
+        use crate::software_review::SoftwareHostLoad;
+
+        // Observe what the production page hands to GPUI without opening a native window.
+        #[derive(Default)]
+        struct StatusNode {
+            interaction: gpui::Interactivity,
+            role: Option<gpui::Role>,
+            label: Option<SharedString>,
+            id: Option<SharedString>,
+        }
+        impl gpui::InteractiveElement for StatusNode {
+            fn interactivity(&mut self) -> &mut gpui::Interactivity {
+                &mut self.interaction
+            }
+        }
+        impl gpui::StatefulInteractiveElement for StatusNode {
+            fn role(mut self, role: gpui::Role) -> Self {
+                self.role = Some(role);
+                self
+            }
+            fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+                self.label = Some(label.into());
+                self
+            }
+            fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+                self.id = Some(id.into());
+                self
+            }
+        }
+
+        let announced = |session: &Session| {
+            let loading = session.software_review().loading() || session.host_action_busy();
+            let text = page_workbench::software_status(session, loading);
+            let node = page_status_access(StatusNode::default(), Some(&text.into()), None);
+            let name = node.label.expect("the status must have an accessible name");
+            assert_eq!(node.role, Some(gpui::Role::Status));
+            assert_eq!(node.id.as_deref(), Some("page-status"));
+            name
+        };
+        for (locale, failure, ready) in [
+            (
+                Locale::En,
+                "The task could not start. No action was dispatched.",
+                "1 of 1",
+            ),
+            (Locale::ZhCn, "任务未能启动，未派发操作。", "1 / 1 项"),
+        ] {
+            let mut session = Session::unbacked();
+            session.set_locale(locale);
+            session.enable_background_jobs();
+            session.show_mode(Mode::Software);
+            session.refuse_worker_start();
+            session.dispatch_queued();
+            assert_eq!(announced(&session).as_ref(), failure);
+            session.software_refresh();
+            assert_eq!(
+                announced(&session).as_ref(),
+                copy::software_loading(locale, "uninstall")
+            );
+            let retry = session.take_jobs().pop().unwrap();
+            let BackgroundJob::SoftwareHost { generation, .. } = retry else {
+                panic!("expected a software inventory retry")
+            };
+            let rows = serde_json::from_str(include_str!(
+                "../../crates/devsweep-core/tests/fixtures/software/inventory-evidence.json"
+            ))
+            .unwrap();
+            assert!(session.apply_job(JobResult::SoftwareHost {
+                generation,
+                load: Some(SoftwareHostLoad::Inventory(Ok(rows))),
+            }));
+            assert_eq!(announced(&session).as_ref(), ready);
+        }
     }
 
     #[test]

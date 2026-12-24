@@ -259,6 +259,7 @@ impl CleanOutcomeNotice {
             "stale_confirmation" => Some(Self::StalePreview),
             "confirmation_required" => Some(Self::ConfirmationRequired),
             "canceled" => Some(Self::Canceled),
+            "unknown_after_dispatch" => Some(Self::UnknownAfterDispatch),
             _ => match error.exit {
                 AiExit::Partial => Some(Self::Partial),
                 AiExit::Failed => Some(Self::Failed),
@@ -271,14 +272,18 @@ impl CleanOutcomeNotice {
     }
 
     /// Succeeded with a non-empty isolated `moved` list is trash reported.
-    /// Partial is mixed even when `moved` is non-empty. Failed and unknown are
-    /// failed. This is not a Recycle Bin claim and is never success copy.
+    /// Partial is mixed. Either unknown signal takes precedence over failure:
+    /// the disposition of the last dispatched move could not be verified.
     #[must_use]
     pub fn from_ai_execute_report(report: &AiExecuteReportV1) -> Option<Self> {
+        let dispatch_unknown = report.code.as_deref() == Some("unknown_after_dispatch");
+        if report.outcome == "unknown" || dispatch_unknown {
+            return Some(Self::UnknownAfterDispatch);
+        }
         match report.outcome.as_str() {
             "succeeded" if !report.moved.is_empty() => Some(Self::TrashReported),
             "partial" => Some(Self::Mixed),
-            "failed" | "unknown" => Some(Self::Failed),
+            "failed" => Some(Self::Failed),
             _ => None,
         }
     }
@@ -590,7 +595,7 @@ pub struct ShellState {
     menu_open: bool,
     menu_index: usize,
     memories: [ModeMemory; 5],
-    history: Vec<String>,
+    history: Vec<Vec<String>>,
     audit_rows: Vec<String>,
     history_store: HistoryStoreView,
     history_selection: Option<String>,
@@ -677,7 +682,7 @@ impl ShellState {
         self.memories[mode.index()].review
     }
 
-    pub fn history(&self) -> &[String] {
+    pub fn history(&self) -> &[Vec<String>] {
         &self.history
     }
 
@@ -691,12 +696,14 @@ impl ShellState {
     }
 
     pub(crate) fn history_rows(&self) -> Vec<String> {
-        let mut rows = Vec::with_capacity(self.history.len() + self.audit_rows.len());
+        let session_rows: usize = self.history.iter().map(Vec::len).sum();
+        let mut rows = Vec::with_capacity(session_rows + self.audit_rows.len());
         let prefix = crate::copy::pick(self.locale, "This session", "本次会话");
         rows.extend(
             self.history()
                 .iter()
                 .rev()
+                .flatten()
                 .map(|line| format!("{prefix}: {line}")),
         );
         if !rows.is_empty() {
@@ -1073,14 +1080,13 @@ impl ShellState {
         }
     }
 
-    /// Appends one truthful history entry, keeping only the newest entries.
-    pub fn push_history(&mut self, entry: impl Into<String>) {
+    /// Evict whole operations, never individual rows from a batch receipt.
+    fn push_history(&mut self, receipt: Vec<String>) {
         const HISTORY_CAP: usize = 20;
-        self.history.push(entry.into());
-        let overflow = self.history.len().saturating_sub(HISTORY_CAP);
-        if overflow > 0 {
-            self.history.drain(..overflow);
+        if self.history.len() == HISTORY_CAP {
+            self.history.remove(0);
         }
+        self.history.push(receipt);
     }
 
     pub(crate) fn reject_result(&mut self) {
@@ -1855,18 +1861,21 @@ impl Session {
                     self.apply_awake_status(failure.map_or(awake, Err));
                     self.awake_poll_request = self.awake_monitoring();
                 }
+                let locale = self.locale();
                 if self.host_review.generation != generation {
-                    for result in results {
-                        self.shell.push_history(format!(
-                            "#{} {}: {}",
-                            generation,
-                            result.intent.label(self.locale()),
-                            host_review::result_label(self.locale(), &result.code)
-                        ));
-                    }
+                    let receipt = results
+                        .into_iter()
+                        .map(|result| {
+                            format!(
+                                "#{generation} {}: {}",
+                                result.intent.label(locale),
+                                host_review::result_label(locale, &result.code)
+                            )
+                        })
+                        .collect();
+                    self.shell.push_history(receipt);
                     return false;
                 }
-                let locale = self.locale();
                 for result in &results {
                     self.software_review.apply_host_action(result, locale);
                 }
@@ -4963,7 +4972,7 @@ impl Session {
                     self.reset_clean_row_view();
                 }
                 if let Some(entry) = self.clean.history_entry(self.locale()) {
-                    self.shell.push_history(entry);
+                    self.shell.push_history(vec![entry]);
                 }
             }
             MailEvent::CleanAiScan { payload, .. } => {
@@ -4973,7 +4982,7 @@ impl Session {
             MailEvent::CleanAiExecute { payload, .. } => {
                 self.clean_ai.on_execute_result(payload);
                 if let Some(entry) = self.clean_ai.history_entry(self.locale()) {
-                    self.shell.push_history(entry);
+                    self.shell.push_history(vec![entry]);
                 }
             }
             MailEvent::CleanAiRecovery { payload, .. } => self.clean_ai.on_recovery_result(payload),

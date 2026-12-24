@@ -661,7 +661,7 @@ fn cancellation_after_dispatch_keeps_the_lock_until_the_obsolete_worker_terminal
     assert!(
         session
             .shell()
-            .history()
+            .history_rows()
             .iter()
             .any(|entry| entry.contains("updated"))
     );
@@ -669,11 +669,57 @@ fn cancellation_after_dispatch_keeps_the_lock_until_the_obsolete_worker_terminal
     assert!(
         session
             .shell()
-            .history()
+            .history_rows()
             .iter()
             .any(|entry| entry.contains("updated"))
     );
     assert!(session.host_preview(vec![update("b")]));
+}
+
+#[test]
+fn late_update_history_retains_and_evicts_whole_operations() {
+    let fake = Arc::new(FakeExecutor::default());
+    let mut session = Session::unbacked();
+    session.host_executor = Some(fake.clone());
+    let rows = (0..128)
+        .map(|i| {
+            let HostIntent::Update { mut row } = update(&format!("private-id-{i}")) else {
+                unreachable!()
+            };
+            row.name = format!("Package {i:03}");
+            row
+        })
+        .collect();
+    session.show_mode(Mode::Software);
+    assert!(session.host_preview(vec![HostIntent::UpdateBatch { rows }]));
+    apply_one(&mut session);
+    assert!(session.host_confirm(true));
+    let receipt = session.take_jobs().pop().unwrap().run();
+    session.show_mode(Mode::Clean);
+    assert!(!session.apply_job(receipt));
+    assert_eq!(session.shell().mode(), Mode::Clean);
+    assert!(session.host_review.results.is_empty());
+    assert!(!session.host_action_busy());
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
+
+    for newer in 0..=20 {
+        let history = session.shell().history_rows();
+        let batch: Vec<_> = history
+            .iter()
+            .filter(|row| row.contains("Package"))
+            .collect();
+        if newer == 20 {
+            assert!(batch.is_empty());
+            break;
+        }
+        assert_eq!(batch.len(), 128, "after {newer} newer operations");
+        assert!(batch[0].contains("Package 000") && batch[0].contains("updated"));
+        assert!(batch[127].contains("Package 127") && batch[127].contains("skipped"));
+        assert!(batch.iter().all(|row| !row.contains("private-id")));
+        session
+            .shell
+            .push_history(vec![format!("other operation {newer}")]);
+    }
 }
 
 #[test]

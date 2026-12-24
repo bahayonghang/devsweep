@@ -1661,7 +1661,10 @@ impl ShellView {
                 )
             }
             AiSubviewPhase::Failed | AiSubviewPhase::Completed => {
-                let (icon, title, tone) = if phase == AiSubviewPhase::Failed {
+                let unknown = view.notice() == Some(CleanOutcomeNotice::UnknownAfterDispatch);
+                let (icon, title, tone) = if unknown {
+                    ("alert", copy::clean_ai_title(locale), t.warning)
+                } else if phase == AiSubviewPhase::Failed {
                     ("alert", copy::clean_ai_phase_failed(locale), t.danger)
                 } else {
                     (
