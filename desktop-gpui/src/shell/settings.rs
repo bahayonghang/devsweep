@@ -71,6 +71,8 @@ impl Save {
     }
 
     pub(super) fn write(self) -> Receipt {
+        #[cfg(test)]
+        delay_support_io();
         let mut receipt = Receipt::default();
         for patch in self.patches {
             match preferences::save_desktop_patch(&self.files, patch) {

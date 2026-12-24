@@ -2777,7 +2777,8 @@ pub fn run(session: Session) {
             };
             let (width, height) = preview_window_size().unwrap_or((1240.0, 820.0));
             #[cfg(all(windows, test))]
-            let (width, height) = if session.activation_release.is_some() {
+            let (width, height) = if session.activation_release.is_some() || session.support_fixture
+            {
                 match std::env::var("DEVSWEEP_CONFIRM_WINDOW").as_deref() {
                     Ok("720x560") => (720., 560.),
                     Ok("720x820") => (720., 820.),
@@ -2787,6 +2788,10 @@ pub fn run(session: Session) {
             } else {
                 (width, height)
             };
+            #[cfg(all(windows, test))]
+            let install_tray = !session.support_fixture;
+            #[cfg(all(windows, not(test)))]
+            let install_tray = true;
             let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
             let window = cx
                 .open_window(
@@ -2919,7 +2924,9 @@ pub fn run(session: Session) {
                 })
                 .expect("focus shell");
             #[cfg(windows)]
-            tray_panel::install(window, cx);
+            if install_tray {
+                tray_panel::install(window, cx);
+            }
         });
 }
 

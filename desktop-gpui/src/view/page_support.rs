@@ -353,6 +353,17 @@ impl ShellView {
 
     fn about_settings(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let locale = self.session.locale();
+        #[cfg(all(windows, test))]
+        if self.session.support_fixture {
+            return ui::any(ui::card(t).child(ui::muted(
+                t,
+                copy::pick(
+                    locale,
+                    "Isolated support fixture · external links disabled",
+                    "隔离支持场景 · 外部链接已禁用",
+                ),
+            )));
+        }
         ui::card(t)
             .gap(ui::SPACE_2)
             .child(ui::card_header(

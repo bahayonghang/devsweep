@@ -1270,6 +1270,8 @@ pub struct Session {
     close_blocked: bool,
     #[cfg(all(windows, test))]
     pub(crate) activation_release: Option<std::sync::mpsc::Sender<&'static str>>,
+    #[cfg(all(windows, test))]
+    pub(crate) support_fixture: bool,
     files: Option<PreferenceFiles>,
     draft: Draft,
     saves: settings::Saves,
@@ -1703,6 +1705,8 @@ impl Session {
             close_blocked: false,
             #[cfg(all(windows, test))]
             activation_release: None,
+            #[cfg(all(windows, test))]
+            support_fixture: false,
             files,
             draft: Draft {
                 close_to_tray: !loaded.desktop.close_behavior.is_exit(),
@@ -1797,6 +1801,10 @@ impl Session {
     /// folder nor shrink the set the user requested.
     fn check_scan_roots(&mut self) {
         self.root_check = None;
+        #[cfg(all(windows, test))]
+        if self.support_fixture {
+            return;
+        }
         if self.clean.native_fixture().is_some() {
             return;
         }
@@ -2140,6 +2148,16 @@ impl Session {
     }
 
     pub fn apply_key(&mut self, key: NavKey) {
+        #[cfg(all(windows, test))]
+        if self.support_fixture {
+            let before = self.shell.surface();
+            self.shell.apply_key(key);
+            if self.shell.surface() == Surface::Mode {
+                self.shell.open_surface(Surface::Settings);
+            }
+            self.note_history_opened(before);
+            return;
+        }
         if self.clean.native_fixture().is_some()
             && (self.shell.menu_open()
                 || matches!(
@@ -4039,6 +4057,10 @@ impl Session {
     }
 
     pub fn show_mode(&mut self, mode: Mode) {
+        #[cfg(all(windows, test))]
+        if self.support_fixture {
+            return;
+        }
         if self.clean.native_fixture().is_some() && mode != Mode::Clean {
             return;
         }
@@ -4094,6 +4116,11 @@ impl Session {
         self.diagnostics_failure = None;
         self.diagnostics = None;
         self.diagnostics_copied = false;
+        #[cfg(all(windows, test))]
+        if self.support_fixture {
+            self.diagnostics = Some(tests::support::doctor());
+            return;
+        }
         let generation = self.next_generation();
         self.diagnostics_job = Some(generation);
         self.jobs.push(BackgroundJob::Doctor {
@@ -5189,7 +5216,20 @@ fn analyze_choice_key(choice: &AnalyzeRootChoice) -> String {
 }
 
 #[cfg(test)]
+static SUPPORT_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+fn delay_support_io() {
+    let ms = SUPPORT_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    pub(super) mod support;
+
     use std::{
         env, fs,
         sync::{Arc, mpsc},
@@ -8642,7 +8682,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::create_dir(root.join("Temp")).unwrap();
         let result = std::process::Command::new(env::current_exe().unwrap())
-            .args([test, "--nocapture"])
+            .args([test, "--include-ignored", "--nocapture"])
             .env(KEY, &root)
             .env("APPDATA", root.join("Roaming"))
             .env("XDG_CONFIG_HOME", root.join("Roaming"))

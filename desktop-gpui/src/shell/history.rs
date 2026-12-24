@@ -16,6 +16,8 @@ pub struct Evidence {
 
 impl Evidence {
     pub(super) fn read(cancel: &FlagCancelObserver) -> Result<Self, Fault> {
+        #[cfg(test)]
+        delay_support_io();
         let mut list = HistoryListV1 {
             operations: Vec::new(),
             stores: Vec::new(),
