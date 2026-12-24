@@ -1046,7 +1046,8 @@ impl ShellView {
                     );
                 }
             }
-            canvas = canvas.child(tile);
+            canvas =
+                canvas.child(self.reveal_target(tile, paging::FocusTarget::AnalyzeTile(id), cx));
         }
         // Size-ranked list.
         let mut list = div()

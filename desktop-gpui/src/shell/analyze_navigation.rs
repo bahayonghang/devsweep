@@ -217,7 +217,9 @@ fn analyze_navigation_keeps_the_checked_set_across_folders_and_ranking() {
     assert_eq!(window.treemap()[0].id, 206);
     assert_eq!(window.board().list_selection(), Some(206));
     assert_eq!(window.board().recycle_ids(), [4, 61]);
+    assert_eq!(session.hidden_selection_count(), 2);
     session.analyze_show_largest(true);
+    assert_eq!(session.hidden_selection_count(), 0);
     let window = session.analyze_window().unwrap();
     assert_eq!(window.largest().matching_files, 104);
     assert_eq!(window.child_ids().len(), 100);
@@ -225,6 +227,11 @@ fn analyze_navigation_keeps_the_checked_set_across_folders_and_ranking() {
     session.analyze_show_largest(false);
     assert!(session.analyze_go_up());
     assert_eq!(session.shell().focused_row(Mode::Analyze), Some("1"));
+    assert_eq!(
+        session.hidden_selection_count(),
+        0,
+        "off-page is not outside the folder"
+    );
     let window = session.analyze_window().unwrap();
     assert_eq!(window.board().list_selection(), Some(1));
     assert_eq!(window.board().recycle_ids(), [4, 61]);

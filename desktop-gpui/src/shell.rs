@@ -4790,6 +4790,19 @@ impl Session {
                 .filter(|id| !id.contains(query))
                 .count(),
             Mode::Software => self.hidden_updates,
+            Mode::Analyze => self.analyze_window.as_ref().map_or(0, |window| {
+                let board = window.board();
+                let matching = if window.largest_active() {
+                    window
+                        .child_ids()
+                        .iter()
+                        .filter(|id| board.is_checked(**id))
+                        .count()
+                } else {
+                    board.checked_in_folder(window.parent_id())
+                };
+                board.checked_count() - matching
+            }),
             Mode::Optimize => self
                 .optimize_batch
                 .selected

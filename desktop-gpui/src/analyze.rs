@@ -29,13 +29,19 @@ impl NodeFace {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct CheckedSummary {
+    bytes: u64,
+    by_folder: HashMap<u32, usize>,
+}
+
 /// One Analyze detail board. Nodes are constructed in memory; this type does
 /// not walk a filesystem.
 #[derive(Clone, Debug)]
 pub struct AnalyzeBoard {
     snapshot: Arc<AnalyzeSnapshotV1>,
     sparse: HashMap<u32, usize>,
-    selected_bytes: OnceLock<u64>,
+    summary: OnceLock<CheckedSummary>,
     selection: Option<u32>,
     checked: BTreeSet<u32>,
     clean_ancestors: Arc<BTreeSet<u32>>,
@@ -63,7 +69,7 @@ impl AnalyzeBoard {
             clean_ancestors: Arc::new(clean_ancestors),
             snapshot,
             sparse,
-            selected_bytes: OnceLock::new(),
+            summary: OnceLock::new(),
             selection: None,
             checked: BTreeSet::new(),
             anchor: None,
@@ -148,7 +154,7 @@ impl AnalyzeBoard {
         if self.node(id).is_some() {
             self.selection = Some(id);
             self.anchor = Some(id);
-            self.selected_bytes.take();
+            self.summary.take();
             self.checked.clear();
             if self.eligible(id) {
                 self.checked.insert(id);
@@ -160,7 +166,7 @@ impl AnalyzeBoard {
         if self.eligible(id) {
             self.selection = Some(id);
             self.anchor = Some(id);
-            self.selected_bytes.take();
+            self.summary.take();
             if !self.checked.remove(&id) {
                 self.checked.insert(id);
             }
@@ -187,28 +193,41 @@ impl AnalyzeBoard {
         if self.checked == next {
             return false;
         }
-        self.selected_bytes.take();
+        self.summary.take();
         self.checked = next;
         true
     }
 
     /// Count overlapping directories once when displaying selected logical bytes.
     pub fn selected_bytes(&self) -> u64 {
-        *self.selected_bytes.get_or_init(|| {
-            self.checked
-                .iter()
-                .filter_map(|id| self.node(*id))
-                .filter(|node| {
-                    let mut parent = node.parent_id;
-                    while let Some(id) = parent {
-                        if self.checked.contains(&id) {
-                            return false;
-                        }
-                        parent = self.node(id).and_then(|ancestor| ancestor.parent_id);
+        self.checked_summary().bytes
+    }
+
+    pub fn checked_in_folder(&self, parent: u32) -> usize {
+        self.checked_summary()
+            .by_folder
+            .get(&parent)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn checked_summary(&self) -> &CheckedSummary {
+        self.summary.get_or_init(|| {
+            let mut summary = CheckedSummary::default();
+            'selection: for node in self.checked.iter().filter_map(|id| self.node(*id)) {
+                if let Some(parent) = node.parent_id {
+                    *summary.by_folder.entry(parent).or_default() += 1;
+                }
+                let mut parent = node.parent_id;
+                while let Some(id) = parent {
+                    if self.checked.contains(&id) {
+                        continue 'selection;
                     }
-                    true
-                })
-                .fold(0u64, |sum, node| sum.saturating_add(node.bytes))
+                    parent = self.node(id).and_then(|ancestor| ancestor.parent_id);
+                }
+                summary.bytes = summary.bytes.saturating_add(node.bytes);
+            }
+            summary
         })
     }
 
