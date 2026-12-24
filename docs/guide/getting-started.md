@@ -102,3 +102,14 @@ just gpui-dev
 ```
 
 `just gpui-dev` starts the GPUI desktop window from the repository root.
+
+After previewing a change, check the target and click the button that names
+the action, such as **Confirm move to Recycle Bin**. You can also Tab to that
+button and press Enter or Space, or invoke it with a screen reader. Enter in a
+search field or on a list row does not confirm a change. If you change the
+selection, preview it again.
+
+While a change is running, wait for its result before closing the window or
+choosing **Exit** in the tray. Canceling does not undo work already started.
+When no change is running, closing the window exits by default. If you chose
+to stay in the tray, the window hides instead, provided the tray is available.
