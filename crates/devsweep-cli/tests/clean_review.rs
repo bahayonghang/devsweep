@@ -250,6 +250,52 @@ fn human_review_explains_scope_evidence_and_warnings_without_command_text() {
 }
 
 #[test]
+fn review_keeps_cache_paths_without_echoing_discovery_commands() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    let mut report = mixed_report(root);
+    let store = root.join("pnpm-store");
+    let legacy = root.join("old-store");
+    report["plan"]["targets"][5]["evidence"] = json!([
+        {"type":"known_cache_dir","source":"pnpm store path","path":store},
+        {"type":"known_cache_dir","source":"legacy-probe --print-cache","path":legacy}
+    ]);
+    fs::write(root.join("scan.json"), report.to_string()).unwrap();
+
+    let page = review(root, &["--offset", "5", "--limit", "1"], 5);
+    let row = &page["data"]["rows"][0];
+    assert_eq!(row["id"], "cache-5");
+    assert_eq!(
+        row["evidence"],
+        json!([
+            {"type":"known_cache_dir","path":store},
+            {"type":"known_cache_dir","path":legacy}
+        ])
+    );
+    for (language, label) in [("en", "Known cache"), ("zh-CN", "已知缓存")] {
+        let result = run(
+            root,
+            &[
+                "clean",
+                "review",
+                "--observation",
+                "scan.json",
+                "--language",
+                language,
+            ],
+            5,
+        );
+        let text = String::from_utf8(result.stdout).unwrap();
+        for expected in [label, store.to_str().unwrap(), legacy.to_str().unwrap()] {
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+        for command in ["pnpm store path", "legacy-probe"] {
+            assert!(!text.contains(command), "{command}: {text}");
+        }
+    }
+}
+
+#[test]
 fn review_reads_a_moved_projects_scan_but_cannot_be_reused_as_authority() {
     let fixture = TempDir::new().unwrap();
     let root = fixture.path();

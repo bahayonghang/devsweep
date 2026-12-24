@@ -271,14 +271,41 @@ fn load_scan_report(path: &Path) -> Result<ScanReport, ApplicationError> {
             format!("failed to read {}: {error}", path.display()),
         )
     })?;
-    // Decode envelope data directly into the closed core DTO. Only a top-level
-    // report version identifies a bare report; never retry a rejected envelope.
+    // Serde also accepts positional arrays for structs. Require an object for
+    // the embedded report before handing its fields to the closed core DTO.
+    fn report_object<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<ScanReport, D::Error> {
+        struct Report;
+        impl<'de> serde::de::Visitor<'de> for Report {
+            type Value = ScanReport;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a scan report object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                serde::Deserialize::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        deserializer.deserialize_map(Report)
+    }
+
     #[derive(serde::Deserialize)]
-    struct Document {
-        version: Option<u32>,
-        schema_version: Option<u32>,
-        command: Option<String>,
-        data: Option<ScanReport>,
+    #[serde(deny_unknown_fields)]
+    struct Envelope {
+        schema_version: u32,
+        command: String,
+        outcome: String,
+        #[serde(deserialize_with = "report_object")]
+        data: ScanReport,
+        #[serde(rename = "warnings")]
+        _warnings: Vec<String>,
+        #[serde(rename = "error")]
+        _error: (),
     }
 
     let invalid = |detail: &str| {
@@ -288,20 +315,37 @@ fn load_scan_report(path: &Path) -> Result<ScanReport, ApplicationError> {
         )
     };
     let decode_error = |error: serde_json::Error| invalid(&error.to_string());
-    let document: Document = serde_json::from_slice(&bytes).map_err(decode_error)?;
-    let report = match (
-        document.version,
-        document.schema_version,
-        document.command.as_deref(),
-        document.data,
-    ) {
-        (Some(_), None, None, None) => serde_json::from_slice(&bytes).map_err(decode_error)?,
-        (None, Some(1), Some("clean.scan"), Some(report)) => report,
-        _ => {
-            return Err(invalid(
-                "expected a scan report or a clean.scan V1 envelope",
-            ));
+    // The two closed objects have disjoint keys. Peek only at the first key,
+    // then decode the entire document once, without retrying the other format.
+    #[derive(serde::Deserialize)]
+    #[serde(field_identifier)]
+    enum FirstKey {
+        #[serde(rename = "version", alias = "plan", alias = "health")]
+        Report,
+        #[serde(other)]
+        Envelope,
+    }
+    let Some(fields) = bytes.trim_ascii_start().strip_prefix(b"{") else {
+        return Err(invalid("expected a scan report or a clean.scan V1 object"));
+    };
+    let mut header = serde_json::Deserializer::from_slice(fields);
+    let first: FirstKey = serde::Deserialize::deserialize(&mut header).map_err(decode_error)?;
+    let report = if matches!(first, FirstKey::Report) {
+        serde_json::from_slice(&bytes).map_err(decode_error)?
+    } else {
+        let envelope: Envelope = serde_json::from_slice(&bytes).map_err(decode_error)?;
+        let expected = if envelope.data.health.is_complete() {
+            "succeeded"
+        } else {
+            "partial"
+        };
+        if envelope.schema_version != 1
+            || envelope.command != "clean.scan"
+            || envelope.outcome != expected
+        {
+            return Err(invalid("expected a matching clean.scan V1 envelope"));
         }
+        envelope.data
     };
     if !report.has_supported_version() {
         return Err(invalid(&format!(
