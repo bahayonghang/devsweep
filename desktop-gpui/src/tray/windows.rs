@@ -340,10 +340,10 @@ pub(crate) fn restore(window: &gpui::Window) {
     }
 }
 
-// GetWindowRect and rcWork are physical desktop coordinates in this
-// per-monitor-aware process. Re-read dimensions after crossing a DPI boundary.
-pub(crate) fn place_panel(window: &gpui::Window, anchor: POINT) {
-    let Some(hwnd) = window_hwnd(window) else {
+// SetWindowPos can synchronously reenter GPUI on WM_DPICHANGED. Resolve the
+// still-live panel on the UI thread and release the App borrow before moving it.
+pub(crate) fn place_panel(panel: gpui::AnyWindowHandle, anchor: POINT, cx: &mut gpui::AsyncApp) {
+    let Ok(Some(hwnd)) = panel.update(cx, |_, window, _| window_hwnd(window)) else {
         return;
     };
     let monitor = unsafe { MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST) };
@@ -355,6 +355,7 @@ pub(crate) fn place_panel(window: &gpui::Window, anchor: POINT) {
         return;
     }
     let work = info.rcWork;
+    // Crossing displays can synchronously change the panel's physical size.
     for _ in 0..2 {
         let mut rect = RECT::default();
         if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
