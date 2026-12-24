@@ -1164,6 +1164,62 @@ mod tests {
         session.status_replay_report();
     }
     #[test]
+    fn status_replay_routes_only_visible_updates_over_forty_polls() {
+        use crate::shell::StatusRefresh;
+        for (scene, main, tray, paused, ticking, expected) in [
+            ("live", true, false, false, true, (10, 0)),
+            ("fixed", true, false, false, false, (1, 0)),
+            ("both", true, true, false, true, (10, 0)),
+            ("tray", false, true, false, true, (0, 10)),
+            ("paused+tray", true, true, true, true, (0, 10)),
+            ("paused", true, false, true, true, (0, 0)),
+            ("hidden", false, false, false, true, (0, 0)),
+        ] {
+            let mut session = Session::unbacked();
+            session.show_mode(Mode::Status);
+            session.install_status_replay(fixture_snapshot(), ticking);
+            if paused {
+                session.status_pause();
+            }
+            session.status_set_main_visible(main);
+            session.status_set_tray_visible(tray);
+            let mut counts = (0, 0);
+            let started = std::time::Instant::now();
+            let generation = session.take_status_poll_request();
+            for _ in 0..40 {
+                if generation.is_some_and(|g| session.status_poll_current(g)) {
+                    match session.status_update() {
+                        StatusRefresh::Main => counts.0 += 1,
+                        StatusRefresh::Tray => counts.1 += 1,
+                        StatusRefresh::None => {}
+                    }
+                }
+            }
+            println!(
+                "scene={scene} slots=40 elapsed_ns={}",
+                started.elapsed().as_nanos()
+            );
+            session.status_replay_report();
+            assert_eq!(counts, expected, "{scene}");
+            assert_eq!(
+                session.status_trends().unwrap().len(),
+                if paused { 0 } else { counts.0 + counts.1 }
+            );
+            if ticking && counts != (0, 0) {
+                assert_eq!(
+                    TrendMetric::Cpu.reading(session.status_snapshot().unwrap()),
+                    Some(91.0)
+                );
+            }
+            session.status_set_tray_visible(false);
+            session.status_set_main_visible(false);
+            assert_eq!(
+                session.status_subscription_starts(),
+                session.status_subscription_stops()
+            );
+        }
+    }
+    #[test]
     fn repeated_delivery_does_not_wake_views_or_displace_the_peak() {
         let mut session = Session::unbacked();
         session.status_set_main_visible(true);
