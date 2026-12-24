@@ -395,8 +395,9 @@ impl ShellView {
         }
         let before_operation = self.session.shell().operation_id();
         self.session.apply_key(crate::shell::NavKey::Enter);
-        let started_worker = self.session.shell().operation_id() != before_operation
-            && self.session.shell().activity() == Activity::Busy;
+        let started_worker = self.session.clean_workbench().validating().is_some()
+            || (self.session.shell().operation_id() != before_operation
+                && self.session.shell().activity() == Activity::Busy);
         self.after_clean_action(started_worker, cx);
     }
 
@@ -532,8 +533,8 @@ impl ShellView {
     }
 
     fn clean_preview(&mut self, cx: &mut Context<Self>) {
-        self.session.clean_preview_selection();
-        cx.notify();
+        let started = self.session.clean_preview_selection();
+        self.after_clean_action(started, cx);
     }
 
     fn clean_sort(&mut self, cx: &mut Context<Self>) {

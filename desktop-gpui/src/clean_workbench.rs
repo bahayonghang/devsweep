@@ -585,9 +585,56 @@ pub struct CleanPreview {
     /// Selected ids in saved-plan order.
     pub selected_ids: Vec<TargetId>,
     /// Selected id snapshot the digest was computed for.
-    pub selected_snapshot: BTreeSet<String>,
+    pub selected_snapshot: Arc<BTreeSet<String>>,
     /// Accepted-report epoch the digest was computed for.
     pub plan_epoch: u64,
+}
+
+pub(crate) struct Validation {
+    report: Arc<UntrustedPlan>,
+    selected: Arc<BTreeSet<String>>,
+    epoch: u64,
+}
+
+impl Validation {
+    pub(crate) fn run(self, cancel: &FlagCancelObserver) -> Option<CleanPreview> {
+        let mut targets = Vec::with_capacity(self.selected.len());
+        let mut selected_ids = Vec::with_capacity(self.selected.len());
+        // One report-order pass. Selection is an ID set, not the current page or sort.
+        for target in &self.report.targets {
+            if cancel.is_cancel_requested() {
+                return None;
+            }
+            if !self.selected.contains(target.id.as_str()) {
+                continue;
+            }
+            if !matches!(target.intent, CleanupIntent::TrashProjectArtifact { .. }) {
+                return None;
+            }
+            let mut explicit = target.clone();
+            explicit.selected_by_default = true;
+            selected_ids.push(target.id.clone());
+            targets.push(explicit);
+        }
+        if targets.len() != self.selected.len() {
+            return None;
+        }
+        let saved_plan = UntrustedPlan { version: self.report.version, targets };
+        // Core rejects duplicate identities and re-derives live authority again at execution.
+        let plan = validate_plan(&saved_plan).ok()?;
+        if cancel.is_cancel_requested() {
+            return None;
+        }
+        let digest = devsweep_core::execution::confirmation_digest(&plan, &selected_ids).ok()?;
+        Some(CleanPreview {
+            digest: format!("sha256:{}", digest.as_str()),
+            count: selected_ids.len(),
+            saved_plan,
+            selected_ids,
+            selected_snapshot: self.selected,
+            plan_epoch: self.epoch,
+        })
+    }
 }
 
 /// Inputs handed to the execute worker after all shell-level gates pass.
@@ -622,9 +669,11 @@ pub struct CleanWorkbench {
     selected_only: bool,
     native_fixture: Option<String>,
     effective_scope: Option<CleanScope>,
-    plan: Option<UntrustedPlan>,
+    plan: Option<Arc<UntrustedPlan>>,
     plan_epoch: u64,
-    selected: BTreeSet<String>,
+    selected: Arc<BTreeSet<String>>,
+    validating: Option<u64>,
+    moving_digest: Option<String>,
     sort: CleanSort,
     found_so_far: usize,
     scan_progress: CleanScanProgress,
@@ -659,7 +708,9 @@ impl CleanWorkbench {
             effective_scope: None,
             plan: None,
             plan_epoch: 0,
-            selected: BTreeSet::new(),
+            selected: Arc::default(),
+            validating: None,
+            moving_digest: None,
             sort: CleanSort::ReportOrder,
             found_so_far: 0,
             scan_progress: CleanScanProgress::default(),
@@ -806,9 +857,9 @@ impl CleanWorkbench {
                 continue;
             }
             if remove {
-                self.selected.remove(id);
+                Arc::make_mut(&mut self.selected).remove(id);
             } else {
-                self.selected.insert(id.clone());
+                Arc::make_mut(&mut self.selected).insert(id.clone());
             }
         }
         self.selection_changed();
@@ -828,7 +879,7 @@ impl CleanWorkbench {
     }
 
     fn selection_changed(&mut self) {
-        self.preview = None;
+        self.retire_preview();
         self.reviewing = true;
         self.refresh_selection();
     }
@@ -879,8 +930,8 @@ impl CleanWorkbench {
             .all(|path| !path.is_empty() && Path::new(path).is_absolute());
         self.protected_paths = paths;
         if !trusted {
-            self.selected.clear();
-            self.preview = None;
+            self.selected = Arc::default();
+            self.retire_preview();
             self.rebuild_groups();
             return;
         }
@@ -891,11 +942,9 @@ impl CleanWorkbench {
             .cloned()
             .collect::<Vec<_>>();
         for id in dropped {
-            self.selected.remove(&id);
+            Arc::make_mut(&mut self.selected).remove(&id);
         }
-        if self.preview.is_some() {
-            self.preview = None;
-        }
+        self.retire_preview();
         self.rebuild_groups();
     }
 
@@ -907,9 +956,9 @@ impl CleanWorkbench {
         let ignored = !self.ignored.remove(id);
         if ignored {
             self.ignored.insert(id.to_string());
-            self.selected.remove(id);
+            Arc::make_mut(&mut self.selected).remove(id);
         }
-        self.preview = None;
+        self.retire_preview();
         self.rebuild_groups();
         Some(ignored)
     }
@@ -951,7 +1000,7 @@ impl CleanWorkbench {
     /// accepted report. Used to decide between preview and confirm.
     pub fn preview_matches_current(&self) -> bool {
         self.preview.as_ref().is_some_and(|preview| {
-            preview.plan_epoch == self.plan_epoch && preview.selected_snapshot == self.selected
+            preview.plan_epoch == self.plan_epoch && Arc::ptr_eq(&preview.selected_snapshot, &self.selected)
         })
     }
 
@@ -968,8 +1017,8 @@ impl CleanWorkbench {
     /// Drops the selection and the preview without touching the accepted rows.
     /// Scope and protection edits invalidate a reviewed digest immediately.
     pub fn invalidate_review(&mut self) {
-        self.selected.clear();
-        self.preview = None;
+        self.selected = Arc::default();
+        self.retire_preview();
         self.rebuild_groups();
     }
 
@@ -981,8 +1030,8 @@ impl CleanWorkbench {
         self.prompt = CleanLandingPrompt::None;
         self.set_rows(Vec::new());
         self.plan = None;
-        self.selected.clear();
-        self.preview = None;
+        self.selected = Arc::default();
+        self.retire_preview();
         self.set_notice(None);
         self.failure_detail = None;
         self.result_counts = None;
@@ -1062,8 +1111,8 @@ impl CleanWorkbench {
         self.prompt = CleanLandingPrompt::None;
         self.set_rows(Vec::new());
         self.plan = None;
-        self.selected.clear();
-        self.preview = None;
+        self.selected = Arc::default();
+        self.retire_preview();
         self.set_notice(None);
         self.failure_detail = None;
         self.result_counts = None;
@@ -1090,10 +1139,10 @@ impl CleanWorkbench {
             detail,
         } = payload;
         self.set_rows(rows);
-        self.plan = plan;
+        self.plan = plan.map(Arc::new);
         self.plan_epoch += 1;
-        self.selected.clear();
-        self.preview = None;
+        self.selected = Arc::default();
+        self.retire_preview();
         self.result_counts = None;
         self.execution = None;
         self.found_so_far = self.rows.len();
@@ -1139,10 +1188,11 @@ impl CleanWorkbench {
         if !self.row_selectable(row) {
             return false;
         }
-        let selected = if self.selected.remove(id) {
+        self.retire_preview();
+        let selected = if Arc::make_mut(&mut self.selected).remove(id) {
             false
         } else {
-            self.selected.insert(id.to_string());
+            Arc::make_mut(&mut self.selected).insert(id.to_string());
             true
         };
         self.selection_changed();
@@ -1155,14 +1205,14 @@ impl CleanWorkbench {
     /// one definition of "recommended" drives both this action and the tests.
     pub fn select_recommended(&mut self) -> usize {
         for id in self.recommended_ids() {
-            self.selected.insert(id);
+            Arc::make_mut(&mut self.selected).insert(id);
         }
         self.selection_changed();
         self.selected.len()
     }
 
     pub fn clear_selected(&mut self) {
-        self.selected.clear();
+        self.selected = Arc::default();
         self.selection_changed();
     }
 
@@ -1207,88 +1257,51 @@ impl CleanWorkbench {
         self.rebuild_groups();
     }
 
-    fn saved_plan_for_selection(&self) -> Option<UntrustedPlan> {
-        if self.native_fixture.is_some() {
-            return None;
-        }
-        let plan = self.plan.as_ref()?;
-        // This page only authorizes Recycle Bin moves, even if a caller
-        // accidentally installs an inconsistent row/selection projection.
-        if self.selected.iter().any(|id| {
-            !plan.targets.iter().any(|target| {
-                target.id.as_str() == id
-                    && matches!(target.intent, CleanupIntent::TrashProjectArtifact { .. })
-            })
-        }) {
-            return None;
-        }
-        let targets = plan
-            .targets
-            .iter()
-            .filter(|target| self.selected.contains(target.id.as_str()))
-            .cloned()
-            // Mirror `clean plan --select`: every explicitly selected target
-            // carries `selected_by_default = true` in the saved plan, so the
-            // GPUI digest matches the CLI digest for the same selection.
-            .map(|mut target| {
-                target.selected_by_default = true;
-                target
-            })
-            .collect::<Vec<_>>();
-        if targets.is_empty() {
-            return None;
-        }
-        Some(UntrustedPlan {
-            version: plan.version,
-            targets,
-        })
+    fn retire_preview(&mut self) {
+        self.validating = None;
+        self.preview = None;
+        self.moving_digest = None;
     }
 
-    /// Computes the live preview digest over the selected saved plan.
-    ///
-    /// The digest comes from `validate_plan` plus `confirmation_digest`; this
-    /// never hashes locally. A validation or digest failure records
-    /// `Unavailable` and refuses.
-    pub fn preview_selection(&mut self) -> bool {
-        if self.selected.is_empty() {
+    pub fn moving_digest(&self) -> Option<&str> {
+        self.moving_digest.as_deref()
+    }
+
+    pub fn validating(&self) -> Option<u64> {
+        self.validating
+    }
+
+    pub(crate) fn start_validation(&mut self, generation: u64) -> Option<Validation> {
+        if self.phase != CleanPhase::Found || self.selected.is_empty()
+            || self.native_fixture.is_some() || self.validating.is_some() {
+            return None;
+        }
+        let report = self.plan.clone()?;
+        self.retire_preview();
+        self.validating = Some(generation);
+        self.set_notice(None);
+        Some(Validation { report, selected: self.selected.clone(), epoch: self.plan_epoch })
+    }
+
+    pub(crate) fn finish_validation(&mut self, generation: u64, preview: Option<CleanPreview>) -> bool {
+        if self.validating != Some(generation) {
             return false;
         }
-        let Some(saved_plan) = self.saved_plan_for_selection() else {
-            self.preview = None;
+        self.validating = None;
+        self.preview = preview.filter(|p| p.plan_epoch == self.plan_epoch
+            && Arc::ptr_eq(&p.selected_snapshot, &self.selected));
+        if self.preview.is_none() {
             self.set_notice(Some(CleanOutcomeNotice::Unavailable));
-            return false;
-        };
-        let plan = match validate_plan(&saved_plan) {
-            Ok(plan) => plan,
-            Err(_) => {
-                self.preview = None;
-                self.set_notice(Some(CleanOutcomeNotice::Unavailable));
-                return false;
-            }
-        };
-        let selected_ids = saved_plan
-            .targets
-            .iter()
-            .map(|target| target.id.clone())
-            .collect::<Vec<_>>();
-        let digest = match devsweep_core::execution::confirmation_digest(&plan, &selected_ids) {
-            Ok(digest) => format!("sha256:{}", digest.as_str()),
-            Err(_) => {
-                self.preview = None;
-                self.set_notice(Some(CleanOutcomeNotice::Unavailable));
-                return false;
-            }
-        };
-        self.preview = Some(CleanPreview {
-            digest,
-            count: selected_ids.len(),
-            saved_plan,
-            selected_ids,
-            selected_snapshot: self.selected.clone(),
-            plan_epoch: self.plan_epoch,
-        });
-        self.set_notice(None);
+        }
         true
+    }
+
+    #[cfg(test)]
+    pub fn preview_selection(&mut self) -> bool {
+        let Some(request) = self.start_validation(1) else { return false };
+        let preview = request.run(&FlagCancelObserver::new());
+        self.finish_validation(1, preview);
+        self.preview_matches_current()
     }
 
     /// Gate for execution. A missing preview records `ConfirmationRequired`;
@@ -1298,28 +1311,21 @@ impl CleanWorkbench {
         if self.phase != CleanPhase::Found || self.selected.is_empty() {
             return None;
         }
-        self.saved_plan_for_selection()?;
-        let stale = match self.preview.as_ref() {
-            None => {
-                self.set_notice(Some(CleanOutcomeNotice::ConfirmationRequired));
-                return None;
-            }
-            Some(preview) => {
-                preview.plan_epoch != self.plan_epoch || preview.selected_snapshot != self.selected
-            }
-        };
-        if stale {
-            // A stale preview is invalidated: the review surface returns so
-            // the user must produce a digest for the current selection again.
-            self.preview = None;
+        if self.preview.is_none() {
+            self.set_notice(Some(CleanOutcomeNotice::ConfirmationRequired));
+            return None;
+        }
+        if !self.preview_matches_current() || self.native_fixture.is_some() {
+            self.retire_preview();
             self.set_notice(Some(CleanOutcomeNotice::StalePreview));
             return None;
         }
-        let preview = self.preview.as_ref().expect("preview survived the gate");
+        let preview = self.preview.take()?;
+        self.moving_digest = Some(preview.digest.clone());
         let start = CleanExecutionStart {
-            saved_plan: preview.saved_plan.clone(),
-            selected: preview.selected_ids.clone(),
-            digest: preview.digest.clone(),
+            saved_plan: preview.saved_plan,
+            selected: preview.selected_ids,
+            digest: preview.digest,
         };
         self.phase = CleanPhase::Cleaning;
         self.set_notice(None);
@@ -1330,7 +1336,7 @@ impl CleanWorkbench {
     /// A worker stopped without a usable report. Never reuse its authority.
     pub(crate) fn worker_failed(&mut self, detail: &str, notice: CleanOutcomeNotice) {
         self.phase = CleanPhase::Failed;
-        self.preview = None;
+        self.retire_preview();
         self.execution = None;
         self.result_counts = None;
         self.failure_detail = Some(detail.to_owned());
@@ -1339,7 +1345,7 @@ impl CleanWorkbench {
 
     /// Applies one execution payload and derives the terminal phase.
     pub fn on_execute_result(&mut self, payload: CleanExecutePayload) {
-        self.preview = None;
+        self.retire_preview();
         self.execution = None;
         self.result_counts = None;
         match payload.report {
@@ -1693,8 +1699,8 @@ impl CleanWorkbench {
         self.phase = CleanPhase::Found;
         self.reviewing = true;
         self.prompt = CleanLandingPrompt::None;
-        self.selected.clear();
-        self.preview = None;
+        self.selected = Arc::default();
+        self.retire_preview();
         self.set_notice(None);
     }
 }
@@ -2266,7 +2272,7 @@ mod tests {
         assert_eq!(workbench.phase(), CleanPhase::Cleaning);
         assert!(start.digest.starts_with("sha256:"));
         assert!(
-            workbench.preview().is_some(),
+            workbench.moving_digest() == Some(start.digest.as_str()),
             "the in-flight digest stays visible while cleaning"
         );
         assert_eq!(start.saved_plan.targets.len(), 2);
@@ -2984,14 +2990,14 @@ mod tests {
         workbench.toggle_group(&group);
         assert!(workbench.preview().is_none());
         // A corrupt UI projection cannot turn a command intent into trash authority.
-        let plan = workbench.plan.as_mut().unwrap();
+        let plan = Arc::make_mut(workbench.plan.as_mut().unwrap());
         let target = &mut plan.targets[0];
         target.intent = CleanupIntent::RunBuiltInAction {
             provider_id: "cargo".to_string(),
             action_id: "clean".to_string(),
         };
         let id = target.id.as_str().to_string();
-        workbench.selected.insert(id);
+        Arc::make_mut(&mut workbench.selected).insert(id);
         assert!(!workbench.preview_selection());
         assert!(workbench.begin_execute().is_none());
         let cancel = Arc::new(FlagCancelObserver::new());

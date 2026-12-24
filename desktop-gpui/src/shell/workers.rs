@@ -10,6 +10,7 @@ const WORKER_DEADLINE: Duration = Duration::from_secs(30 * 60);
 pub(super) enum Kind {
     CleanRoots,
     CleanScan,
+    CleanValidation,
     CleanExecute,
     AiScan,
     AiExecute,
@@ -52,6 +53,7 @@ impl TaskId {
                 session.shell.operation_id()
             }
             CleanRoots => session.root_check,
+            CleanValidation => session.clean.validating(),
             Doctor => session.diagnostics_job,
             Awake => session.awake_poll_job,
             HostPreview | HostExecute => session.host_job.as_ref().map(|job| job.0),
@@ -192,6 +194,21 @@ impl Session {
             let cancel = job.cancel_flag();
             self.start_worker(task, cancel, move |cancel| job.run_with_cancel(&cancel));
         }
+    }
+
+    pub(super) fn start_clean_validation(
+        &mut self,
+        generation: u64,
+        request: crate::clean_workbench::Validation,
+    ) -> bool {
+        self.start_worker(
+            TaskId { kind: Kind::CleanValidation, generation },
+            Arc::new(FlagCancelObserver::new()),
+            move |cancel| JobResult::CleanValidation {
+                generation,
+                preview: request.run(&cancel),
+            },
+        )
     }
 
     pub(super) fn start_mail(
@@ -374,6 +391,16 @@ impl Session {
         let generation = task.generation;
         let message = fault.message(self.locale());
         let result = match task.kind {
+            CleanValidation => {
+                if self.clean.finish_validation(generation, None) {
+                    self.clean.set_notice(Some(match fault {
+                        Fault::NotStarted => CleanOutcomeNotice::NotStarted,
+                        Fault::Canceled => CleanOutcomeNotice::Canceled,
+                        _ => CleanOutcomeNotice::Failed,
+                    }));
+                }
+                return;
+            }
             CleanRoots => JobResult::CleanRoots {
                 generation,
                 result: Err(fault.code().into()),

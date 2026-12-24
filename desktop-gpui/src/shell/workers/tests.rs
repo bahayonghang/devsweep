@@ -402,6 +402,35 @@ fn terminal_drop_requests_read_cancellation_before_join() {
 }
 
 #[test]
+fn clean_validation_does_not_block_edits_or_restore_a_retired_digest() {
+    let root = crate::clean::isolated_pytest_project();
+    let mut session = Session::unbacked();
+    assert!(session.clean_pick_scan_root(root.clone()));
+    assert!(session.clean_start_selected_scope());
+    flush(&mut session);
+    session.clean_begin_review();
+    let id = session.clean_workbench().rows()[0].id.clone();
+    assert!(session.clean_click_row(&id));
+    let mut original = session.clean.clone();
+    assert!(original.preview_selection());
+    let (send, started) = hold(&mut session);
+    assert!(session.clean_preview_selection());
+    assert!(session.confirmation().is_none());
+    let (task, _) = started.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(session.clean_set_search("pytest"));
+    assert!(!session.clean_click_row(&id));
+    assert!(session.clean_click_row(&id));
+    send.send(JobResult::CleanValidation {
+        generation: task.generation,
+        preview: original.preview().cloned(),
+    }).unwrap();
+    flush(&mut session);
+    assert!(session.confirmation().is_none());
+    assert_eq!(session.clean_workbench().phase(), CleanPhase::Found);
+    crate::clean::cleanup(&root);
+}
+
+#[test]
 fn terminal_clean_write_timeout_does_not_release_an_execution_or_claim_cancellation() {
     let root = crate::clean::isolated_pytest_project();
     let mut session = Session::unbacked();
@@ -412,6 +441,7 @@ fn terminal_clean_write_timeout_does_not_release_an_execution_or_claim_cancellat
     session.clean_clear_selected();
     assert!(session.clean_click_row(&id));
     assert!(session.clean_preview_selection());
+    flush(&mut session);
     let (send, started) = hold(&mut session);
     assert!(session.clean_confirm_execute());
     let (task, cancel) = started.recv().unwrap();
@@ -502,6 +532,7 @@ fn terminal_clean_write_before_and_after_dispatch_never_reuses_the_preview() {
         session.clean_clear_selected();
         assert!(session.clean_click_row(&id));
         assert!(session.clean_preview_selection());
+        flush(&mut session);
         if start_failure {
             refuse(&mut session);
         } else {

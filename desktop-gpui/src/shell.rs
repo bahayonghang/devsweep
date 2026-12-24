@@ -1393,6 +1393,10 @@ pub enum BackgroundJob {
 /// The finished result of one [`BackgroundJob`].
 pub enum JobResult {
     Clean(MailEvent),
+    CleanValidation {
+        generation: u64,
+        preview: Option<crate::clean_workbench::CleanPreview>,
+    },
     CleanRoots {
         generation: u64,
         result: Result<HashSet<String>, String>,
@@ -1793,6 +1797,9 @@ impl Session {
     pub fn apply_job(&mut self, result: JobResult) -> bool {
         match result {
             JobResult::Clean(event) => self.apply_clean_mail(event),
+            JobResult::CleanValidation { generation, preview } => {
+                self.clean.finish_validation(generation, preview)
+            }
             JobResult::CleanRoots { generation, result } => {
                 if self.root_check != Some(generation) {
                     return false;
@@ -4759,13 +4766,20 @@ impl Session {
         }
     }
 
-    /// Computes the live preview digest over the selected saved plan.
+    pub fn clean_can_edit_protection(&self) -> bool {
+        self.shell.operation_id().is_none()
+    }
+
     pub fn clean_preview_selection(&mut self) -> bool {
-        if self.clean.phase() != CleanPhase::Found {
+        if !self.clean_can_edit_protection() || self.clean_ai.open() {
             return false;
         }
+        let generation = self.next_generation();
+        let Some(request) = self.clean.start_validation(generation) else {
+            return false;
+        };
         self.preview_generation = self.preview_generation.wrapping_add(1);
-        self.clean.preview_selection()
+        self.start_clean_validation(generation, request)
     }
 
     /// Executes only when the stored preview still matches the selection.
@@ -5893,7 +5907,7 @@ mod tests {
     fn drain_until_idle(session: &mut Session) -> usize {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut applied = 0;
-        while session.shell().activity() == Activity::Busy {
+        while session.shell().activity() == Activity::Busy || session.clean.validating().is_some() {
             applied += session.drain_mail().applied;
             assert!(
                 Instant::now() < deadline,
@@ -6221,6 +6235,7 @@ mod tests {
         session.clean.clear_selected();
         assert!(session.clean_click_row(&id));
         assert!(session.clean_preview_selection());
+        drain_until_idle(&mut session);
         session.clean_choose_scope(CleanScope::Project);
         assert!(session.clean_workbench().preview_matches_current());
         session.clean_choose_scope(CleanScope::Global);
@@ -6759,6 +6774,7 @@ mod tests {
         assert!(!session.clean_preview_selection());
         assert!(session.clean_click_row(&id));
         assert!(session.clean_preview_selection());
+        drain_until_idle(&mut session);
         let mut dispatched = Vec::new();
         assert!(
             session.clean_confirm_execute_with(|_, start: CleanExecutionStart| {
@@ -6970,6 +6986,7 @@ mod tests {
             .unwrap();
         assert!(source.clean_click_row(&vendor.id));
         assert!(source.clean_preview_selection());
+        drain_until_idle(&mut source);
         let mut dispatched = Vec::new();
         assert!(source.clean_confirm_execute_with(
             |_: &mut Session, start: CleanExecutionStart| {
@@ -7103,6 +7120,7 @@ mod tests {
             .clone();
         assert!(session.clean_click_row(&sibling));
         assert!(session.clean_preview_selection());
+        drain_until_idle(&mut session);
         assert!(session.clean_confirm_execute_with(record));
         assert_eq!(dispatched.len(), 1);
         assert_eq!(dispatched[0].as_str(), sibling);
@@ -7176,6 +7194,7 @@ mod tests {
         let id = session.clean.rows()[0].id.clone();
         assert!(session.clean.toggle_selected(&id));
         assert!(session.clean_preview_selection());
+        drain_until_idle(&mut session);
         assert!(session.clean_confirm_execute_with(|_, start| {
             assert_eq!(start.selected.len(), 1);
             true
@@ -7292,6 +7311,7 @@ mod tests {
             .clone();
         session.clean_toggle_group(jetbrains_fixture::RULE);
         assert!(session.clean_preview_selection());
+        drain_until_idle(&mut session);
         assert!(session.clean_confirm_execute_with(|_, start| {
             let mut ids: Vec<_> = start
                 .selected
@@ -7409,6 +7429,7 @@ mod tests {
         assert!(!session.clean_confirm_execute_with(|_, _| panic!("no selection")));
         session.clean_toggle_group("windows.brave.cache");
         assert!(session.clean_preview_selection());
+        drain_until_idle(&mut session);
         assert!(session.clean_confirm_execute_with(|_, start| {
             dispatch.extend(start.selected);
             true
@@ -7496,6 +7517,7 @@ mod tests {
         assert_eq!(session.clean.selected_count(), 0);
         session.clean_toggle_group("windows.discord.webcache");
         assert!(session.clean_preview_selection());
+        drain_until_idle(&mut session);
         assert!(session.clean_confirm_execute_with(|_, start| {
             assert_eq!(start.selected.len(), 3);
             true
@@ -7588,6 +7610,7 @@ mod tests {
 
         // The preview digest comes from the shared core services.
         assert!(session.clean_preview_selection());
+        drain_until_idle(&mut session);
         let preview = session
             .clean_workbench()
             .preview()
@@ -7604,6 +7627,7 @@ mod tests {
         session.clean_begin_review();
         let prior = session.confirmation().unwrap();
         assert!(session.clean_preview_selection());
+        drain_until_idle(&mut session);
         assert_ne!(session.confirmation(), Some(prior));
         session.clean_set_search("cache");
         for _ in 0..3 {
