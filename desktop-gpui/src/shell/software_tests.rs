@@ -514,11 +514,13 @@ fn identity_load(segment: crate::workbench::SoftwareSegment, refreshed: bool) ->
 
 pub(crate) fn deliver_identity_snapshot(session: &mut Session, refreshed: bool) {
     let jobs = session.take_jobs();
-    let [BackgroundJob::SoftwareHost {
-        generation,
-        segment,
-        ..
-    }] = jobs.as_slice()
+    let [
+        BackgroundJob::SoftwareHost {
+            generation,
+            segment,
+            ..
+        },
+    ] = jobs.as_slice()
     else {
         panic!("expected only a Software inventory request")
     };
