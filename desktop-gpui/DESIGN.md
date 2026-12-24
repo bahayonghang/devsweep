@@ -629,6 +629,21 @@ native caption targets are optical or system geometry, not text spacing.
   inset `{colors.input}` ring. A 2px `{colors.input}` ring alone cannot be seen
   on the primary button, whose fill is `{colors.input}`.
 
+### Settings and supporting evidence
+
+- Keep one paper. Separate appearance, text, interaction and residency in flat
+  wells, with labels and current values beside the choices on wide windows.
+  Stack labels above controls on narrow windows and wrap the choices as units.
+  Keep save state and retry beside Save, outside the scrolling preferences.
+  Describe motion as a preference, not a visible effect on static pages.
+- Separate read-only folders, diagnostics, protection, rules and history from
+  editable preferences. Search and return positions belong to each evidence
+  list. Wrap paths and reasons; expose the complete text on focus. A selected
+  row is not a confirmation. Return focus to the launcher when closing a layer.
+- Separate session receipts, cumulative evidence by domain and recent audit
+  operations. Pair missing, incomplete and failed reads with text, not just a
+  colour. No activity indicator requests frames while the page is idle.
+
 ### Explicit confirmation and close feedback
 
 - Preview and confirmation are separate tab stops with different identities.

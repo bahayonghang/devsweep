@@ -92,13 +92,103 @@ impl Save {
 }
 
 impl Session {
+    fn save_blocked(&self) -> bool {
+        self.desktop_blocked && self.draft_desktop_dirty()
+            || self.language_blocked && self.draft.language != self.draft.committed_language
+    }
+
+    pub(crate) fn can_save(&self) -> bool {
+        if self.files.is_none() || self.save_blocked() {
+            return false;
+        }
+        match &self.saves.active {
+            Some((_, submitted)) => self.saves.queued.as_ref().unwrap_or(submitted) != &self.draft,
+            None => self.settings_dirty(),
+        }
+    }
+
+    pub(crate) fn save_failure(&self) -> Option<&str> {
+        self.saves
+            .failure
+            .as_deref()
+            .filter(|_| self.settings_dirty())
+    }
+
+    pub(crate) fn save_feedback(&self) -> String {
+        use crate::copy::pick;
+        let locale = self.locale();
+        if self.files.is_none() || self.save_blocked() {
+            return pick(
+                locale,
+                "Storage unavailable. Check the files and reopen DevSweep.",
+                "存储不可用，请检查文件后重新打开 DevSweep。",
+            )
+            .into();
+        }
+        if self.saves.active.is_some() {
+            return if self.can_save() {
+                pick(
+                    locale,
+                    "Saving… Save again to include new edits.",
+                    "正在保存，新增修改请再次保存。",
+                )
+            } else if self.saves.queued.is_some() {
+                pick(
+                    locale,
+                    "Saving… Next changes queued.",
+                    "正在保存，下一组更改已排队。",
+                )
+            } else {
+                pick(locale, "Saving…", "正在保存…")
+            }
+            .into();
+        }
+        if !self.settings_dirty() {
+            return if self.saves.saved {
+                pick(locale, "Saved", "已保存")
+            } else {
+                pick(locale, "No unsaved changes", "没有未保存的更改")
+            }
+            .into();
+        }
+        let draft = &self.draft;
+        let previous = &draft.committed;
+        let fields = [
+            (draft.font != previous.font, pick(locale, "Font", "字体")),
+            (
+                draft.theme != previous.theme,
+                crate::copy::theme_label(locale),
+            ),
+            (
+                draft.text_scale_percent != previous.text_scale_percent,
+                pick(locale, "Text size", "文字大小"),
+            ),
+            (
+                draft.motion != previous.motion,
+                pick(locale, "Motion", "动效"),
+            ),
+            (
+                draft.close_to_tray == previous.close_behavior.is_exit(),
+                pick(locale, "Closing", "关闭行为"),
+            ),
+            (
+                draft.language != draft.committed_language,
+                crate::copy::language_label(locale),
+            ),
+        ];
+        let names = fields
+            .into_iter()
+            .filter_map(|(dirty, label)| dirty.then_some(label))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        format!("{} {names}", pick(locale, "Unsaved:", "未保存："))
+    }
+
     pub fn save_settings(&mut self) -> Result<bool, StoreError> {
         if self.files.is_none() {
             return Err(StoreError::Unavailable);
         }
-        if self.desktop_blocked && self.draft_desktop_dirty()
-            || self.language_blocked && self.draft.language != self.draft.committed_language
-        {
+        if self.save_blocked() {
             return Err(StoreError::Blocked);
         }
         if let Some((_, submitted)) = &self.saves.active {

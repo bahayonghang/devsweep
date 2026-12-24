@@ -2973,9 +2973,11 @@ impl Session {
     // A cancellation can dismiss the UI review before the worker finishes.
     // Follow the actual dispatch slot, not the visible page or review phase.
     fn mutation_running(&self) -> bool {
-        self.host_job
-            .as_ref()
-            .is_some_and(|(id, _)| Some(*id) == self.host_execute_generation)
+        self.saves.generation().is_some()
+            || self
+                .host_job
+                .as_ref()
+                .is_some_and(|(id, _)| Some(*id) == self.host_execute_generation)
             || self.optimize_batch.running()
             || self
                 .shell
@@ -5281,6 +5283,44 @@ mod tests {
         assert_eq!(restored.motion(), DesktopMotion::Reduced);
         assert!(session.settings_dirty());
         assert_eq!(session.text_scale(), 125);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn support_save_retry_does_not_resubmit_the_completed_desktop_patch() {
+        let root = env::temp_dir().join(format!("devsweep-support-retry-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let files = PreferenceFiles::new(root.join("settings"), root.join("protected.json"));
+        let mut session = Session::launch(files.clone());
+        session.enable_background_jobs();
+        session.set_locale(Locale::ZhCn);
+        session.set_theme(DesktopTheme::Light);
+        session.save_settings().unwrap();
+        assert!(!session.save_settings().unwrap());
+        assert_eq!(session.request_window_close(false), WindowClose::Wait);
+        let blocked = files.settings_dir.join("presentation-v1.lock");
+        fs::create_dir_all(&blocked).unwrap();
+        session.dispatch_queued();
+        session.finish_workers();
+        assert!(session.settings_dirty());
+        assert!(session.save_feedback().contains("未保存"));
+        assert_eq!(Session::launch(files.clone()).theme(), DesktopTheme::Light);
+        fs::remove_dir(blocked).unwrap();
+        preferences::save_desktop_patch(
+            &files,
+            DesktopPatch::Theme {
+                value: DesktopTheme::System,
+            },
+        )
+        .unwrap();
+        session.save_settings().unwrap();
+        session.dispatch_queued();
+        session.finish_workers();
+        assert!(!session.settings_dirty());
+        assert!(!session.workers_pending());
+        let restored = Session::launch(files);
+        assert_eq!(restored.locale(), Locale::ZhCn);
+        assert_eq!(restored.theme(), DesktopTheme::System);
         fs::remove_dir_all(root).unwrap();
     }
 

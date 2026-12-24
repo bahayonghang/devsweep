@@ -686,24 +686,49 @@ impl ShellView {
                     })),
             )
         };
-        let dirty = self.session.settings_dirty();
+        let enabled = self.session.can_save();
+        let failure = self.session.save_failure();
+        let feedback = self.session.save_feedback();
         let save = ui::icon_button(
             t,
             "settings-save",
             "check",
-            copy::save_label(locale),
-            if dirty {
+            if failure.is_some() {
+                copy::pick(locale, "Retry save", "重试保存")
+            } else {
+                copy::save_label(locale)
+            },
+            if enabled {
                 ButtonKind::Primary
             } else {
-                ButtonKind::Secondary
+                ButtonKind::Disabled
             },
         )
         .accessibility_id("settings-save")
-        .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
-        .on_a11y_action(
-            gpui::AccessibleAction::Click,
-            on_view_a11y(cx, |this, cx| this.save(cx)),
-        );
+        .when(enabled, |button| {
+            button
+                .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+                .on_a11y_action(
+                    gpui::AccessibleAction::Click,
+                    on_view_a11y(cx, |this, cx| this.save(cx)),
+                )
+        });
+        let footer = ui::overlay(t)
+            .p(ui::SPACE_2)
+            .flex_row()
+            .items_center()
+            .gap(ui::SPACE_2)
+            .child(
+                ui::muted(t, feedback.clone())
+                    .id("settings-save-status")
+                    .accessibility_id("settings-save-status")
+                    .role(gpui::Role::Status)
+                    .aria_label(feedback)
+                    .flex_1()
+                    .min_w_0(),
+            )
+            .child(save)
+            .into_any_element();
         let bar = self.page_title(
             t,
             copy::settings_title(locale),
@@ -729,94 +754,88 @@ impl ShellView {
                         }),
                     ),
                 ),
-                ui::any(save),
             ],
         );
         let about = self.about_settings(t, cx);
         let fonts = self.font_settings(t, cx);
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(ui::SPACE_4)
-            .child(ui::muted(t, copy::settings_subtitle(locale)))
-            .children(self.shared_banners(t))
-            .when(dirty, |d| {
-                d.child(ui::banner(
-                    t,
-                    Tone::Info,
-                    copy::pick(
-                        locale,
-                        "You have unsaved changes. Save writes them to your preferences.",
-                        "有未保存的更改。保存后写入偏好设置。",
-                    ),
-                ))
-            })
-            .child(
-                ui::card(t)
-                    .py(ui::SPACE_1)
-                    .child(self.setting_row(
-                        t,
-                        copy::language_label(locale),
-                        copy::language_option(locale),
-                        language,
-                    ))
-                    .child(ui::divider(t))
-                    .child(self.setting_row(
-                        t,
-                        copy::theme_label(locale),
-                        format!(
-                            "{} · {}",
-                            theme.as_str(),
+        let body =
+            div()
+                .flex()
+                .flex_col()
+                .gap(ui::SPACE_4)
+                .child(ui::muted(t, copy::settings_subtitle(locale)))
+                .children(self.shared_banners(t))
+                .when_some(failure, |d, error| {
+                    d.child(ui::banner(t, Tone::Danger, format!("{} {error}", copy::pick(locale,
+                    "Save failed. Completed changes were kept. Check storage and retry.",
+                    "保存失败，已写入的更改会保留。请检查存储后重试。"))))
+                })
+                .child(
+                    ui::card(t)
+                        .py(ui::SPACE_1)
+                        .child(self.setting_row(
+                            t,
+                            copy::language_label(locale),
+                            copy::language_option(locale),
+                            language,
+                        ))
+                        .child(ui::divider(t))
+                        .child(self.setting_row(
+                            t,
+                            copy::theme_label(locale),
+                            format!(
+                                "{} · {}",
+                                theme.as_str(),
+                                copy::pick(
+                                    locale,
+                                    "Windows high contrast always wins",
+                                    "Windows 高对比度始终优先"
+                                )
+                            ),
+                            appearance,
+                        ))
+                        .child(ui::divider(t))
+                        .child(fonts)
+                        .child(ui::divider(t))
+                        .child(self.setting_row(
+                            t,
+                            copy::pick(locale, "Text size", "文字大小"),
                             copy::pick(
                                 locale,
-                                "Windows high contrast always wins",
-                                "Windows 高对比度始终优先"
-                            )
-                        ),
-                        appearance,
-                    ))
-                    .child(ui::divider(t))
-                    .child(fonts)
-                    .child(ui::divider(t))
-                    .child(self.setting_row(
-                        t,
-                        copy::pick(locale, "Text size", "文字大小"),
-                        copy::pick(
-                            locale,
-                            "Scales text and spacing together.",
-                            "文字与间距一同缩放。",
-                        ),
-                        scales,
-                    ))
-                    .child(ui::divider(t))
-                    .child(self.setting_row(
-                        t,
-                        copy::pick(locale, "Motion", "动效"),
-                        self.session.motion().as_str().to_string(),
-                        motion,
-                    ))
-                    .child(ui::divider(t))
-                    .child(self.setting_row(
-                        t,
-                        closing_label,
-                        copy::pick(
-                            locale,
-                            "Reopen from the notification area.",
-                            "可从通知区域重新打开。",
-                        ),
-                        closing,
-                    )),
-            )
-            .child(
-                ui::card(t)
-                    .gap(ui::SPACE_2)
-                    .child(ui::card_header(t, copy::project_folders(locale)))
-                    .child(roots_list)
-                    .child(ui::muted(t, copy::separate_protection(locale))),
-            )
-            .child(about)
-            .into_any_element();
-        sheet_frame(bar, body, None)
+                                "Scales text and spacing together.",
+                                "文字与间距一同缩放。",
+                            ),
+                            scales,
+                        ))
+                        .child(ui::divider(t))
+                        .child(self.setting_row(
+                            t,
+                            copy::pick(locale, "Motion", "动效"),
+                            self.session.motion().as_str().to_string(),
+                            motion,
+                        ))
+                        .child(ui::divider(t))
+                        .child(self.setting_row(
+                            t,
+                            closing_label,
+                            copy::pick(
+                                locale,
+                                "Reopen from the notification area.",
+                                "可从通知区域重新打开。",
+                            ),
+                            closing,
+                        )),
+                )
+                .child(
+                    ui::card(t)
+                        .gap(ui::SPACE_2)
+                        .child(ui::card_header(t, copy::project_folders(locale)))
+                        .child(roots_list)
+                        .child(ui::muted(t, copy::separate_protection(locale))),
+                )
+                .child(about)
+                .into_any_element();
+        sheet_frame(bar, body, Some(footer))
     }
 
     #[allow(clippy::too_many_arguments)]
