@@ -283,6 +283,8 @@ History reads each domain in a generation-bound background task. Reject replaced
 
 Settings opens Doctor as a background read. CLI human output and desktop clipboard text use the same core report and bilingual catalogue. Missing storage, an ACL denial and unavailable permission evidence have distinct reason codes. A permitted access check does not prove an append. Both frontends inspect local files and version metadata without starting providers, creating audit files or taking settings locks.
 
+After Back, a matching Doctor completion still clears the shell's busy indicator and notifies the window once. Discard the off-screen report or fault. A superseded generation cannot end a newer request.
+
 ## Analyze snapshot navigation
 
 Map, list and details share snapshot-local IDs. The current directory and
