@@ -508,6 +508,58 @@ fn ac3_restore_refuses_external_edit() {
     );
 }
 
+#[derive(Default)]
+struct CancelAfter32Checks(std::sync::atomic::AtomicUsize);
+
+impl crate::process::CancelObserver for CancelAfter32Checks {
+    fn is_cancel_requested(&self) -> bool {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 32
+    }
+}
+
+#[test]
+fn ai_preview_stops_while_reobserving_the_version_provider() {
+    let temp = crate::test_support::tempdir().unwrap();
+    let observation = scan_home(AiProvider::CursorAgent, temp.path());
+    let plan = plan_ai(&observation, AiClass::SupersededVersion).unwrap();
+    let versions = temp.path().join("versions");
+    fs::create_dir(&versions).unwrap();
+    for i in 0..64 {
+        fs::write(versions.join(format!("invalid-{i}")), b"").unwrap();
+    }
+    let error = super::preview_ai_with_cancel(&plan, &CancelAfter32Checks::default()).unwrap_err();
+    assert_code(&error, AiExit::Canceled, "canceled");
+}
+
+#[test]
+fn ai_preview_stops_inside_selected_files_and_unselected_index_content() {
+    let temp = TempDir::new().unwrap();
+    let cache = temp.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    fs::write(cache.join("regen-a"), b"selected").unwrap();
+    fs::write(cache.join("regen-b"), b"second").unwrap();
+    let observation = scan_home(AiProvider::Codex, temp.path());
+    let mut plan = plan_ai(&observation, AiClass::RegenerableCache).unwrap();
+    let payload = vec![42; 4 * 1024 * 1024];
+
+    // Cancellation must win before even attempting the missing second target.
+    fs::write(cache.join("regen-a"), &payload).unwrap();
+    fs::remove_file(cache.join("regen-b")).unwrap();
+    let cancel = CancelAfter32Checks::default();
+    let error = super::preview_ai_with_cancel(&plan, &cancel).unwrap_err();
+    assert_code(&error, AiExit::Canceled, "canceled");
+
+    // The same read now occurs only in the class index. Never convert a
+    // canceled index to an "unreadable" hash and issue a confirmation.
+    plan.targets.clear();
+    let cancel = CancelAfter32Checks::default();
+    let error = super::preview_ai_with_cancel(&plan, &cancel).unwrap_err();
+    assert_code(&error, AiExit::Canceled, "canceled");
+    let retry = preview_ai(&plan).unwrap();
+    fs::write(cache.join("regen-a"), b"changed").unwrap();
+    assert_ne!(preview_ai(&plan).unwrap().digest, retry.digest);
+}
+
 #[test]
 fn ac3_stale_digest_does_not_mutate() {
     let temp = TempDir::new().unwrap();

@@ -58,7 +58,7 @@ pub(crate) fn classify_worktrees(
         }
         let reason = worktree_refusal(&path, cancel);
         if reason.is_empty() {
-            match content_hash(&path) {
+            match content_hash(&path, cancel) {
                 Ok(hash) => rows.push(worktree_row(
                     provider,
                     &relative,
@@ -70,7 +70,7 @@ pub(crate) fn classify_worktrees(
                     provider,
                     &relative,
                     AiDisposition::InspectOnly,
-                    hash_reason,
+                    hash_reason.refusal()?,
                     None,
                 )),
             }

@@ -36,12 +36,15 @@ fn plain_file(path: &Path) -> bool {
     scan::entry_is_safe(path) && path.is_file()
 }
 
-fn entries(path: &Path) -> Option<Vec<String>> {
+fn entries(path: &Path, cancel: &dyn CancelObserver) -> Option<Vec<String>> {
     if !plain_dir(path) {
         return None;
     }
     let mut names = Vec::new();
     for entry in fs::read_dir(path).ok()?.take(MAX_ENTRIES + 1) {
+        if cancel.is_cancel_requested() {
+            return None;
+        }
         names.push(entry.ok()?.file_name().into_string().ok()?);
     }
     if names.len() > MAX_ENTRIES {
@@ -117,17 +120,19 @@ pub(super) fn observe_target(
     if check_home(home).is_err() {
         return Ok(result);
     }
-    let Some(names) = entries(home) else {
+    let Some(names) = entries(home, cancel) else {
+        check_cancel(cancel)?;
         return Ok(result);
     };
     if names.iter().any(|n| mutation_marker(n)) {
         return Ok(result);
     }
     let versions = match provider {
-        AiProvider::GithubCopilotCli => copilot(home),
-        AiProvider::CursorAgent => cursor(home),
+        AiProvider::GithubCopilotCli => copilot(home, cancel),
+        AiProvider::CursorAgent => cursor(home, cancel),
         _ => None,
     };
+    check_cancel(cancel)?;
     let start = std::time::Instant::now();
     if let Some(versions) = versions {
         result.installed_tool = Some(AiInstalledTool {
@@ -153,15 +158,19 @@ pub(super) fn observe_target(
                     None,
                 )
             } else {
-                match available_version(
+                let available = available_version(
                     provider,
                     &path,
                     OBSERVATION_WINDOW.saturating_sub(start.elapsed()),
-                )
-                .and_then(|()| scan::version_hash(&path))
+                    cancel,
+                );
+                check_cancel(cancel)?;
+                match available
+                    .map_err(scan::HashError::from)
+                    .and_then(|()| scan::version_hash(&path, cancel))
                 {
                     Ok(hash) => (AiDisposition::Candidate, "selectable", Some(hash)),
-                    Err(reason) => (AiDisposition::InspectOnly, reason, None),
+                    Err(error) => (AiDisposition::InspectOnly, error.refusal()?, None),
                 }
             };
             result.rows.push(scan::row(
@@ -181,9 +190,10 @@ fn available_version(
     provider: AiProvider,
     path: &Path,
     remaining: std::time::Duration,
+    cancel: &dyn CancelObserver,
 ) -> Result<(), &'static str> {
     if provider == AiProvider::GithubCopilotCli
-        && entries(path)
+        && entries(path, cancel)
             .ok_or("version_occupancy_unknown")?
             .iter()
             .any(|name| name.starts_with("inuse."))
@@ -193,17 +203,21 @@ fn available_version(
     if provider == AiProvider::CursorAgent {
         let running = path.join(".running");
         match fs::symlink_metadata(&running) {
-            Ok(_) if entries(&running).is_some_and(|names| names.is_empty()) => (),
+            Ok(_) if entries(&running, cancel).is_some_and(|names| names.is_empty()) => (),
             Ok(_) => return Err("version_busy"),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(_) => return Err("version_occupancy_unknown"),
         }
     }
-    idle(path, remaining)
+    idle(path, remaining, cancel)
 }
 
 #[cfg(windows)]
-fn idle(path: &Path, remaining: std::time::Duration) -> Result<(), &'static str> {
+fn idle(
+    path: &Path,
+    remaining: std::time::Duration,
+    cancel: &dyn CancelObserver,
+) -> Result<(), &'static str> {
     use crate::filesystem::occupancy::{OccupancyBudget, ProjectOccupancyRefusal, tree};
     tree::inspect_tree(
         path,
@@ -211,6 +225,7 @@ fn idle(path: &Path, remaining: std::time::Duration) -> Result<(), &'static str>
             max_paths: 512,
             max_duration: remaining,
         },
+        cancel,
     )
     .map_err(|r| match r {
         ProjectOccupancyRefusal::Busy { .. } => "version_busy",
@@ -218,7 +233,7 @@ fn idle(path: &Path, remaining: std::time::Duration) -> Result<(), &'static str>
     })
 }
 #[cfg(not(windows))]
-fn idle(_: &Path, _: std::time::Duration) -> Result<(), &'static str> {
+fn idle(_: &Path, _: std::time::Duration, _: &dyn CancelObserver) -> Result<(), &'static str> {
     Err("version_occupancy_unknown")
 }
 
@@ -258,10 +273,13 @@ fn cursor_date(name: &str) -> Option<(u32, u32, u32)> {
     ((1..=12).contains(&m) && (1..=31).contains(&d)).then_some((y, m, d))
 }
 
-fn cursor(home: &Path) -> Option<Versions> {
+fn cursor(home: &Path, cancel: &dyn CancelObserver) -> Option<Versions> {
     let root = home.join("versions");
-    let mut names = entries(&root)?;
+    let mut names = entries(&root, cancel)?;
     for name in &names {
+        if cancel.is_cancel_requested() {
+            return None;
+        }
         match name.as_str() {
             "promote-staged.cmd"
                 if super::sha256_hex(&small_file(&root.join(name))?) == CURSOR_PROMOTE => {}
@@ -360,9 +378,9 @@ pub(super) fn valid_relative(provider: AiProvider, relative: &str) -> bool {
     }
 }
 
-fn copilot(home: &Path) -> Option<Versions> {
+fn copilot(home: &Path, cancel: &dyn CancelObserver) -> Option<Versions> {
     let pkg = home.join("pkg");
-    let top = entries(&pkg)?;
+    let top = entries(&pkg, cancel)?;
     if top.iter().any(|n| mutation_marker(n)) {
         return None;
     }
@@ -389,10 +407,13 @@ fn copilot(home: &Path) -> Option<Versions> {
     }
     let cutoff = release(&active)?;
     let root = pkg.join(&arch);
-    let mut names = entries(&root)?;
+    let mut names = entries(&root, cancel)?;
     for n in &names {
+        if cancel.is_cancel_requested() {
+            return None;
+        }
         if n == ".session-operation-locks" {
-            if !entries(&root.join(n))?.is_empty() {
+            if !entries(&root.join(n), cancel)?.is_empty() {
                 return None;
             }
             continue;

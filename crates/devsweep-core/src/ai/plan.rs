@@ -4,10 +4,13 @@ use serde::Serialize;
 
 use super::{
     AiClass, AiDisposition, AiError, AiObservationV1, AiPlanKind, AiPlanTarget, AiPlanV1,
-    AiPreviewV1, AiRefused, SCHEMA_OBSERVATION, SCHEMA_PLAN, SCHEMA_PREVIEW, is_real_dir,
-    normalize_home, sha256_hex,
+    AiPreviewV1, AiRefused, SCHEMA_OBSERVATION, SCHEMA_PLAN, SCHEMA_PREVIEW, check_cancel,
+    is_real_dir, normalize_home, scan::HashError, sha256_hex,
 };
-use crate::filesystem::{path_is_within, paths_equal};
+use crate::{
+    filesystem::{path_is_within, paths_equal},
+    process::{CancelObserver, NoopCancelObserver},
+};
 
 /// Build a cleanup plan from one present provider. Does not mutate the home.
 pub fn plan_ai(observation: &AiObservationV1, class: AiClass) -> Result<AiPlanV1, AiError> {
@@ -98,7 +101,16 @@ pub fn plan_ai(observation: &AiObservationV1, class: AiClass) -> Result<AiPlanV1
 
 /// Recompute the live digest. Does not mutate the home.
 pub fn preview_ai(plan: &AiPlanV1) -> Result<AiPreviewV1, AiError> {
-    validate_plan_shape(plan)?;
+    preview_ai_with_cancel(plan, &NoopCancelObserver)
+}
+
+/// Recompute the same live digest, stopping without a preview on cancellation.
+pub fn preview_ai_with_cancel(
+    plan: &AiPlanV1,
+    cancel: &dyn CancelObserver,
+) -> Result<AiPreviewV1, AiError> {
+    check_cancel(cancel)?;
+    validate_plan_shape(plan, cancel)?;
     let home = PathBuf::from(&plan.home);
     if !is_real_dir(&home) {
         return Err(AiError::unavailable(
@@ -110,16 +122,13 @@ pub fn preview_ai(plan: &AiPlanV1) -> Result<AiPreviewV1, AiError> {
         super::tool_versions::check_home(&home)?;
     }
     let versions = if plan.kind == AiPlanKind::Cleanup && plan.provider.versions_only() {
-        Some(super::tool_versions::observe(
-            plan.provider,
-            &home,
-            &crate::process::NoopCancelObserver,
-        )?)
+        Some(super::tool_versions::observe(plan.provider, &home, cancel)?)
     } else {
         None
     };
     let mut targets = Vec::with_capacity(plan.targets.len());
     for target in &plan.targets {
+        check_cancel(cancel)?;
         let content_sha256 = match plan.kind {
             AiPlanKind::Cleanup if versions.is_some() => versions
                 .as_ref()
@@ -139,14 +148,15 @@ pub fn preview_ai(plan: &AiPlanV1) -> Result<AiPreviewV1, AiError> {
                 })?,
             AiPlanKind::Cleanup => {
                 let path = resolve_inside(&home, &target.relative_path)?;
-                super::scan::content_hash(&path).map_err(|_| {
-                    AiError::unavailable(
+                super::scan::content_hash(&path, cancel).map_err(|error| match error {
+                    HashError::Canceled => AiError::canceled(),
+                    HashError::Refused(_) => AiError::unavailable(
                         "source_unavailable",
                         format!("AI target is unavailable: {}", target.relative_path),
-                    )
+                    ),
                 })?
             }
-            AiPlanKind::Restore => super::execute::live_bundle_hash(plan)?,
+            AiPlanKind::Restore => super::execute::live_bundle_hash(plan, cancel)?,
         };
         targets.push(AiPlanTarget {
             id: target.id.clone(),
@@ -161,10 +171,12 @@ pub fn preview_ai(plan: &AiPlanV1) -> Result<AiPreviewV1, AiError> {
             &serde_json::to_vec(&versions)
                 .map_err(|e| AiError::failed("invalid_plan", e.to_string()))?,
         ),
-        AiPlanKind::Cleanup => super::scan::index_hash(&home, plan.class)?,
-        AiPlanKind::Restore => super::execute::restore_index(plan)?,
+        AiPlanKind::Cleanup => super::scan::index_hash(&home, plan.class, cancel)?,
+        AiPlanKind::Restore => super::execute::restore_index(plan, cancel)?,
     };
+    check_cancel(cancel)?;
     let digest = live_digest(plan, &index_sha256, &targets)?;
+    check_cancel(cancel)?;
     Ok(AiPreviewV1 {
         schema: SCHEMA_PREVIEW.to_string(),
         version: 1,
@@ -178,7 +190,7 @@ pub fn preview_ai(plan: &AiPlanV1) -> Result<AiPreviewV1, AiError> {
     })
 }
 
-pub(crate) fn validate_plan_shape(plan: &AiPlanV1) -> Result<(), AiError> {
+fn validate_plan_shape(plan: &AiPlanV1, cancel: &dyn CancelObserver) -> Result<(), AiError> {
     if plan.version != 1 || plan.schema != SCHEMA_PLAN {
         return Err(AiError::usage("invalid_plan", "unsupported AI plan"));
     }
@@ -208,6 +220,7 @@ pub(crate) fn validate_plan_shape(plan: &AiPlanV1) -> Result<(), AiError> {
         ));
     }
     for target in &plan.targets {
+        check_cancel(cancel)?;
         resolve_inside(&home, &target.relative_path)?;
         if plan.provider.versions_only()
             && !super::tool_versions::valid_relative(plan.provider, &target.relative_path)
