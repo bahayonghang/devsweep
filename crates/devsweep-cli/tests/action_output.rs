@@ -146,20 +146,55 @@ fn closed_merged_streams_preserve_preflight_exit_without_dispatch() {
     }
 }
 
-#[test]
-fn configuration_edits_cannot_use_their_own_files_as_results() {
-    let roots = Path::new("DevSweep/settings/clean-scan-roots-v1.json");
-    let protections = if cfg!(target_os = "macos") {
+fn protection_store() -> &'static Path {
+    if cfg!(target_os = "macos") {
         Path::new("Library/Application Support/devsweep/protected-paths.json")
     } else {
         Path::new("devsweep/protected-paths.json")
+    }
+}
+
+#[test]
+fn protection_load_error_does_not_create_the_missing_lock() {
+    let temp = isolated();
+    let home = temp.path();
+    let store = home.join(protection_store());
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    fs::write(&store, b"{").unwrap();
+    let lock = store.with_extension("lock");
+    let remove = |output: &Path| {
+        let out = cli(home)
+            .args(["clean", "protect", "remove", "--path"])
+            .arg(home)
+            .args(["--confirm", "--format", "json", "--output"])
+            .arg(output)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(4), "{out:?}");
+        assert!(out.stdout.is_empty());
+        out
     };
+    let report = home.join("error.json");
+    assert!(remove(&report).stderr.is_empty());
+    let doc: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(doc["error"]["code"], "protection_store_unavailable");
+    let out = remove(&lock);
+    assert!(!lock.exists());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("protection_store_unavailable"));
+    assert_eq!(fs::read(store).unwrap(), b"{");
+    assert!(!home.join("DevSweep/audit").exists());
+}
+
+#[test]
+fn configuration_edits_cannot_use_their_own_files_as_results() {
+    let roots = Path::new("DevSweep/settings/clean-scan-roots-v1.json");
+    let protections = protection_store();
     let audit = Path::new("DevSweep/audit/v1/clean.jsonl");
     let protection_lock = protections.with_extension("lock");
     let audit_lock = audit.with_extension("lock");
     for (group, store, result) in [
-        ("roots", roots, roots),
         ("protect", protections, protections),
+        ("roots", roots, roots),
         ("protect", protections, &protection_lock),
         ("protect", protections, audit),
         ("protect", protections, &audit_lock),
@@ -168,16 +203,33 @@ fn configuration_edits_cannot_use_their_own_files_as_results() {
         let home = temp.path();
         let destination = home.join(result);
         fs::create_dir_all(destination.parent().unwrap()).unwrap();
-        let edit = |verb: &str, output: &Path| {
-            cli(home)
-                .args(["clean", group, verb, "--path"])
+        let command = |verb: &str, output: &Path| {
+            let mut cmd = cli(home);
+            cmd.args(["clean", group, verb, "--path"])
                 .arg(home)
                 .args(["--confirm", "--format", "json", "--output"])
-                .arg(output)
-                .output()
-                .unwrap()
+                .arg(output);
+            cmd
         };
-        for (verb, output) in [("add", destination.as_path()), ("remove", result)] {
+        let edit = |verb: &str, output: &Path| command(verb, output).output().unwrap();
+        let invalid = |verb: &str, output: &Path| {
+            let out = command(verb, output)
+                .args(["--language", "en"])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2), "{result:?}: {out:?}");
+            assert!(out.stdout.is_empty());
+            out
+        };
+        let report = home.join("error.json");
+        assert!(invalid("remove", &report).stderr.is_empty());
+        let doc: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+        assert_eq!(doc["error"]["code"], "invalid_cli");
+
+        for (verb, output) in [("remove", result), ("add", destination.as_path())] {
+            let out = invalid(verb, output);
+            assert!(!destination.exists(), "{group} {verb} created {result:?}");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("invalid_cli"));
             let out = edit(verb, output);
             assert_eq!(out.status.code(), Some(6), "{result:?}: {out:?}");
             assert!(out.stdout.is_empty());
@@ -450,6 +502,15 @@ fn registry_result_cannot_take_the_offline_backup() {
     };
     #[cfg(any(windows, unix))]
     refuses_action_file(execute().args(["--format", "json"]), &alias);
+    #[cfg(windows)]
+    refuses_action_file(
+        unconfirmed_digest_action(
+            home,
+            "software leftovers registry-execute --key DevSweepResidue --backup résumé.json",
+        )
+        .args(["--format", "json"]),
+        Path::new("RÉSUMÉ.JSON"),
+    );
     assert_eq!(fs::read(key).unwrap(), b"before");
 }
 

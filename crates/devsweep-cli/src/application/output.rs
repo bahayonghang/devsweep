@@ -9,7 +9,7 @@ use std::{
 use devsweep_core::filesystem::ProposedFile;
 
 use super::cli::{
-    AnalyzeCommand, CleanCommand, Cli, Command, OptimizeCommand, SoftwareCommand,
+    AnalyzeCommand, CleanCommand, Cli, Command, OptimizeCommand, PathListCommand, SoftwareCommand,
     SoftwareLeftoversCommand, SoftwareStartupCommand, SoftwareUpdatesCommand, StatusCommand,
     StatusKeepAwakeCommand, StatusProcessCommand,
 };
@@ -280,9 +280,19 @@ fn action_requires(cli: &Cli, output: &ProposedFile) -> bool {
         })
     };
     match cli.command.as_ref() {
-        Some(Command::Clean(group)) if matches!(group.command, CleanCommand::Execute(_)) => {
-            clean_audit_conflict(output)
-        }
+        Some(Command::Clean(group)) => match &group.command {
+            CleanCommand::Execute(_) => clean_audit_conflict(output),
+            CleanCommand::Roots(roots) => {
+                !matches!(roots.command, PathListCommand::List(_))
+                    && devsweep_core::scan_preferences::scan_roots_path()
+                        .is_ok_and(|path| output.conflicts_with(&path))
+            }
+            CleanCommand::Protect(protect) => {
+                !matches!(protect.command, PathListCommand::List(_))
+                    && devsweep_core::execution::UserProtectionList::mutation_requires_path(output)
+            }
+            _ => false,
+        },
         Some(Command::Analyze(group)) => {
             matches!(group.command, AnalyzeCommand::TrashExecute(_)) && clean_audit_conflict(output)
         }

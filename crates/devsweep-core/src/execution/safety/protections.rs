@@ -302,16 +302,17 @@ impl UserProtectionList {
         &self.entries
     }
 
-    /// Check all fixed files used by an add/remove, before either lock or audit is opened.
-    pub fn mutation_requires_path(&self, proposed: &crate::filesystem::ProposedFile) -> bool {
+    /// Check the fixed add/remove destinations even if the store cannot be loaded.
+    pub fn mutation_requires_path(proposed: &crate::filesystem::ProposedFile) -> bool {
         use crate::execution::{audit::CLEAN_LOCK_FILE, clean_audit_v1_path};
 
-        proposed.conflicts_with(&self.path)
-            || proposed.conflicts_with(&self.path.with_file_name(PROTECTION_LOCK_FILE))
-            || clean_audit_v1_path().is_ok_and(|audit| {
-                proposed.conflicts_with(&audit)
-                    || proposed.conflicts_with(&audit.with_file_name(CLEAN_LOCK_FILE))
-            })
+        Self::config_path().is_ok_and(|path| {
+            proposed.conflicts_with(&path)
+                || proposed.conflicts_with(&path.with_file_name(PROTECTION_LOCK_FILE))
+        }) || clean_audit_v1_path().is_ok_and(|audit| {
+            proposed.conflicts_with(&audit)
+                || proposed.conflicts_with(&audit.with_file_name(CLEAN_LOCK_FILE))
+        })
     }
 
     /// Adds an existing path and persists the updated list under the sidecar lock.
