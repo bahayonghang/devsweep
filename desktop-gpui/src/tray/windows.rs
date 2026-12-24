@@ -79,6 +79,13 @@ impl State {
             }
         }
     }
+    fn rebuild(&self, hwnd: HWND) {
+        self.register(hwnd);
+        if !self.added.get() && self.tucked.get() {
+            self.emit(Event::Open);
+        }
+    }
+
     fn emit(&self, event: Event) {
         let _ = self.sender.try_send(event);
     }
@@ -137,10 +144,7 @@ impl Tray {
             && let Some(hwnd) = self.receiver
             && !(self.state.notify)(NIM_MODIFY, &self.state.data(hwnd))
         {
-            self.state.register(hwnd);
-            if tucked && !self.available() {
-                self.emit(Event::Open);
-            }
+            self.state.rebuild(hwnd);
         }
     }
     pub(crate) fn available(&self) -> bool {
@@ -218,10 +222,7 @@ unsafe extern "system" fn receiver_proc(
         return LRESULT(0);
     }
     if msg != 0 && msg == state.taskbar_created {
-        state.register(hwnd);
-        if !state.added.get() {
-            state.emit(Event::Open);
-        }
+        state.rebuild(hwnd);
         return LRESULT(0);
     }
     if msg == CALLBACK && ((l.0 as u32) >> 16) == ICON_ID && state.added.get() {
@@ -404,6 +405,36 @@ fn popup_fits_the_anchors_work_area_after_a_dpi_change() {
     );
 }
 
+#[test]
+fn taskbar_rebuild_requires_v4_or_reopens_the_tucked_window() {
+    let (sender, receiver) = async_channel::unbounded();
+    let mut state = State {
+        sender,
+        added: Cell::new(true),
+        language: Cell::new(Locale::En),
+        tucked: Cell::new(true),
+        icon: None,
+        taskbar_created: WM_APP + 100,
+        notify: |message, data| {
+            assert_eq!(data.uID, ICON_ID);
+            match message {
+                NIM_ADD => true,
+                NIM_SETVERSION => {
+                    assert_eq!(unsafe { data.Anonymous.uVersion }, NOTIFYICON_VERSION_4);
+                    true
+                }
+                _ => panic!("unexpected notification"),
+            }
+        },
+    };
+    state.rebuild(HWND::default());
+    assert!(state.added.get());
+    assert!(receiver.is_empty());
+    state.notify = |message, _| message != NIM_SETVERSION;
+    state.rebuild(HWND::default());
+    assert!(!state.added.get());
+    assert!(matches!(receiver.try_recv(), Ok(Event::Open)));
+}
 struct TrayIcon {
     handle: windows::Win32::UI::WindowsAndMessaging::HICON,
     /// `CreateIconFromResourceEx` handles are ours to destroy; shared system
