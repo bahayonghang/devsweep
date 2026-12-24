@@ -5,7 +5,10 @@ use clap::Parser;
 
 use self::{
     cli::{Cli, chinese_help_for},
-    output::{ApplicationError, ExitClass, OutputSink, ResultFormat, error_envelope, write_json},
+    output::{
+        ApplicationError, ErrorDelivery, ExitClass, OutputSink, ResultFormat, error_envelope,
+        write_json,
+    },
 };
 use crate::i18n::{catalogue, resolve_locale, validate_embedded_catalogues, windows_user_locale};
 
@@ -103,32 +106,29 @@ fn validate_terminal_contract(cli: &Cli, terminals: TerminalState) -> Result<(),
     Ok(())
 }
 
-fn terminate(cli: &Cli, mut error: ApplicationError) -> ! {
-    if error.output_already_emitted {
-        std::process::exit(error.exit.code());
-    }
-    let exit = emit_error(cli, &error).unwrap_or_else(|write_error| {
-        eprintln!(
-            "{}: {}",
-            write_error.code,
-            crate::i18n::sanitize_terminal_data(&write_error.message)
-        );
-        error = write_error;
-        error.exit
-    });
+fn terminate(cli: &Cli, error: ApplicationError) -> ! {
+    let exit = match error.delivery {
+        ErrorDelivery::AlreadyEmitted => error.exit,
+        ErrorDelivery::Stderr => diagnostic(&error),
+        ErrorDelivery::CommandFormat => {
+            emit_error(cli, &error).unwrap_or_else(|write_error| diagnostic(&write_error))
+        }
+    };
     std::process::exit(exit.code())
+}
+
+fn diagnostic(error: &ApplicationError) -> ExitClass {
+    eprintln!(
+        "{}: {}",
+        error.code,
+        crate::i18n::sanitize_terminal_data(&error.message)
+    );
+    error.exit
 }
 
 fn emit_error(cli: &Cli, error: &ApplicationError) -> Result<ExitClass, ApplicationError> {
     match cli.result_format() {
-        ResultFormat::Human | ResultFormat::PlanJson => {
-            eprintln!(
-                "{}: {}",
-                error.code,
-                crate::i18n::sanitize_terminal_data(&error.message)
-            );
-            Ok(error.exit)
-        }
+        ResultFormat::Human | ResultFormat::PlanJson => Ok(diagnostic(error)),
         ResultFormat::Json => {
             let mut sink = OutputSink::open(cli.output_path())?;
             write_json(

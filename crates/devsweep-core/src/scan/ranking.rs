@@ -10,8 +10,21 @@ pub(super) const DEFAULT_FRESHNESS_FLOOR: Duration = Duration::from_secs(7 * 86_
 pub(crate) const FRESHNESS_GUARD_RULE_ID: &str = "ranking.freshness_guard.7d";
 const PROJECT_OPT_IN_RULE_ID: &str = "ranking.project_opt_in";
 
-pub(super) fn rank_cleanup_plan(plan: &mut CleanupPlan) {
-    rank_cleanup_plan_at(plan, SystemTime::now(), DEFAULT_FRESHNESS_FLOOR);
+/// Only one observation changed. Both sides are still sorted, so move that
+/// row without allocating or reapplying selection guards to its siblings.
+pub(super) fn reposition_target(targets: &mut [CleanTarget], index: usize, now: SystemTime) {
+    let reviewed = &targets[index];
+    let first =
+        targets[..index].partition_point(|other| !compare_targets(other, reviewed, now).is_gt());
+    if first < index {
+        targets[first..=index].rotate_right(1);
+    } else {
+        let advance = targets[index + 1..]
+            .partition_point(|other| compare_targets(other, reviewed, now).is_lt());
+        if advance > 0 {
+            targets[index..=index + advance].rotate_left(1);
+        }
+    }
 }
 
 /// Freshness tie-breaker used only when two targets share the same size.

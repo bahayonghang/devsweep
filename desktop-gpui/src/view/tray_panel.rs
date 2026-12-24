@@ -17,6 +17,7 @@ pub(super) fn fixture_enabled() -> bool {
     #[cfg(test)]
     {
         std::env::var_os("DEVSWEEP_NATIVE_TRAY_RECEIPT").is_some()
+            || std::env::var_os("DEVSWEEP_NATIVE_CONFIRM_RECEIPT").is_some()
     }
     #[cfg(not(test))]
     {
@@ -93,8 +94,16 @@ fn event_received(event: Event, cx: &mut App) {
         }
         Event::Exit => {
             if main
-                .read(cx)
-                .is_ok_and(|shell| shell.session.host_action_busy())
+                .update(cx, |shell, _, cx| {
+                    let decision = shell.session.request_window_close(false);
+                    #[cfg(test)]
+                    if shell.session.activation_release.is_some() {
+                        eprintln!("tray-exit: {decision:?}");
+                    }
+                    cx.notify();
+                    decision
+                })
+                .is_ok_and(|decision| decision == crate::shell::WindowClose::Wait)
             {
                 event_received(Event::Open, cx);
             } else {

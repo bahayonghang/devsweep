@@ -184,26 +184,11 @@ fn process_global_enter_and_repeated_review_require_the_explicit_confirm_control
     session.apply_key(NavKey::Enter);
     assert!(session.take_jobs().is_empty());
     assert_eq!(fixture.0.lock().expect("fixture").calls, 0);
-    assert!(session.host_confirm(true));
+    let ticket = session.confirmation().unwrap();
+    assert!(session.confirm(ticket));
+    assert!(!session.confirm(ticket));
     apply_one(&mut session);
     assert_eq!(fixture.0.lock().expect("fixture").calls, 1);
-
-    let status = crate::source_lf(include_str!("view/page_status.rs"));
-    let detail = status
-        .split_once("fn status_process_detail(")
-        .expect("detail")
-        .1;
-    assert!(detail.contains("status-process-review") && detail.contains("on_a11y_action"));
-    assert_eq!(
-        detail
-            .matches("status_preview_process_termination()")
-            .count(),
-        2
-    );
-    assert!(!detail.contains("host_confirm("));
-    let confirm = crate::source_lf(include_str!("view/host_review.rs"));
-    assert!(confirm.contains("Confirm ending process") && confirm.contains("确认结束进程"));
-    assert_eq!(confirm.matches("host_confirm(true)").count(), 2);
 }
 
 #[test]
@@ -420,6 +405,70 @@ impl ActionExecutor for FakeExecutor {
     }
 }
 
+/// Pauses only after recording the exact immutable request. No host adapter,
+/// process, maintenance service or audit store is available to this executor.
+struct PausedUpdate {
+    calls: std::sync::mpsc::Sender<String>,
+    terminal: Mutex<std::sync::mpsc::Receiver<&'static str>>,
+}
+
+impl ActionExecutor for PausedUpdate {
+    fn prepare(&self, intent: HostIntent) -> Result<Prepared, String> {
+        if !matches!(intent, HostIntent::Update { .. }) {
+            return Err("unbacked_session".into());
+        }
+        let mut item = FakeExecutor::default().prepare(intent)?;
+        let Plan::Update(plan) = &mut item.plan else {
+            unreachable!()
+        };
+        plan.package_id = item.intent.id().to_owned();
+        Ok(item)
+    }
+
+    fn execute(&self, item: &Prepared, confirmed: bool) -> Result<ActionResult, String> {
+        let Plan::Update(plan) = &item.plan else {
+            return Err("invalid_plan".into());
+        };
+        assert!(confirmed);
+        assert_eq!(plan.package_id, item.intent.id());
+        self.calls.send(plan.package_id.clone()).unwrap();
+        eprintln!("confirmation dispatch: {}", plan.package_id);
+        let code = self.terminal.lock().unwrap().recv().unwrap();
+        Ok(ActionResult {
+            intent: item.intent.clone(),
+            code: code.into(),
+            reverse: None,
+            uninstall: None,
+        })
+    }
+}
+
+fn paused_update() -> (
+    Session,
+    std::sync::mpsc::Receiver<String>,
+    std::sync::mpsc::Sender<&'static str>,
+) {
+    let (calls, recorded) = std::sync::mpsc::channel();
+    let (release, terminal) = std::sync::mpsc::channel();
+    let mut session = Session::unbacked();
+    session.host_executor = Some(Arc::new(PausedUpdate {
+        calls,
+        terminal: Mutex::new(terminal),
+    }));
+    let intent = update("Atlas.Editor");
+    let HostIntent::Update { row } = &intent else {
+        unreachable!()
+    };
+    session
+        .software_review
+        .open_updates(vec![row.clone()], Locale::En);
+    session.show_mode(Mode::Software);
+    session.sync_software_rows();
+    assert!(session.host_preview(vec![intent]));
+    apply_one(&mut session);
+    (session, recorded, release)
+}
+
 fn apply_one(session: &mut Session) {
     let jobs = session.take_jobs();
     assert_eq!(jobs.len(), 1);
@@ -445,6 +494,35 @@ fn unbacked_and_clean_fixture_sessions_never_schedule_host_actions() {
     assert!(!session.queue_awake_poll());
     assert!(session.take_jobs().is_empty());
     assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn explicit_confirmation_not_enter_dispatches_one_reviewed_update() {
+    let fake = Arc::new(FakeExecutor::default());
+    let mut session = Session::unbacked();
+    session.host_executor = Some(fake.clone());
+    session.show_mode(Mode::Software);
+    assert!(session.host_preview(vec![update("one")]));
+    apply_one(&mut session);
+    for _ in 0..3 {
+        session.apply_key(NavKey::Enter);
+        assert!(session.take_jobs().is_empty());
+        assert_eq!(session.host_review.phase, HostPhase::Ready);
+    }
+    let old = session.confirmation().unwrap();
+    session.toggle_menu();
+    assert!(!session.confirm(old));
+    session.apply_key(NavKey::Escape);
+    assert!(session.host_preview(vec![update("one")]));
+    assert!(!session.confirm(old));
+    apply_one(&mut session);
+    assert!(!session.confirm(old));
+    let ready = session.confirmation().unwrap();
+    assert!(session.confirm(ready));
+    assert!(!session.confirm(ready));
+    apply_one(&mut session);
+    assert_eq!(session.host_review.results[0].intent.id(), "one");
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -480,6 +558,87 @@ fn changed_selection_canceled_preview_and_old_execution_delivery_do_not_replace_
 }
 
 #[test]
+fn window_close_hides_without_canceling_but_exit_cancels_a_read_only_preview() {
+    let mut session = Session::unbacked();
+    session.host_executor = Some(Arc::new(FakeExecutor::default()));
+    session.draft.committed.close_behavior =
+        devsweep_core::desktop_preferences::CloseBehavior::StayInTray;
+    assert!(session.host_preview(vec![update("Atlas.Editor")]));
+    let job = session.take_jobs().pop().unwrap();
+    let BackgroundJob::HostPreview { cancel, .. } = &job else {
+        panic!("expected a read-only preview");
+    };
+    assert_eq!(session.request_window_close(true), WindowClose::Hide);
+    assert!(!cancel.is_cancel_requested());
+    assert_eq!(session.request_window_close(false), WindowClose::Exit);
+    assert!(cancel.is_cancel_requested());
+    session.apply_job(job.run());
+    assert!(!session.host_action_busy());
+    assert!(!session.host_confirm(true));
+}
+
+#[test]
+fn paused_update_holds_the_slot_until_real_success_failure_or_unknown() {
+    for code in ["updated", "failed", "unknown_after_dispatch"] {
+        let (mut session, calls, release) = paused_update();
+        assert!(session.host_confirm(true));
+        let work = session.take_jobs().pop().unwrap();
+        let worker = std::thread::spawn(move || work.run());
+        assert_eq!(
+            calls
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+            "Atlas.Editor"
+        );
+        assert!(!session.close_blocked());
+        assert_eq!(session.request_window_close(true), WindowClose::Wait);
+        assert!(session.close_blocked());
+        assert_eq!(session.request_window_close(false), WindowClose::Wait);
+        assert!(!session.host_confirm(true));
+        assert!(session.host_action_busy());
+        release.send(code).unwrap();
+        let terminal = worker.join().unwrap();
+        assert_eq!(session.request_window_close(false), WindowClose::Wait);
+        assert!(session.apply_job(terminal));
+        assert!(!session.close_blocked());
+        assert_eq!(session.request_window_close(false), WindowClose::Exit);
+        assert_eq!(session.host_review.results[0].code, code);
+        assert!(session.host_preview(vec![update("Birch.Terminal")]));
+        apply_one(&mut session);
+        assert!(calls.try_recv().is_err());
+    }
+}
+
+#[test]
+fn paused_update_cancel_cannot_close_or_rearm_before_terminal_delivery() {
+    let (mut session, calls, release) = paused_update();
+    let ticket = session.confirmation().unwrap();
+    assert!(session.confirm(ticket));
+    let job = session.take_jobs().pop().unwrap();
+    let worker = std::thread::spawn(move || job.run());
+    assert_eq!(
+        calls
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap(),
+        "Atlas.Editor"
+    );
+    session.dismiss_or_cancel_host_review();
+    assert!(!session.confirm(ticket));
+    assert_eq!(session.request_window_close(false), WindowClose::Wait);
+    assert!(!session.host_preview(vec![update("Birch.Terminal")]));
+    release.send("unknown_after_dispatch").unwrap();
+    let result = worker.join().unwrap();
+    assert_eq!(session.request_window_close(true), WindowClose::Wait);
+    session.apply_job(result);
+    assert!(!session.close_blocked());
+    assert_eq!(session.request_window_close(false), WindowClose::Exit);
+    assert!(session.host_preview(vec![update("Birch.Terminal")]));
+    apply_one(&mut session);
+    assert!(!session.confirm(ticket));
+    assert!(calls.try_recv().is_err());
+}
+
+#[test]
 fn cancellation_after_dispatch_keeps_the_lock_until_the_obsolete_worker_terminal() {
     let fake = Arc::new(FakeExecutor::default());
     let mut session = Session::unbacked();
@@ -492,8 +651,10 @@ fn cancellation_after_dispatch_keeps_the_lock_until_the_obsolete_worker_terminal
     assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
     session.host_cancel();
     assert!(session.host_action_busy());
+    assert_eq!(session.request_window_close(false), WindowClose::Wait);
     assert!(!session.host_preview(vec![update("b")]));
     assert!(!session.apply_job(terminal));
+    assert_eq!(session.request_window_close(false), WindowClose::Exit);
     assert!(!session.host_action_busy());
     assert!(session.host_review.results.is_empty());
     assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
@@ -599,9 +760,20 @@ fn startup_hive_keyboard_flow_and_restore_require_new_preview_and_confirmation()
     assert_eq!(std::fs::read(&path).expect("read"), before);
     apply_one(&mut session);
     let digest = session.host_review.prepared[0].digest.clone();
+    let prior = session.confirmation().unwrap();
     assert!(!session.host_confirm(false));
     assert_eq!(std::fs::read(&path).expect("read"), before);
     session.apply_key(NavKey::Enter);
+    assert!(session.take_jobs().is_empty());
+    assert_eq!(session.host_review.phase, HostPhase::Ready);
+    session.activate_mode_row(Mode::Software, id.clone());
+    apply_one(&mut session);
+    assert_eq!(session.host_review.phase, HostPhase::Ready);
+    assert_eq!(std::fs::read(&path).expect("read"), before);
+    assert!(!session.confirm(prior));
+    let ticket = session.confirmation().unwrap();
+    assert!(session.confirm(ticket));
+    assert!(!session.confirm(ticket));
     apply_one(&mut session);
     assert_eq!(session.host_review.results[0].code, "succeeded");
     assert_eq!(
@@ -623,6 +795,28 @@ fn startup_hive_keyboard_flow_and_restore_require_new_preview_and_confirmation()
     );
     std::fs::remove_file(&path).expect("remove owned fixture");
     std::fs::remove_dir(&root).expect("remove owned directory");
+}
+
+#[test]
+fn keep_awake_start_and_stop_ignore_enter_until_explicit_confirmation() {
+    use devsweep_core::status::{FakeClock, KeepAwakeService, RecordingBackend};
+    let (backend, _) = RecordingBackend::pair();
+    let mut session = Session::unbacked();
+    session.host_executor = Some(Arc::new(host_review::CoreExecutor::with_awake(
+        KeepAwakeService::new(Arc::new(FakeClock::new()), Box::new(backend), true),
+    )));
+    session.show_mode(Mode::Status);
+    for expected in ["active", "stopped"] {
+        assert!(session.keep_awake_preview_toggle());
+        apply_one(&mut session);
+        session.apply_key(NavKey::Enter);
+        assert!(session.take_jobs().is_empty());
+        let ticket = session.confirmation().unwrap();
+        assert!(session.confirm(ticket));
+        assert!(!session.confirm(ticket));
+        apply_one(&mut session);
+        assert_eq!(session.host_review.results[0].code, expected);
+    }
 }
 
 #[test]
@@ -850,12 +1044,19 @@ fn selected_update_rows_invalidate_review_and_execute_as_one_ordered_batch() {
     assert!(
         matches!(&session.host_review.intents[..],[HostIntent::UpdateBatch{rows}] if rows.iter().map(|r|r.id.as_str()).collect::<Vec<_>>()==["Two","One"])
     );
+    let stale = session.confirmation().unwrap();
     assert!(session.toggle_software_update("Three"));
+    assert!(!session.confirm(stale));
     assert!(!session.host_confirm(true));
     assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
     assert!(session.preview_selected_updates());
     apply_one(&mut session);
-    assert!(session.host_confirm(true));
+    session.apply_key(NavKey::Enter);
+    assert!(session.take_jobs().is_empty());
+    assert!(!session.confirm(stale));
+    let ticket = session.confirmation().unwrap();
+    assert!(session.confirm(ticket));
+    assert!(!session.confirm(ticket));
     apply_one(&mut session);
     assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
     assert_eq!(

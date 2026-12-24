@@ -14,7 +14,9 @@ use devsweep_core::software::{
 
 use super::super::super::{
     cli::{Cli, PlanExecutionCommand, PlanPresentationCommand},
-    output::{ApplicationError, ExitClass, OutputSink, ResultFormat, write_json},
+    output::{
+        ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_output, write_json,
+    },
 };
 use crate::i18n::Locale;
 
@@ -87,6 +89,7 @@ fn run_uninstall_with(
         ));
     }
     let plan = load_plan(&command.plan)?;
+    preflight_action_output(cli.output_path())?;
     let report = execute(
         SoftwareExecutionRequest {
             plan: &plan,
@@ -436,7 +439,10 @@ mod tests {
             "software_uninstall_not_removed",
             "not removed",
         );
-        assert!(error.output_already_emitted);
+        assert_eq!(
+            error.delivery,
+            crate::application::output::ErrorDelivery::AlreadyEmitted
+        );
         assert_eq!(error.exit, ExitClass::Failed);
     }
 }
@@ -518,8 +524,15 @@ mod msi_contract_tests {
             Ok(report())
         })
         .unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+        let result = fs::read(&output).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&result).unwrap();
         assert_eq!(value["command"], "software.uninstall");
+        let conflict = run_uninstall_with(command, Locale::En, &cli, |_, _| {
+            panic!("uninstall called with an occupied result path")
+        })
+        .unwrap_err();
+        assert_eq!(conflict.code, "output_exists");
+        assert_eq!(fs::read(&output).unwrap(), result);
         assert_eq!(
             value["data"]["outcomes"][0]["msi"]["process"]["exit_code"],
             1641

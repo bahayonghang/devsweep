@@ -42,9 +42,10 @@ cargo run --locked --bin devsweep -- --help
 
 ```powershell
 cargo run --locked --bin devsweep -- clean scan --root . --scope all --format json --output observation.json
+cargo run --locked --bin devsweep -- clean review --observation observation.json
 ```
 
-从该 V1 信封中的 `data.plan.targets[].id` 读取目标 ID，然后：
+从审阅结果或扫描信封的 `data.plan.targets[].id` 复制可选目标的完整 ID，替换下方的 `TARGET_ID`，仍使用原扫描文件：
 
 ```powershell
 cargo run --locked --bin devsweep -- clean plan --observation observation.json --select TARGET_ID --output plan.json

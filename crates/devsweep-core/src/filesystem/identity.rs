@@ -9,6 +9,32 @@ use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
+/// Lexical key for comparing a recorded project root offline. This does not
+/// inspect links, establish ownership or authorize an action.
+pub fn project_root_key(path: &Path) -> Result<String> {
+    // A UNC share is itself a root. The generic lexical identity treats its
+    // server and share as segments; neither may be popped by a review filter.
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let mut components = path.components();
+        if let Some(Component::Prefix(prefix)) = components.next()
+            && matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+        {
+            let mut depth = 0usize;
+            for component in components {
+                match component {
+                    Component::Normal(_) => depth += 1,
+                    Component::ParentDir if depth == 0 => bail!("project path escapes its share"),
+                    Component::ParentDir => depth -= 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    normalize_absolute_path(path)
+}
+
 /// Produces a lexical, platform-aware identity for an absolute path without
 /// touching the filesystem. This is intentionally not a TOCTOU defense; the
 /// execution-time safety policy owns live-object revalidation.

@@ -37,10 +37,8 @@ approved CLI and desktop work for the developer cleanup workflow. Keep the
 five labelled modes, self-painted mint airy glass, and existing host authority.
 Clean will show one primary next step. Bulk selection will affect eligible
 matches across pages, preserve hidden selections, and disclose the complete
-selection before confirmation. Only an explicitly activated, labelled
-confirmation control may dispatch a reviewed host change; search Enter must
-not submit. Exit must wait for the actual mutation terminal. Keep the AI
-entry visible but explain and disable scanning outside the isolated environment.
+selection before confirmation. Keep the AI entry visible but explain and
+disable scanning outside the isolated environment.
 
 The linked spec owns the offline report interface, acceptance matrix and
 performance gates. These are delivery requirements, not measured results.
@@ -100,8 +98,12 @@ the background.
 The notification icon uses a hidden top-level receiver, version-4 callbacks
 and native Open/Exit menu commands. Re-register both the icon and its version
 on TaskbarCreated. Closing the main window exits by default. A saved
-`stay_in_tray` choice hides it only if the icon is available. Keep the running
-host-action close guard on the caption, native close and tray Exit paths.
+`stay_in_tray` choice hides it only if the icon is available and hiding succeeds.
+Caption close, native close (including Alt+F4) and tray Exit share the same
+decision. A live mutation blocks both hiding and exiting and surfaces a reason,
+even after cancellation or navigation. Release only after delivery of the real
+terminal. Hiding preserves readers; actual exit requests cancellation and lets
+the owners finish shutdown. Tray Exit never redirects to hiding.
 The tray Keep awake action opens the existing Status review and confirmation.
 
 - Only a session with background jobs (the window) calls `spawn_live`; tests

@@ -126,6 +126,7 @@ fn run_execute(
     command: &crate::application::cli::PlanExecutionCommand,
 ) -> Result<(), ApplicationError> {
     let plan = load_plan(locale, &command.plan)?;
+    super::preflight_action_output(cli.output_path())?;
     let report = execute_ai(
         &plan,
         &command.preview_digest,

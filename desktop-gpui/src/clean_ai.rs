@@ -462,7 +462,7 @@ impl CleanAiView {
         self.preview.as_ref().is_some_and(|preview| {
             preview.class == self.category
                 && preview.observation_epoch == self.observation_epoch
-                && preview.selected_snapshot == self.current_selected()
+                && &preview.selected_snapshot == self.selection_for(self.category)
         })
     }
 
@@ -483,13 +483,6 @@ impl CleanAiView {
     /// Bundle id whose restore plan was refused, when one was.
     pub fn restore_refused_bundle(&self) -> Option<&str> {
         self.restore_refused_bundle.as_deref()
-    }
-
-    fn current_selected(&self) -> BTreeSet<String> {
-        self.selected
-            .get(&self.category)
-            .cloned()
-            .unwrap_or_default()
     }
 
     /// Records one explicit scan start for one explicit home.
@@ -602,6 +595,7 @@ impl CleanAiView {
         if category != Some(self.category) || !selectable {
             return false;
         }
+        self.preview = None;
         let bucket = self.selected.entry(self.category).or_default();
         if bucket.remove(id) {
             false
@@ -613,6 +607,7 @@ impl CleanAiView {
 
     /// Clears the active section's selection. Other sections keep theirs.
     pub fn clear_selected(&mut self) {
+        self.preview = None;
         self.selected.remove(&self.category);
     }
 
@@ -660,7 +655,7 @@ impl CleanAiView {
         };
         match crate::clean::ai_preview_digest(&plan) {
             Ok(preview) => {
-                let snapshot = self.current_selected();
+                let snapshot = self.selection_for(self.category).clone();
                 self.preview = Some(AiPreviewState {
                     class: self.category,
                     digest: preview.digest,
@@ -1170,11 +1165,14 @@ mod tests {
         assert_eq!(preview.plan.targets[0].relative_path, "cache/regen-a");
         assert!(view.preview_matches_current());
 
-        // A changed selection invalidates the digest; the gate refuses stale.
+        // The edit removes the digest before the next activation.
         assert!(view.toggle_selected(&regen_b));
-        view.set_notice(None);
+        assert!(view.preview().is_none());
         assert!(view.begin_execute().is_none());
-        assert_eq!(view.notice(), Some(CleanOutcomeNotice::StalePreview));
+        assert_eq!(
+            view.notice(),
+            Some(CleanOutcomeNotice::ConfirmationRequired)
+        );
         assert_eq!(view.phase(), AiSubviewPhase::Review);
         assert!(view.preview().is_none());
 

@@ -255,6 +255,10 @@ impl Session {
         let Some((plan, preview)) = state.review.take() else {
             return;
         };
+        // Retire the preview identity before arming the write. A duplicate
+        // preview terminal must not consume the execution slot.
+        state.generation = state.generation.wrapping_add(1);
+        let generation = state.generation;
         let cancel = Arc::new(FlagCancelObserver::new());
         let progress = Arc::new(AtomicUsize::new(0));
         state.pending = Some(generation);

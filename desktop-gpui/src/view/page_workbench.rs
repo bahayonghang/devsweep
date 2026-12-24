@@ -1,5 +1,5 @@
 //! Software and Optimize workbenches. Rows plan and preview through the same
-//! Enter activation as the keyboard path; a first activation never confirms.
+//! Enter activation as the keyboard path; only the review bar confirms.
 
 use super::*;
 use crate::software_review::{SoftwareFilter, SoftwareSize, SoftwareSort};
@@ -314,7 +314,7 @@ impl ShellView {
             .shell()
             .selection(Mode::Software)
             .map(str::to_string);
-        let pending = review.pending_id().map(str::to_string);
+        let pending = review.pending_id();
         let mut rows = div()
             .id("software-rows")
             .role(gpui::Role::List)
@@ -405,18 +405,9 @@ impl ShellView {
             let review_access_id = id.clone();
             let related_id = id.clone();
             let related_access_id = id.clone();
-            let host_ready = self.session.host_review().phase == crate::host_review::Phase::Ready
-                && self
-                    .session
-                    .host_review()
-                    .intents
-                    .iter()
-                    .any(|intent| intent.id() == id);
-            let awaiting = pending.as_deref() == Some(id.as_str())
-                || (host_ready && review.segment() != Some(SoftwareSegment::Uninstall));
             let settings_only = review.needs_settings_handoff(id);
             let cli_guidance = review.administrator_cli(id);
-            let preview_only = (awaiting && review.host_backed() && !host_ready)
+            let preview_only = (pending == Some(id.as_str()) && review.host_backed())
                 || self.session.host_action_busy()
                 || (review.segment() == Some(SoftwareSegment::Startup)
                     && item.permission != "allowed")
@@ -594,15 +585,11 @@ impl ShellView {
                                         "software-row-review",
                                         if preview_only {
                                             copy::pick(locale, "Preview only", "仅预览")
-                                        } else if awaiting {
-                                            copy::pick(locale, "Confirm", "确认")
                                         } else {
                                             copy::pick(locale, "Review", "审阅")
                                         },
                                         if preview_only {
                                             ButtonKind::Disabled
-                                        } else if awaiting {
-                                            ButtonKind::Danger
                                         } else {
                                             ButtonKind::Secondary
                                         },

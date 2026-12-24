@@ -20,20 +20,11 @@ impl ShellView {
         let generation = review.generation;
         let ready = review.phase == Phase::Ready && !self.session.host_action_busy();
         let leftovers = self.session.can_review_leftovers();
-        let moving = review.intents.iter().any(|intent| matches!(intent, crate::host_review::Intent::Leftovers(row) if row.candidate.is_some()));
         let restore = review.results.iter().any(|result| result.reverse.is_some());
         let update_batch = review
             .intents
             .iter()
             .any(|intent| matches!(intent, crate::host_review::Intent::UpdateBatch { .. }));
-        let uninstall = review
-            .intents
-            .iter()
-            .any(|intent| matches!(intent, crate::host_review::Intent::Uninstall(_)));
-        let process = review
-            .intents
-            .iter()
-            .any(|intent| matches!(intent, crate::host_review::Intent::Process { .. }));
         Some(
             ui::overlay(t)
                 .id("host-action-review")
@@ -192,49 +183,21 @@ impl ShellView {
                                 ),
                             )
                         })
-                        .when(ready, |row| {
-                            row.child(
-                                ui::button(
-                                    t,
-                                    "host-action-confirm",
-                                    if moving {
-                                        copy::pick(
-                                            locale,
-                                            "Confirm move to Recycle Bin",
-                                            "确认移入回收站",
-                                        )
-                                    } else if update_batch {
-                                        copy::pick(locale, "Confirm updates", "确认更新")
-                                    } else if uninstall {
-                                        copy::pick(locale, "Confirm uninstall", "确认卸载")
-                                    } else if process {
-                                        copy::pick(locale, "Confirm ending process", "确认结束进程")
-                                    } else {
-                                        copy::pick(locale, "Confirm these changes", "确认这些更改")
-                                    },
-                                    if process || uninstall || moving {
-                                        ButtonKind::Danger
-                                    } else {
-                                        ButtonKind::Primary
-                                    },
-                                )
-                                .accessibility_id("host-action-confirm")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.session.host_review().generation == generation {
-                                        this.session.host_confirm(true);
-                                    }
-                                    cx.notify();
-                                }))
-                                .on_a11y_action(
-                                    gpui::AccessibleAction::Click,
-                                    on_view_a11y(cx, move |this, cx| {
-                                        if this.session.host_review().generation == generation {
-                                            this.session.host_confirm(true);
-                                        }
-                                        cx.notify();
-                                    }),
-                                ),
-                            )
+                        .when_some(review.intents.first().filter(|_| ready), |row, intent| {
+                            use crate::host_review::Intent;
+                            let kind = match intent {
+                                Intent::Process { .. }
+                                | Intent::Uninstall(_)
+                                | Intent::Leftovers(_) => ButtonKind::Danger,
+                                _ => ButtonKind::Primary,
+                            };
+                            row.child(self.confirmation_button(
+                                t,
+                                "host-action-confirm",
+                                intent.confirmation_label(locale),
+                                kind,
+                                cx,
+                            ))
                         }),
                 )
                 .into_any_element(),
