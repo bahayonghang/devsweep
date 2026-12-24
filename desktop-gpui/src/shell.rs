@@ -3719,7 +3719,16 @@ impl Session {
             || !self.status_received;
         self.status_received = true;
         self.status_lines.clear();
-        if self.status_snapshot() == Some(&snapshot) {
+        if let Some(last) = self.status_snapshot.as_mut()
+            && crate::status_panel::same_observation(last, &snapshot)
+        {
+            if last.snapshot_id != snapshot.snapshot_id {
+                if let Some(unique) = Arc::get_mut(last) {
+                    unique.snapshot_id = snapshot.snapshot_id;
+                } else {
+                    *last = Arc::new(snapshot);
+                }
+            }
             return changed;
         }
         self.status_panel

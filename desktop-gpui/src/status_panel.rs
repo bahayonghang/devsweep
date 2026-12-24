@@ -131,6 +131,25 @@ pub fn traffic_totals(network: &NetworkV1) -> (u64, u64) {
         })
 }
 
+/// The transport ID isn't a new point on any chart. Compare the sample
+/// time first so ordinary deliveries never walk all the metric groups.
+pub(crate) fn same_observation(a: &StatusSnapshotV1, b: &StatusSnapshotV1) -> bool {
+    a.sampled_at_unix_ms == b.sampled_at_unix_ms
+        && a.sample_window_ms == b.sample_window_ms
+        && a.logical_processor_count == b.logical_processor_count
+        && a.cpu == b.cpu
+        && a.memory == b.memory
+        && a.gpu == b.gpu
+        && a.power == b.power
+        && a.host == b.host
+        && a.thermal == b.thermal
+        && a.volumes == b.volumes
+        && a.disk_activity == b.disk_activity
+        && a.network == b.network
+        && a.processes == b.processes
+        && a.unsupported_capabilities == b.unsupported_capabilities
+}
+
 pub fn stale<T>(availability: &AvailabilityV1<T>) -> bool {
     matches!(
         availability,
@@ -1219,6 +1238,24 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn changing_only_the_observation_id_keeps_the_newest_id_without_a_frame() {
+        let mut session = Session::unbacked();
+        session.status_set_main_visible(true);
+        let mut sample = fixture_snapshot();
+        assert!(session.status_receive_live(sample.clone()));
+        sample.snapshot_id = "same-observation".to_owned();
+        assert!(!session.status_receive_live(sample.clone()));
+        assert_eq!(
+            session.status_snapshot().unwrap().snapshot_id,
+            "same-observation"
+        );
+        assert_eq!(session.status_trends().unwrap().len(), 1);
+        sample.sampled_at_unix_ms += 1000;
+        assert!(session.status_receive_live(sample));
+        assert_eq!(session.status_trends().unwrap().len(), 2);
+    }
+
     #[test]
     fn repeated_delivery_does_not_wake_views_or_displace_the_peak() {
         let mut session = Session::unbacked();
