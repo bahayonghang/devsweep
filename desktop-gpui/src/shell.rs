@@ -1797,7 +1797,10 @@ impl Session {
     pub fn apply_job(&mut self, result: JobResult) -> bool {
         match result {
             JobResult::Clean(event) => self.apply_clean_mail(event),
-            JobResult::CleanValidation { generation, preview } => {
+            JobResult::CleanValidation {
+                generation,
+                preview,
+            } => {
                 let accepted = self.clean.finish_validation(generation, preview);
                 if accepted && self.clean.preview_matches_current() && !self.clean_ai.open() {
                     self.clean_show_selected(true);
@@ -4264,6 +4267,16 @@ impl Session {
     pub fn clean_begin_review(&mut self) {
         self.clean.begin_review();
     }
+    pub fn clean_toggle_grouping(&mut self) {
+        self.clean.toggle_grouping();
+        self.refresh_clean_row_ids();
+    }
+
+    pub fn clean_overview(&mut self) {
+        self.clean_show_selected(false);
+        self.clean.show_overview();
+    }
+
     pub fn clean_toggle_group(&mut self, id: &str) {
         self.clean.toggle_group(id);
         self.refresh_checked_rows();
@@ -4423,7 +4436,7 @@ impl Session {
         checked
     }
 
-    /// Selects every conservatively recommended row in the whole report.
+    /// Selects eligible recommendations in the current filter across all pages.
     pub fn clean_select_recommended(&mut self) -> usize {
         if self.clean.phase() != CleanPhase::Found {
             return self.clean.selected_count();
@@ -4441,8 +4454,10 @@ impl Session {
     }
 
     pub fn clean_show_selected(&mut self, only: bool) {
-        if self.clean_ai.open() || self.clean.phase() != CleanPhase::Found
-            || only == self.clean.selected_only() {
+        if self.clean_ai.open()
+            || self.clean.phase() != CleanPhase::Found
+            || only == self.clean.selected_only()
+        {
             return;
         }
         let query = self.clean.show_selected(only);
@@ -4450,7 +4465,7 @@ impl Session {
         self.refresh_clean_row_ids();
     }
 
-    fn refresh_checked_rows(&mut self) {
+    pub(crate) fn refresh_checked_rows(&mut self) {
         if self.clean.selected_only() {
             self.refresh_clean_row_ids();
         }
@@ -4781,8 +4796,15 @@ impl Session {
                     .count();
                 ai.total_selected_count() - matching
             }
-            Mode::Clean if !query.is_empty() => self.clean.selected_count()
-                - self.clean.groups().iter().map(|group| group.selected_count).sum::<usize>(),
+            Mode::Clean if !query.is_empty() => {
+                self.clean.selected_count()
+                    - self
+                        .clean
+                        .groups()
+                        .iter()
+                        .map(|group| group.selected_count)
+                        .sum::<usize>()
+            }
             Mode::Software => self.hidden_updates,
             Mode::Optimize => self
                 .optimize_batch
@@ -4991,8 +5013,13 @@ impl Session {
                 .flat_map(|group| &group.outcomes)
                 .map(|outcome| outcome.target_id.as_str().to_owned())
                 .collect(),
-            None if self.clean.selected_only() => self.clean.row_ids().iter()
-                .filter(|id| self.clean.is_selected(id)).cloned().collect(),
+            None if self.clean.selected_only() => self
+                .clean
+                .row_ids()
+                .iter()
+                .filter(|id| self.clean.is_selected(id))
+                .cloned()
+                .collect(),
             None => self.clean.row_ids().to_vec(),
         };
         self.shell.set_row_ids(Mode::Clean, ids);
@@ -5129,6 +5156,7 @@ impl Session {
     }
 
     /// The focused Clean row id, if any cursor exists.
+    #[cfg(test)]
     pub fn clean_focused_row_id(&self) -> Option<String> {
         self.shell.focused_row(Mode::Clean).map(str::to_string)
     }
@@ -8264,9 +8292,38 @@ mod tests {
     }
 
     #[test]
+    fn clean_distinguishes_same_name_roots_and_keeps_category_and_report_identity() {
+        use crate::clean_workbench::CleanRowScope;
+        let mut rows = page_rows(3);
+        for (row, root) in rows
+            .iter_mut()
+            .zip(["C:/one/api", "D:/two/api", "C:/one/api"])
+        {
+            row.scope = CleanRowScope::Project { root: root.into() };
+        }
+        let mut session = Session::unbacked();
+        session.install_clean_rows_for_test(rows);
+        assert_eq!(
+            session.shell.visible_row_ids(Mode::Clean),
+            ["clean-0", "clean-2", "clean-1"]
+        );
+        assert!(session.clean_click_row("clean-2"));
+        session.clean_toggle_grouping();
+        assert_eq!(
+            session.shell.visible_row_ids(Mode::Clean),
+            ["clean-0", "clean-1", "clean-2"]
+        );
+        assert!(session.clean.is_selected("clean-2"));
+        assert_eq!(session.clean_focused_row_id().as_deref(), Some("clean-2"));
+    }
+
+    #[test]
     fn clean_all_matches_preserves_hidden_selection_and_review_restores_search() {
         let mut rows = page_rows(4);
-        for (row, id) in rows.iter_mut().zip(["find-A", "B", "find-C", "find-command"]) {
+        for (row, id) in rows
+            .iter_mut()
+            .zip(["find-A", "B", "find-C", "find-command"])
+        {
             row.id = id.into();
         }
         rows[3].recycle_eligible = false;
@@ -8282,12 +8339,18 @@ mod tests {
         assert_eq!(session.clean.selected_count(), 3);
         assert_eq!(session.hidden_selection_count(), 1);
         session.clean_show_selected(true);
-        assert_eq!(session.shell.visible_row_ids(Mode::Clean), ["find-A", "B", "find-C"]);
+        assert_eq!(
+            session.shell.visible_row_ids(Mode::Clean),
+            ["find-A", "B", "find-C"]
+        );
         assert!(!session.clean_click_row("find-C"));
         assert_eq!(session.shell.visible_row_ids(Mode::Clean), ["find-A", "B"]);
         session.clean_show_selected(false);
         assert_eq!(session.search_query(), "find-");
-        assert_eq!(session.shell.visible_row_ids(Mode::Clean), ["find-A", "find-C", "find-command"]);
+        assert_eq!(
+            session.shell.visible_row_ids(Mode::Clean),
+            ["find-A", "find-C", "find-command"]
+        );
     }
 
     #[test]

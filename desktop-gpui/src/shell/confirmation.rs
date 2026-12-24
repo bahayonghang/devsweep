@@ -49,6 +49,7 @@ impl Session {
             .then_some(Confirmation::Ai(self.preview_generation)),
             Mode::Clean => (self.clean.phase() == CleanPhase::Found
                 && self.clean.reviewing()
+                && self.clean.selected_only()
                 && self.clean.preview_matches_current())
             .then_some(Confirmation::Clean(self.preview_generation)),
             Mode::Analyze => self

@@ -423,7 +423,8 @@ fn clean_validation_does_not_block_edits_or_restore_a_retired_digest() {
     send.send(JobResult::CleanValidation {
         generation: task.generation,
         preview: original.preview().cloned(),
-    }).unwrap();
+    })
+    .unwrap();
     flush(&mut session);
     assert!(session.confirmation().is_none());
     assert_eq!(session.clean_workbench().phase(), CleanPhase::Found);

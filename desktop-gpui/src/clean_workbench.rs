@@ -9,6 +9,11 @@
 
 use std::{collections::BTreeSet, collections::HashMap, path::Path, path::PathBuf, sync::Arc};
 
+mod projection;
+use projection::Footprints;
+pub(crate) use projection::Overview;
+use std::cell::OnceCell;
+
 use devsweep_core::{
     execution::{
         ActionKind, CapacityEstimate, ConfirmationDigest, ExecutionError, ExecutionReport,
@@ -254,17 +259,8 @@ pub fn provider_of(rule_id: &str) -> &str {
 pub struct CleanCapacity {
     pub bytes: u64,
     pub incomplete: usize,
-}
-
-impl CleanCapacity {
-    fn add(&mut self, bytes: u64, complete: bool) {
-        self.bytes = self.bytes.saturating_add(bytes);
-        self.incomplete += usize::from(!complete);
-    }
-
-    pub fn label(self, locale: Locale) -> String {
-        copy::clean_capacity(locale, self.bytes, self.incomplete > 0)
-    }
+    partial: u64,
+    unknown: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,10 +324,12 @@ fn row_group_id(row: &CleanRow) -> String {
 }
 
 /// Pure whole-report projection. Filtering and paging never change group authority.
-pub fn project_clean_groups(
+fn project_clean_groups(
     rows: &[CleanRow],
     selected: &BTreeSet<String>,
     blocked: &BTreeSet<String>,
+    footprints: &Footprints,
+    row_index: &HashMap<String, usize>,
 ) -> Vec<CleanGroup> {
     let mut groups: Vec<CleanGroup> = Vec::new();
     let mut index = HashMap::new();
@@ -355,10 +353,16 @@ pub fn project_clean_groups(
         });
         let group = &mut groups[position];
         group.ids.push(row.id.clone());
-        group.capacity.add(row.bytes, row.size_complete);
+        if !footprints.covered(&row.id, |_| true) {
+            group.capacity.add(row.bytes, row.size_complete);
+        }
         if row.selectable() && !blocked.contains(&row.id) {
             group.selectable_ids.push(row.id.clone());
-            if row.selected_by_default {
+            if row.selected_by_default
+                && !footprints.covered(&row.id, |id| {
+                    !blocked.contains(id) && rows[row_index[id]].selected_by_default
+                })
+            {
                 group.recommended.add(row.bytes, row.size_complete);
             }
         }
@@ -375,7 +379,11 @@ impl CleanGroup {
         self.selected_count = 0;
         for id in &self.selectable_ids {
             let checked = selected.contains(id);
-            if if selected_only { checked } else { id.contains(query) } {
+            if if selected_only {
+                checked
+            } else {
+                id.contains(query)
+            } {
                 self.matching_eligible += 1;
                 self.selected_count += usize::from(checked);
             }
@@ -471,8 +479,10 @@ pub fn row_text(
         None => text.push_str(copy::clean_row_global(locale)),
     }
     text.push_str(" · ");
-    text.push_str(&copy::clean_bytes_label(row.bytes));
-    text.push_str(" · ");
+    if row.size_complete || row.bytes > 0 {
+        text.push_str(&copy::clean_bytes_label(row.bytes));
+        text.push_str(" · ");
+    }
     text.push_str(row.confidence(locale));
     if let Some(reason) = row.occupancy_label(locale) {
         text.push_str(" · ");
@@ -619,7 +629,10 @@ impl Validation {
         if targets.len() != self.selected.len() {
             return None;
         }
-        let saved_plan = UntrustedPlan { version: self.report.version, targets };
+        let saved_plan = UntrustedPlan {
+            version: self.report.version,
+            targets,
+        };
         // Core rejects duplicate identities and re-derives live authority again at execution.
         let plan = validate_plan(&saved_plan).ok()?;
         if cancel.is_cancel_requested() {
@@ -664,6 +677,12 @@ pub struct CleanWorkbench {
     cached_ids: Vec<String>,
     groups: Vec<CleanGroup>,
     group_index: HashMap<String, usize>,
+    footprints: Footprints,
+    projects: HashMap<String, CleanCapacity>,
+    by_project: bool,
+    partial_report: bool,
+    pub(crate) overview: OnceCell<Overview>,
+    estimate: OnceCell<CleanCapacity>,
     reviewing: bool,
     query: String,
     selected_only: bool,
@@ -701,6 +720,12 @@ impl CleanWorkbench {
             cached_ids: Vec::new(),
             groups: Vec::new(),
             group_index: HashMap::new(),
+            footprints: Footprints::default(),
+            projects: HashMap::new(),
+            by_project: false,
+            partial_report: false,
+            overview: OnceCell::new(),
+            estimate: OnceCell::new(),
             reviewing: false,
             query: String::new(),
             selected_only: false,
@@ -773,6 +798,68 @@ impl CleanWorkbench {
             .get(id)
             .and_then(|index| self.groups.get(*index))
     }
+    pub fn report_partial(&self) -> bool {
+        self.partial_report
+    }
+
+    pub fn can_group_projects(&self) -> bool {
+        !self.projects.is_empty()
+    }
+
+    pub fn by_project(&self) -> bool {
+        self.by_project
+    }
+
+    pub fn project_capacity(&self, root: &str) -> CleanCapacity {
+        self.projects[root]
+    }
+
+    pub fn target(&self, row: &CleanRow) -> Option<&UntrustedTarget> {
+        self.plan
+            .as_ref()?
+            .targets
+            .get(row.plan_index as usize)
+            .filter(|target| target.id.as_str() == row.id)
+    }
+
+    pub fn show_overview(&mut self) {
+        if self.phase == CleanPhase::Found && self.validating.is_none() {
+            self.reviewing = false;
+        }
+    }
+
+    pub fn toggle_grouping(&mut self) {
+        if self.can_group_projects() {
+            self.by_project = !self.by_project;
+            self.order_for_review();
+        }
+    }
+
+    fn order_for_review(&mut self) {
+        self.cached_ids.clear();
+        if self.by_project {
+            let mut rows: Vec<_> = self.rows.iter().collect();
+            rows.sort_by(|a, b| match (&a.scope, &b.scope) {
+                (CleanRowScope::Project { root: a }, CleanRowScope::Project { root: b }) => self
+                    .projects[b]
+                    .bytes
+                    .cmp(&self.projects[a].bytes)
+                    .then_with(|| a.cmp(b)),
+                (CleanRowScope::Project { .. }, _) => std::cmp::Ordering::Less,
+                (_, CleanRowScope::Project { .. }) => std::cmp::Ordering::Greater,
+                _ => std::cmp::Ordering::Equal,
+            });
+            self.cached_ids
+                .extend(rows.into_iter().map(|row| row.id.clone()));
+        } else {
+            self.cached_ids.extend(
+                self.groups
+                    .iter()
+                    .flat_map(|group| group.ids.iter().cloned()),
+            );
+        }
+    }
+
     pub fn reviewing(&self) -> bool {
         self.reviewing
     }
@@ -798,8 +885,7 @@ impl CleanWorkbench {
         self.groups
             .iter()
             .fold(CleanCapacity::default(), |mut total, group| {
-                total.bytes = total.bytes.saturating_add(group.capacity.bytes);
-                total.incomplete += group.capacity.incomplete;
+                total.merge(group.capacity);
                 total
             })
     }
@@ -807,19 +893,34 @@ impl CleanWorkbench {
         self.groups
             .iter()
             .fold(CleanCapacity::default(), |mut total, group| {
-                total.bytes = total.bytes.saturating_add(group.recommended.bytes);
-                total.incomplete += group.recommended.incomplete;
+                total.merge(group.recommended);
                 total
             })
     }
     pub fn selected_capacity(&self) -> CleanCapacity {
-        self.selected.iter().filter_map(|id| self.row(id)).fold(
-            CleanCapacity::default(),
-            |mut total, row| {
-                total.add(row.bytes, row.size_complete);
-                total
-            },
-        )
+        *self.estimate.get_or_init(|| {
+            let mut estimate = CleanCapacity::default();
+            for id in self.selected.iter() {
+                if !self
+                    .footprints
+                    .covered(id, |parent| self.is_selected(parent))
+                    && let Some(row) = self.row(id)
+                {
+                    estimate.add(row.bytes, row.size_complete);
+                }
+            }
+            estimate
+        })
+    }
+
+    pub fn covered_in_map(&self, id: &str) -> bool {
+        self.footprints.covered(id, |parent| {
+            if self.selected_only {
+                self.is_selected(parent)
+            } else {
+                parent.contains(&self.query)
+            }
+        })
     }
     fn rebuild_groups(&mut self) {
         let blocked = self
@@ -828,18 +929,25 @@ impl CleanWorkbench {
             .filter(|row| !self.row_selectable(row))
             .map(|row| row.id.clone())
             .collect();
-        self.groups = project_clean_groups(&self.rows, &self.selected, &blocked);
+        self.estimate.take();
+        self.overview.take();
+        self.groups = project_clean_groups(
+            &self.rows,
+            &self.selected,
+            &blocked,
+            &self.footprints,
+            &self.row_index,
+        );
         if !self.query.is_empty() || self.selected_only {
             self.refresh_selection();
         }
         self.group_index.clear();
-        self.cached_ids.clear();
         for (index, group) in self.groups.iter().enumerate() {
             for id in &group.ids {
                 self.group_index.insert(id.clone(), index);
-                self.cached_ids.push(id.clone());
             }
         }
+        self.order_for_review();
     }
     pub fn toggle_group(&mut self, id: &str) {
         if self.phase != CleanPhase::Found {
@@ -870,6 +978,7 @@ impl CleanWorkbench {
     }
 
     pub fn show_selected(&mut self, only: bool) -> &str {
+        self.overview.take();
         self.selected_only = only;
         self.refresh_selection();
         if only { "" } else { &self.query }
@@ -881,12 +990,19 @@ impl CleanWorkbench {
         }
         let selection = Arc::make_mut(&mut self.selected);
         for group in &self.groups {
-            selection.extend(group.selectable_ids.iter().filter(|id| id.contains(&self.query)).cloned());
+            selection.extend(
+                group
+                    .selectable_ids
+                    .iter()
+                    .filter(|id| id.contains(&self.query))
+                    .cloned(),
+            );
         }
         self.selection_changed();
     }
 
     pub fn filter(&mut self, query: &str) {
+        self.overview.take();
         self.query.clear();
         self.query.push_str(query);
         self.selected_only = false;
@@ -900,6 +1016,10 @@ impl CleanWorkbench {
     }
 
     fn selection_changed(&mut self) {
+        self.estimate.take();
+        if self.selected_only {
+            self.overview.take();
+        }
         self.retire_preview();
         self.reviewing = true;
         self.refresh_selection();
@@ -1021,7 +1141,8 @@ impl CleanWorkbench {
     /// accepted report. Used to decide between preview and confirm.
     pub fn preview_matches_current(&self) -> bool {
         self.preview.as_ref().is_some_and(|preview| {
-            preview.plan_epoch == self.plan_epoch && Arc::ptr_eq(&preview.selected_snapshot, &self.selected)
+            preview.plan_epoch == self.plan_epoch
+                && Arc::ptr_eq(&preview.selected_snapshot, &self.selected)
         })
     }
 
@@ -1159,10 +1280,11 @@ impl CleanWorkbench {
             outcome,
             detail,
         } = payload;
-        self.set_rows(rows);
+        self.partial_report = outcome == CleanScanOutcome::Partial;
         self.plan = plan.map(Arc::new);
         self.plan_epoch += 1;
         self.selected = Arc::default();
+        self.set_rows(rows);
         self.retire_preview();
         self.result_counts = None;
         self.execution = None;
@@ -1197,7 +1319,6 @@ impl CleanWorkbench {
         }
         self.failure_detail = detail;
         self.reviewing = false;
-        self.rebuild_groups();
     }
 
     /// True when the row entered the cleanup selection. Inspect-only, protected,
@@ -1212,7 +1333,6 @@ impl CleanWorkbench {
         if !self.row_selectable(row) {
             return false;
         }
-        self.retire_preview();
         let selected = if Arc::make_mut(&mut self.selected).remove(id) {
             false
         } else {
@@ -1278,6 +1398,17 @@ impl CleanWorkbench {
     /// Installs one row set and rebuilds the id index and the id projection
     /// exactly once.
     fn set_rows(&mut self, rows: Vec<CleanRow>) {
+        self.footprints = Footprints::index(&rows);
+        self.projects.clear();
+        for row in &rows {
+            if let CleanRowScope::Project { root } = &row.scope {
+                let total = self.projects.entry(root.clone()).or_default();
+                if !self.footprints.covered(&row.id, |_| true) {
+                    total.add(row.bytes, row.size_complete);
+                }
+            }
+        }
+        self.by_project = self.projects.len() > 1;
         self.rows = rows;
         self.rebuild_row_projections();
     }
@@ -1288,7 +1419,6 @@ impl CleanWorkbench {
         self.cached_ids.reserve(self.rows.len());
         for (index, row) in self.rows.iter().enumerate() {
             self.row_index.insert(row.id.clone(), index);
-            self.cached_ids.push(row.id.clone());
         }
         self.rebuild_groups();
     }
@@ -1308,24 +1438,36 @@ impl CleanWorkbench {
     }
 
     pub(crate) fn start_validation(&mut self, generation: u64) -> Option<Validation> {
-        if self.phase != CleanPhase::Found || self.selected.is_empty()
-            || self.native_fixture.is_some() || self.validating.is_some() {
+        if self.phase != CleanPhase::Found
+            || self.selected.is_empty()
+            || self.native_fixture.is_some()
+            || self.validating.is_some()
+        {
             return None;
         }
         let report = self.plan.clone()?;
         self.retire_preview();
         self.validating = Some(generation);
         self.set_notice(None);
-        Some(Validation { report, selected: self.selected.clone(), epoch: self.plan_epoch })
+        Some(Validation {
+            report,
+            selected: self.selected.clone(),
+            epoch: self.plan_epoch,
+        })
     }
 
-    pub(crate) fn finish_validation(&mut self, generation: u64, preview: Option<CleanPreview>) -> bool {
+    pub(crate) fn finish_validation(
+        &mut self,
+        generation: u64,
+        preview: Option<CleanPreview>,
+    ) -> bool {
         if self.validating != Some(generation) {
             return false;
         }
         self.validating = None;
-        self.preview = preview.filter(|p| p.plan_epoch == self.plan_epoch
-            && Arc::ptr_eq(&p.selected_snapshot, &self.selected));
+        self.preview = preview.filter(|p| {
+            p.plan_epoch == self.plan_epoch && Arc::ptr_eq(&p.selected_snapshot, &self.selected)
+        });
         if self.preview.is_none() {
             self.set_notice(Some(CleanOutcomeNotice::Unavailable));
         }
@@ -1334,7 +1476,9 @@ impl CleanWorkbench {
 
     #[cfg(test)]
     pub fn preview_selection(&mut self) -> bool {
-        let Some(request) = self.start_validation(1) else { return false };
+        let Some(request) = self.start_validation(1) else {
+            return false;
+        };
         let preview = request.run(&FlagCancelObserver::new());
         self.finish_validation(1, preview);
         self.preview_matches_current()
@@ -1417,13 +1561,18 @@ impl CleanWorkbench {
                     CleanPhase::Completed
                 };
                 let mut groups = Vec::<CleanResultGroup>::new();
-                let by_id: HashMap<_, _> = self
-                    .groups
+                let moved_ids = report
+                    .outcomes
                     .iter()
-                    .flat_map(|group| group.ids.iter().map(move |id| (id.as_str(), group)))
-                    .collect();
+                    .filter(|outcome| {
+                        outcome.action == ActionKind::MoveToTrash
+                            && !report.dry_run
+                            && matches!(outcome.status, OutcomeStatus::Succeeded)
+                    })
+                    .map(|outcome| outcome.target_id.as_str())
+                    .collect::<std::collections::HashSet<_>>();
                 for outcome in &report.outcomes {
-                    let original = by_id.get(outcome.target_id.as_str()).copied();
+                    let original = self.group_for_row(outcome.target_id.as_str());
                     let group_id = original
                         .map(|group| group.id.as_str())
                         .unwrap_or("unmatched");
@@ -1460,14 +1609,19 @@ impl CleanWorkbench {
                             if outcome.action == ActionKind::MoveToTrash && !report.dry_run =>
                         {
                             entry.moved_count += 1;
-                            match outcome.estimated_recoverable {
-                                CapacityEstimate::Verified { bytes } => {
-                                    entry.moved.add(bytes, true)
+                            if !self
+                                .footprints
+                                .covered(outcome.target_id.as_str(), |id| moved_ids.contains(id))
+                            {
+                                match outcome.estimated_recoverable {
+                                    CapacityEstimate::Verified { bytes } => {
+                                        entry.moved.add(bytes, true)
+                                    }
+                                    CapacityEstimate::Partial { lower_bound_bytes } => {
+                                        entry.moved.add(lower_bound_bytes, false)
+                                    }
+                                    CapacityEstimate::Unknown => entry.moved.add(0, false),
                                 }
-                                CapacityEstimate::Partial { lower_bound_bytes } => {
-                                    entry.moved.add(lower_bound_bytes, false)
-                                }
-                                CapacityEstimate::Unknown => entry.moved.add(0, false),
                             }
                         }
                         OutcomeStatus::Failed { .. } => entry.failed += 1,
@@ -1479,8 +1633,7 @@ impl CleanWorkbench {
                 let moved = groups
                     .iter()
                     .fold(CleanCapacity::default(), |mut sum, group| {
-                        sum.bytes = sum.bytes.saturating_add(group.moved.bytes);
-                        sum.incomplete += group.moved.incomplete;
+                        sum.merge(group.moved);
                         sum
                     });
                 let moved_count = groups.iter().map(|group| group.moved_count).sum();
@@ -1630,6 +1783,8 @@ impl CleanWorkbench {
                 capacity: CleanCapacity {
                     bytes: 24576,
                     incomplete: 1,
+                    partial: 12288,
+                    unknown: 0,
                 },
                 groups: vec![(
                     Ecosystem::Python,
@@ -1638,6 +1793,8 @@ impl CleanWorkbench {
                     CleanCapacity {
                         bytes: 24576,
                         incomplete: 1,
+                        partial: 12288,
+                        unknown: 0,
                     },
                 )],
             };
@@ -2728,7 +2885,8 @@ mod tests {
             ..test_row("chrome.cache", 0)
         };
         let line = row_text(Locale::En, &global, false, false, false, false);
-        assert!(line.contains("· global · 0 B · unknown size"));
+        assert!(line.contains("· global · unknown size"));
+        assert!(!line.contains("0 B"));
         assert!(line.contains("unknown"));
         // Unknown rule ids keep an honest generic rebuild line.
         assert!(line.contains("rebuild: the owning tool recreates it"));
@@ -2944,6 +3102,30 @@ mod tests {
     }
 
     #[test]
+    fn clean_estimates_count_overlapping_paths_once_in_each_scope() {
+        let mut workbench = CleanWorkbench::new();
+        let mut partial = test_row("other", 20);
+        partial.size_complete = false;
+        let mut unknown = test_row("unknown", 0);
+        unknown.size_complete = false;
+        let mut child = test_row("child", 7);
+        child.path = Some("C:/fixture/cache/data".into());
+        workbench.install_rows_for_test(vec![child, test_row("cache", 30), partial, unknown]);
+        assert_eq!(workbench.capacity().bytes, 50);
+        workbench.select_matching();
+        assert_eq!(workbench.selected_capacity().bytes, 50);
+        let en = workbench.selected_capacity().label(Locale::En);
+        assert!(
+            en.contains("30 B") && en.contains("20 B") && en.contains("1 unknown"),
+            "{en}"
+        );
+        workbench.filter("cache");
+        workbench.clear_selected();
+        assert_eq!(workbench.selected_capacity().bytes, 27);
+        assert_eq!(workbench.groups()[0].capacity.bytes, 50);
+    }
+
+    #[test]
     fn clean_groups_cache_subtotals_tri_state_and_review_only_authority() {
         let mut workbench = CleanWorkbench::new();
         let mut a = test_row("a", 10);
@@ -2962,7 +3144,9 @@ mod tests {
             workbench.groups()[0].capacity,
             CleanCapacity {
                 bytes: 30,
-                incomplete: 1
+                incomplete: 1,
+                partial: 20,
+                unknown: 0,
             }
         );
         assert_eq!(workbench.groups()[0].selection, GroupSelection::None);
@@ -2979,7 +3163,16 @@ mod tests {
         assert!(!workbench.toggle_selected("inspect"));
         workbench.toggle_group("review-only");
         assert!(workbench.selected_ids().is_empty());
-        assert!(project_clean_groups(&[], &BTreeSet::new(), &BTreeSet::new()).is_empty());
+        assert!(
+            project_clean_groups(
+                &[],
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                &Footprints::default(),
+                &HashMap::new()
+            )
+            .is_empty()
+        );
         workbench.toggle_ignored("a");
         assert_eq!(workbench.recommended_capacity().bytes, 0);
         assert_eq!(workbench.groups()[0].selectable_ids, ["b"]);
@@ -3073,7 +3266,9 @@ mod tests {
             execution.moved,
             CleanCapacity {
                 bytes: 10,
-                incomplete: 2
+                incomplete: 2,
+                partial: 10,
+                unknown: 1,
             }
         );
         assert_eq!((execution.failed, execution.skipped), (1, 1));

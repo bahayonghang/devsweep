@@ -1705,12 +1705,15 @@ fn clean_phase_line(session: &Session) -> Option<String> {
                 Some(copy::clean_global_confirm(locale).to_string())
             }
         },
-        CleanPhase::Scanning => Some(format!(
-            "{} · {}",
-            copy::clean_phase_scanning(locale, workbench.found_so_far()),
-            workbench.scan_progress().capacity.label(locale)
-        )),
-        CleanPhase::Found => Some(if workbench.preview_matches_current() {
+        CleanPhase::Scanning => Some(copy::clean_phase_scanning(locale, workbench.found_so_far())),
+        CleanPhase::Found => Some(if workbench.validating().is_some() {
+            copy::pick(
+                locale,
+                "Checking paths · edits discard this preview",
+                "正在检查路径，改选后此次预览作废",
+            )
+            .into()
+        } else if workbench.preview_matches_current() && workbench.selected_only() {
             copy::pick(
                 locale,
                 "Preview ready · confirm Recycle Bin move",
@@ -1724,8 +1727,24 @@ fn clean_phase_line(session: &Session) -> Option<String> {
                 "只读预览场景 · 无可执行摘要",
             )
             .to_string()
+        } else if workbench
+            .groups()
+            .iter()
+            .all(|group| group.selectable_ids.is_empty())
+        {
+            copy::pick(
+                locale,
+                "Inspect only · no eligible targets",
+                "仅供查看 · 无可选目标",
+            )
+            .into()
         } else if workbench.reviewing() {
-            copy::clean_selected_capacity(locale, &workbench.selected_capacity().label(locale))
+            copy::pick(
+                locale,
+                "Review targets · nothing has moved",
+                "复核目标 · 尚未移动文件",
+            )
+            .into()
         } else {
             copy::clean_found_capacity(
                 locale,
@@ -1760,6 +1779,7 @@ fn clean_phase_line(session: &Session) -> Option<String> {
 
 /// Found, cleaning, and completed scans with rows show the disk map.
 /// Landing never scans, and the AI subview keeps its own list.
+#[cfg(test)]
 fn disk_map_active(session: &Session) -> bool {
     let shell = session.shell();
     shell.surface() == Surface::Mode
@@ -1778,6 +1798,7 @@ fn map_inputs(session: &Session) -> Vec<MapInput<'_>> {
         .shell()
         .filtered_row_ids(Mode::Clean)
         .iter()
+        .filter(|id| !workbench.covered_in_map(id))
         .filter_map(|id| {
             let row = workbench.row(id)?;
             Some(MapInput {
@@ -1807,8 +1828,7 @@ fn map_capacity(
         .fold(
             crate::clean_workbench::CleanCapacity::default(),
             |mut total, row| {
-                total.bytes = total.bytes.saturating_add(row.bytes);
-                total.incomplete += usize::from(!row.size_complete);
+                total.add(row.bytes, row.size_complete);
                 total
             },
         )

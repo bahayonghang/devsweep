@@ -202,7 +202,10 @@ impl Session {
         request: crate::clean_workbench::Validation,
     ) -> bool {
         self.start_worker(
-            TaskId { kind: Kind::CleanValidation, generation },
+            TaskId {
+                kind: Kind::CleanValidation,
+                generation,
+            },
             Arc::new(FlagCancelObserver::new()),
             move |cancel| JobResult::CleanValidation {
                 generation,
