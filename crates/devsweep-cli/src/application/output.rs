@@ -268,9 +268,8 @@ fn audit_conflict(output: &ProposedFile, journal: &Path) -> bool {
 // Only destinations known from the command itself. Plan-dependent files are
 // checked after decoding, without repeating a live preview or granting authority.
 fn action_requires(cli: &Cli, output: &ProposedFile) -> bool {
-    let explicit = |path: &Path| {
-        std::path::absolute(path).is_ok_and(|path| output.conflicts_with(&path))
-    };
+    let explicit =
+        |path: &Path| std::path::absolute(path).is_ok_and(|path| output.conflicts_with(&path));
     let software = |support: bool| {
         devsweep_core::software::software_audit_v1_path().is_ok_and(|mut journal| {
             audit_conflict(output, &journal)

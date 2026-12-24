@@ -295,7 +295,10 @@ fn clean_execute_reserves_its_journal_lock_and_required_directories() {
         &audit.join("clean.jsonl"),
     );
     refuses_action_file(&mut execute(), Path::new("DevSweep/audit/v1/clean.lock"));
-    let other = execute().args(["--output", "clean.jsonl"]).output().unwrap();
+    let other = execute()
+        .args(["--output", "clean.jsonl"])
+        .output()
+        .unwrap();
     assert_eq!(other.status.code(), Some(3), "{other:?}");
     assert!(String::from_utf8_lossy(&other.stderr).contains("stale_confirmation"));
     fs::write(home.join("plan"), b"{").unwrap();
@@ -489,7 +492,10 @@ fn audited_actions_reject_their_own_missing_journal_before_opening_the_lock() {
         ),
     ] {
         fs::write(home.join("plan"), plan.to_string()).unwrap();
-        refuses_action_file(&mut unconfirmed_digest_action(home, args), &audit.join(name));
+        refuses_action_file(
+            &mut unconfirmed_digest_action(home, args),
+            &audit.join(name),
+        );
     }
     assert!(!audit.join("status.lock").exists());
 }

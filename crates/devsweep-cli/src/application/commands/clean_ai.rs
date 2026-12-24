@@ -18,7 +18,8 @@ use crate::{
             CleanCommand, Cli, Command,
         },
         output::{
-            ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_files, write_json,
+            ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_files,
+            write_json,
         },
     },
     i18n::{Locale, catalogue},
