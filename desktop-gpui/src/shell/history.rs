@@ -115,24 +115,40 @@ impl Evidence {
                 }
             };
             let total = pick(locale, "Cumulative", "累计");
-            rows.push(format!(
-                "{total} · {}: {}{} · {}: {}",
-                pick(locale, "Clean moved estimates", "清理移入回收站的估算量"),
-                bound(totals.clean.lower_bound),
-                copy::clean_bytes_label(totals.clean.known_bytes),
-                pick(locale, "Unknown sizes", "大小未知项"),
-                totals.clean.unknown_records
-            ));
-            for (label, count) in [
+            let readable = |domain| {
+                self.list.stores.iter().any(|s| {
+                    s.domain == domain
+                        && matches!(
+                            s.state,
+                            HistoryStoreState::Available | HistoryStoreState::Empty
+                        )
+                })
+            };
+            if readable(HistoryDomain::Clean) {
+                rows.push(format!(
+                    "{total} · {}: {}{} · {}: {}",
+                    pick(locale, "Clean moved estimates", "清理移入回收站的估算量"),
+                    bound(totals.clean.lower_bound),
+                    copy::clean_bytes_label(totals.clean.known_bytes),
+                    pick(locale, "Unknown sizes", "大小未知项"),
+                    totals.clean.unknown_records
+                ));
+            }
+            for (domain, label, count) in [
                 (
+                    HistoryDomain::Software,
                     pick(locale, "Software removals", "软件卸载"),
                     totals.software,
                 ),
                 (
+                    HistoryDomain::Optimize,
                     pick(locale, "Maintenance completed", "维护完成"),
                     totals.optimize,
                 ),
             ] {
+                if !readable(domain) {
+                    continue;
+                }
                 rows.push(format!(
                     "{total} · {label}: {}{}",
                     bound(count.lower_bound),
@@ -158,6 +174,13 @@ impl Evidence {
                 "dispatch_started" | "started" | "requested" | "pending" | "" => "unknown",
                 _ if op.unknown => "unknown",
                 _ if op.partial => "partial",
+                // Clean summaries de-duplicate transitions across targets.
+                // A recorded success can coexist with an unterminated start.
+                _ if op.domain == HistoryDomain::Clean
+                    && op.stable_codes.iter().any(|s| s == "started") =>
+                {
+                    pick(locale, "target evidence only", "仅有逐项证据")
+                }
                 code => code,
             };
             let mut row = copy::history_operation_line(op.domain.as_str(), &op.operation_id, code);
@@ -202,6 +225,16 @@ impl ShellState {
         }
         if let Some(evidence) = &self.audit {
             evidence.rows(self.locale, &mut rows);
+        }
+        let query = self.support_queries[Surface::History.support_index().unwrap()].trim();
+        if !query.is_empty() {
+            let query = query.to_lowercase();
+            let error = self.history_error.map(|fault| fault.message(self.locale));
+            rows.retain(|row| {
+                message == Some(row.as_str())
+                    || error == Some(row.as_str())
+                    || row.to_lowercase().contains(&query)
+            });
         }
         rows
     }

@@ -3673,19 +3673,18 @@ impl Session {
     }
 
     pub(crate) fn support_rows(&self) -> Vec<String> {
-        let query = self.search_query().trim().to_lowercase();
-        let matches = |row: &String| query.is_empty() || row.to_lowercase().contains(&query);
         let source = match self.shell.surface() {
             Surface::Protection => self.shell.protections(),
             Surface::Rules => self.shell.rules(),
-            Surface::History => {
-                let mut rows = self.shell.history_rows();
-                rows.retain(matches);
-                return rows;
-            }
+            Surface::History => return self.shell.history_rows(),
             _ => return Vec::new(),
         };
-        source.iter().filter(|row| matches(row)).cloned().collect()
+        let query = self.search_query().trim().to_lowercase();
+        source
+            .iter()
+            .filter(|row| query.is_empty() || row.to_lowercase().contains(&query))
+            .cloned()
+            .collect()
     }
 
     /// Pick a process row for its local explanation. Picking the same row
@@ -5968,26 +5967,53 @@ mod tests {
         session.save_settings().unwrap();
         let save = session.take_jobs().pop().unwrap();
         let audit = support_audit(&root);
+        let store = audit.join("clean.jsonl");
+        let records = fs::read_to_string(&store).unwrap();
+        let mixed = records
+            .replace("incomplete-42", "mixed-44")
+            .replace("moved-43", "mixed-44");
+        fs::write(&store, format!("{records}{mixed}")).unwrap();
         session.open_menu_item(3);
+        session.set_search_query("mixed-44".to_owned());
+        assert!(session.support_rows().join(" ").contains("Reading audit"));
         let newer = session.take_jobs().pop().unwrap().run();
         assert!(session.apply_job(newer));
         assert!(!session.apply_job(older));
         assert!(session.apply_job(save.run()));
         assert_eq!(session.text_scale(), 125);
+        let filtered = session.support_rows().join("\n");
+        assert!(
+            filtered.contains("Partial") && filtered.contains("mixed-44"),
+            "{filtered}"
+        );
+        assert!(
+            !filtered.contains("mixed-44 | succeeded"),
+            "one incomplete target is not a complete operation: {filtered}"
+        );
+        session.set_search_query(String::new());
         let report = session.shell().history_rows().join("\n");
         for expected in [
             "incomplete-42 | unknown",
             "moved-43",
             "corrupt_record",
             "status",
-            "At least 24 B",
+            "At least 48 B",
             "Partial",
         ] {
             assert!(report.contains(expected), "{expected}: {report}");
         }
         assert!(!report.contains("No audit operations"));
         fs::remove_dir(audit.join("status.jsonl")).unwrap();
-        fs::remove_file(audit.join("clean.jsonl")).unwrap();
+        fs::write(&store, "unreadable\n").unwrap();
+        session.refresh_history_from_store();
+        drain_support(&mut session);
+        let report = session.shell().history_rows().join("\n");
+        assert!(report.contains("could not be read") && report.contains("corrupt_record"));
+        assert!(
+            !report.contains("Clean moved estimates: At least 0 B"),
+            "{report}"
+        );
+        fs::remove_file(store).unwrap();
         session.refresh_history_from_store();
         drain_support(&mut session);
         assert!(

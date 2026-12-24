@@ -1111,12 +1111,11 @@ impl ShellView {
             "shield",
             copy::protection_title(locale),
             copy::protection_subtitle(locale),
-            copy::pick(
-                locale,
-                "No protected paths. Protect a row from the Clean review to keep it out of every selection.",
-                "暂无受保护路径。在清理审阅中保护某一行，即可让它不进入任何选择。",
-            )
-            .into(),
+            if self.session.notices().contains(&copy::StoreName::Protections) {
+                copy::pick(locale, "Protection list unavailable. Check the saved file and reopen DevSweep.", "无法读取保护列表。请检查保存的文件后重新打开 DevSweep。")
+            } else {
+                copy::pick(locale, "No protected paths. Protect a row in Clean review to exclude it from selection.", "暂无受保护路径。在清理审阅中保护某一行，即可将其排除在选择之外。")
+            }.into(),
             "lock",
             self.protection_feedback(t, cx),
             cx,
