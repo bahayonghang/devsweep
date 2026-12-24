@@ -138,6 +138,63 @@ fn clean_plan_requires_a_scan_document_and_all_supported_versions() {
 }
 
 #[test]
+fn plan_and_review_require_a_valid_scan_envelope_even_with_valid_data() {
+    let fixture = TempDir::new().unwrap();
+    let root = fixture.path();
+    let envelope = scan(root);
+    let report = &envelope["data"];
+    let run = |input: &Value| {
+        let planned = plan(root, &serde_json::to_vec(input).unwrap(), &["cache-0"]);
+        let reviewed = devsweep(root)
+            .args(["clean", "review", "--observation", "scan.json"])
+            .output()
+            .unwrap();
+        (planned, reviewed)
+    };
+    let reject = |input: &Value| {
+        let (planned, reviewed) = run(input);
+        assert_eq!(
+            (planned.status.code(), reviewed.status.code()),
+            (Some(6), Some(6)),
+            "{input}"
+        );
+        for output in [planned, reviewed] {
+            assert!(String::from_utf8_lossy(&output.stderr).starts_with("invalid_observation"));
+        }
+        assert!(!root.join("plan.json").exists());
+    };
+
+    reject(&json!([null, 1, "clean.scan", report]));
+    reject(&json!([1, "clean.scan", "succeeded", report, [], null]));
+    reject(&json!([1, report["plan"], report["health"]]));
+    for (key, value) in [
+        ("outcome", json!(["succeeded"])),
+        ("outcome", json!("failed")),
+        ("outcome", json!("partial")),
+        ("warnings", json!([1])),
+        ("error", json!({"code":"scan_failed"})),
+        ("data", json!([1, report["plan"], report["health"]])),
+    ] {
+        let mut bad = envelope.clone();
+        bad[key] = value;
+        reject(&bad);
+    }
+    for key in ["outcome", "warnings", "error"] {
+        let mut bad = envelope.clone();
+        bad.as_object_mut().unwrap().remove(key);
+        reject(&bad);
+    }
+
+    let mut partial = envelope;
+    partial["outcome"] = json!("partial");
+    partial["warnings"] = json!(["partial"]);
+    partial["data"]["health"]["completeness"] = json!("partial");
+    let (planned, reviewed) = run(&partial);
+    assert_eq!(planned.status.code(), Some(0), "{planned:?}");
+    assert_eq!(reviewed.status.code(), Some(5), "{reviewed:?}");
+}
+
+#[test]
 fn clean_plan_distinguishes_ambiguous_observations_from_duplicate_arguments() {
     let fixture = TempDir::new().unwrap();
     let root = fixture.path();

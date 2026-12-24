@@ -55,10 +55,13 @@ embedded untrusted cleanup plan remains version 2.
   that field. It means coverage was not recorded, not that all folders were
   checked. Preserve legacy completeness/diagnostics without inventing scope.
 - CLI `load_scan_report` reads a bare V1 Scan Report or the `data` in a
-  `clean.scan` V1 envelope. Check the nested V2 plan independently and
+  `clean.scan` V1 envelope. Both must be JSON objects. Require all six
+  envelope fields: `schema_version` 1, `command` `clean.scan`, `data`,
+  `outcome` matching report health (`succeeded` or `partial`), `warnings`
+  as an array of strings and `error` set to `null`. Never retry an invalid
+  envelope as a bare report. Check the nested V2 plan independently and
   reject duplicate target IDs, including conflicts outside a selection.
-  Decoding never probes target paths or calls the executor. An invalid
-  envelope cannot fall back to a bare report.
+  Decoding never probes target paths or calls the executor.
 - Human `clean scan` precedes the full target list with requested scope,
   effective coverage, action counts, confidence totals, gaps and next steps.
   Distinguish complete empty, partial empty, Inspect Only and selectable results.

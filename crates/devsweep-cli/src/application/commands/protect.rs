@@ -7,7 +7,7 @@ use devsweep_core::execution::{ProtectionError, ProtectionMutationAction, UserPr
 use super::super::{
     cli::{CleanCommand, Cli, Command, PathListCommand},
     output::{
-        ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_output, write_json,
+        ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_config_output, write_json,
     },
     presentation,
 };
@@ -73,7 +73,9 @@ fn run_mutate(
 ) -> Result<(), ApplicationError> {
     let mut list =
         UserProtectionList::load().map_err(|error| map_protection_error(locale, error))?;
-    preflight_action_output(cli.output_path())?;
+    preflight_config_output(cli.output_path(), |output| {
+        list.mutation_requires_path(output)
+    })?;
     let report = match action {
         ProtectionMutationAction::Add => list.add(path),
         ProtectionMutationAction::Remove => list.remove(path),
