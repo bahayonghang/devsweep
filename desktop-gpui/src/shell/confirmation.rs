@@ -54,8 +54,8 @@ impl Session {
             Mode::Analyze => self
                 .analyze_window
                 .as_ref()
-                .filter(|window| !window.stale() && window.recycle_digest().is_some())
-                .map(|_| Confirmation::Analyze(self.preview_generation)),
+                .and_then(AnalyzeWindow::review_generation)
+                .map(Confirmation::Analyze),
             Mode::Software | Mode::Status => {
                 let status = matches!(
                     self.host_review.intents.first()?,

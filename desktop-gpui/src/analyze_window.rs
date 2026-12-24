@@ -6,6 +6,8 @@
 //! the user saw to the same core executor `analyze trash-execute --confirm`
 //! calls. It never deletes; the executor only moves to the Recycle Bin.
 
+pub(crate) mod recycle;
+
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -33,11 +35,7 @@ pub struct AnalyzeWindow {
     pub comparison: Option<Result<devsweep_core::analysis::AnalyzeComparisonV1, &'static str>>,
     board: AnalyzeBoard,
     parent_id: u32,
-    recycle_line: Option<String>,
-    recycle_plan: Option<AnalyzeTrashPlanV1>,
-    /// The `sha256:` digest painted with the preview. Confirm passes this,
-    /// not a fresh one, so a changed file refuses.
-    recycle_digest: Option<String>,
+    recycle: recycle::Recycle,
     stale: bool,
     largest: devsweep_core::analysis::AnalyzeLargestV1,
     largest_active: bool,
@@ -64,7 +62,7 @@ impl AnalyzeWindow {
 
     #[must_use]
     pub fn recycle_line(&self) -> Option<&str> {
-        self.recycle_line.as_deref()
+        self.recycle.line.as_deref()
     }
 
     /// Walks an isolated root. Does not scan when `root` is missing.
@@ -105,9 +103,7 @@ impl AnalyzeWindow {
             comparison: None,
             board,
             parent_id,
-            recycle_line: None,
-            recycle_plan: None,
-            recycle_digest: None,
+            recycle: recycle::Recycle::default(),
             stale: false,
         })
     }
@@ -129,6 +125,7 @@ impl AnalyzeWindow {
         result: Result<devsweep_core::analysis::AnalyzeComparisonV1, &'static str>,
     ) {
         if Arc::ptr_eq(&self.snapshot, snapshot) && generation == self.comparison_generation {
+            self.cancel_recycle();
             self.comparison = Some(result);
         }
     }
@@ -162,6 +159,7 @@ impl AnalyzeWindow {
     }
 
     pub fn arm_stale(&mut self) {
+        self.cancel_recycle();
         self.stale = true;
     }
 
@@ -170,17 +168,9 @@ impl AnalyzeWindow {
         self.stale
     }
 
-    /// The digest shown with the current preview, if any.
-    #[must_use]
-    pub fn recycle_digest(&self) -> Option<&str> {
-        self.recycle_digest.as_deref()
-    }
-
-    /// Drops the preview without touching disk.
+    /// Invalidate the request even if the same IDs are reselected immediately.
     pub fn cancel_recycle(&mut self) {
-        self.recycle_line = None;
-        self.recycle_plan = None;
-        self.recycle_digest = None;
+        self.recycle = recycle::Recycle::default();
     }
 
     /// Moves the previewed node to the Recycle Bin.
@@ -207,25 +197,13 @@ impl AnalyzeWindow {
             AnalyzeSavedError,
         >,
     ) -> Result<String, String> {
-        let (Some(plan), Some(digest)) = (self.recycle_plan.clone(), self.recycle_digest.clone())
-        else {
-            let error = AnalyzeSavedError::EmptySelection;
-            let line = recycle_error_line(locale, &error);
-            self.recycle_line = Some(line.clone());
-            return Err(line);
-        };
-        if self.stale {
-            self.cancel_recycle();
-            let line = recycle_error_line(locale, &AnalyzeSavedError::StaleConfirmation);
-            self.recycle_line = Some(line.clone());
-            return Err(line);
-        }
-        match execute(&plan, &digest) {
+        let review = self
+            .take_review()
+            .map_err(|error| recycle_error_line(locale, &error))?;
+        match execute(&review.plan, &review.digest) {
             Ok(report) => {
                 let failed = report.report.as_ref().map_or(0, |item| item.failed);
                 self.stale = true;
-                self.recycle_plan = None;
-                self.recycle_digest = None;
                 let moved = report.moved_node_ids.len();
                 let line = match locale {
                     Locale::En => format!(
@@ -235,13 +213,13 @@ impl AnalyzeWindow {
                         format!("已移到回收站 {moved} 项，失败 {failed} 项。重新扫描以刷新大小。")
                     }
                 };
-                self.recycle_line = Some(line.clone());
+                self.recycle.line = Some(line.clone());
                 if failed > 0 { Err(line) } else { Ok(line) }
             }
             Err(error) => {
                 self.cancel_recycle();
                 let line = recycle_error_line(locale, &error);
-                self.recycle_line = Some(line.clone());
+                self.recycle.line = Some(line.clone());
                 Err(line)
             }
         }
@@ -342,30 +320,6 @@ impl AnalyzeWindow {
         Ok((program, args))
     }
 
-    /// Re-checks the live digest. Missing and stale digests refuse before any move.
-    pub fn confirm_recycle(&mut self, locale: Locale) -> String {
-        let Some(plan) = self.recycle_plan.clone() else {
-            let line = recycle_error_line(locale, &AnalyzeSavedError::EmptySelection);
-            self.recycle_line = Some(line.clone());
-            return line;
-        };
-        let live = match preview_analyze_trash_plan(&plan) {
-            Ok(preview) => preview,
-            Err(error) => {
-                let line = recycle_error_line(locale, &error);
-                self.recycle_line = Some(line.clone());
-                return line;
-            }
-        };
-        let shown = self.recycle_line.clone().unwrap_or_default();
-        if self.stale || !shown.contains(&live.digest) {
-            let line = recycle_error_line(locale, &AnalyzeSavedError::StaleConfirmation);
-            self.recycle_line = Some(line.clone());
-            return line;
-        }
-        self.refuse_unconfirmed(locale)
-    }
-
     pub fn show_largest(&mut self, largest: bool) {
         if self.largest_active != largest {
             self.largest_active = largest;
@@ -415,15 +369,7 @@ impl AnalyzeWindow {
 
     pub fn select(&mut self, id: u32) {
         self.board.select_from_list(id);
-        self.recycle_line = None;
-        self.recycle_plan = None;
-        self.recycle_digest = None;
-    }
-
-    #[must_use]
-    #[allow(dead_code)]
-    pub fn recycle_plan(&self) -> Option<&AnalyzeTrashPlanV1> {
-        self.recycle_plan.as_ref()
+        self.cancel_recycle();
     }
 
     /// First complete file node. Directory roots are not recycle targets here.
@@ -437,98 +383,6 @@ impl AnalyzeWindow {
                     && node.evidence == devsweep_core::analysis::AnalyzeEvidence::Complete
             })
             .map(|node| node.id)
-    }
-
-    /// Live trash preview for the selected node. Does not move or delete.
-    pub fn preview_selected(&mut self, locale: Locale) -> Result<(), String> {
-        self.cancel_recycle();
-        if self.stale {
-            let line = recycle_error_line(locale, &AnalyzeSavedError::StaleConfirmation);
-            self.recycle_line = Some(line.clone());
-            return Err(line);
-        }
-        let ids = self.board.recycle_ids();
-        if ids.is_empty() {
-            self.recycle_line = Some(recycle_error_line(
-                locale,
-                &AnalyzeSavedError::EmptySelection,
-            ));
-            return Err(AnalyzeSavedError::EmptySelection.to_string());
-        }
-        let plan = match plan_analyze_trash(&self.snapshot, &ids) {
-            Ok(plan) => plan,
-            Err(error) => {
-                self.recycle_line = Some(recycle_error_line(locale, &error));
-                return Err(error.to_string());
-            }
-        };
-        match preview_analyze_trash_plan(&plan) {
-            Ok(preview) => {
-                let refused = preview
-                    .refused
-                    .iter()
-                    .map(|row| {
-                        let rule = row
-                            .rule_id
-                            .as_ref()
-                            .map(|id| format!(" · {id}"))
-                            .unwrap_or_default();
-                        format!(
-                            "{} #{}{rule}",
-                            refusal_label(locale, row.reason_code),
-                            row.node_id
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if preview.items.is_empty() {
-                    let line = format!(
-                        "{} · {refused}",
-                        copy::pick(locale, "Selection refused", "所选项无法移入回收站")
-                    );
-                    self.recycle_line = Some(line.clone());
-                    return Err(line);
-                }
-                let accepted = preview
-                    .items
-                    .iter()
-                    .map(|item| item.node_id.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                self.recycle_plan = Some(plan);
-                self.recycle_digest = Some(preview.digest.clone());
-                let mut line = format!(
-                    "{} {accepted} | {}",
-                    copy::pick(locale, "recycle", "回收节点"),
-                    preview.digest
-                );
-                if !refused.is_empty() {
-                    line.push_str(&format!(" | {refused}"));
-                }
-                self.recycle_line = Some(line);
-                Ok(())
-            }
-            Err(error) => {
-                self.recycle_line = Some(recycle_error_line(locale, &error));
-                Err(error.to_string())
-            }
-        }
-    }
-
-    /// Confirmed=false gate. The file is not moved.
-    pub fn refuse_unconfirmed(&mut self, locale: Locale) -> String {
-        let ids = self.board.recycle_ids();
-        let line = match plan_analyze_trash(&self.snapshot, &ids) {
-            Ok(plan) => {
-                match devsweep_core::analysis::execute_analyze_trash_plan(&plan, "", false, None) {
-                    Err(error) => recycle_error_line(locale, &error),
-                    Ok(_) => recycle_error_line(locale, &AnalyzeSavedError::ConfirmationRequired),
-                }
-            }
-            Err(error) => recycle_error_line(locale, &error),
-        };
-        self.recycle_line = Some(line.clone());
-        line
     }
 }
 
@@ -768,8 +622,10 @@ mod tests {
         let core = preview_analyze_trash_plan(&plan).expect("core preview");
         assert!(line.contains(&core.digest), "{line} vs {}", core.digest);
 
-        let refused = window.refuse_unconfirmed(Locale::En);
-        assert!(refused.contains("confirmation_required"), "{refused}");
+        let refused =
+            devsweep_core::analysis::execute_analyze_trash_plan(&plan, &core.digest, false, None)
+                .unwrap_err();
+        assert_eq!(refused.code(), "confirmation_required");
         assert!(
             root.join("keep.bin").is_file(),
             "preview must not move the file"
@@ -857,14 +713,14 @@ mod tests {
         assert!(args[1].contains("keep.bin"), "{args:?}");
         assert_ne!(program, args.join(" "));
 
-        let missing_digest = window.confirm_recycle(Locale::En);
+        let missing_digest = window.take_review().unwrap_err().code();
         assert!(
             missing_digest.contains("empty_selection") || missing_digest.contains("selection"),
             "{missing_digest}"
         );
         window.preview_selected(Locale::En).expect("preview");
         window.arm_stale();
-        let stale = window.confirm_recycle(Locale::ZhCn);
+        let stale = recycle_error_line(Locale::ZhCn, &window.take_review().unwrap_err());
         assert!(stale.contains("重新扫描"), "{stale}");
         assert!(!stale.contains("成功"));
         assert!(root.join("keep.bin").is_file());
@@ -887,6 +743,8 @@ mod tests {
             session.analyze_mark(id, false);
         }
         assert!(session.analyze_preview_recycle());
+        let job = session.take_jobs().pop().unwrap();
+        assert!(session.apply_job(job.run()));
         let window = session.analyze_window().unwrap();
         let mut checked = order[..3].to_vec();
         checked.sort();
@@ -903,6 +761,9 @@ mod tests {
         session.apply_key(crate::shell::NavKey::Enter);
         assert_eq!(session.confirmation(), Some(previous));
         assert!(session.analyze_preview_recycle());
+        assert!(session.confirmation().is_none());
+        let job = session.take_jobs().pop().unwrap();
+        assert!(session.apply_job(job.run()));
         assert_ne!(session.confirmation(), Some(previous));
 
         session.analyze_context_focus(order[0]);
@@ -919,11 +780,105 @@ mod tests {
             checked
         );
         assert!(session.analyze_preview_recycle());
+        let job = session.take_jobs().pop().unwrap();
+        assert!(session.apply_job(job.run()));
         session.analyze_mark(order[1], false);
         assert!(session.analyze_window().unwrap().recycle_digest().is_none());
         assert!(session.analyze_confirm_recycle().is_err());
         assert_eq!(fs::read_dir(&fixture).unwrap().count(), 4);
         fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "release timing on a generated tree in an isolated test process"]
+    fn measure_analyze_review_response() {
+        use crate::shell::{Mode, NavKey, Session};
+        use std::time::{Duration, Instant};
+
+        let root = isolated_root("measure-review");
+        let directory = root.join("files");
+        fs::create_dir(&directory).unwrap();
+        for n in 0..256 {
+            fs::write(directory.join(format!("sample-{n}.bin")), b"sample").unwrap();
+        }
+        fs::write(root.join("sibling.bin"), b"keep").unwrap();
+        let mut session = Session::unbacked();
+        session.show_mode(Mode::Analyze);
+        assert!(session.analyze_open_isolated_root(root.clone()));
+        session.enable_background_jobs();
+        let ids = session.analyze_window().unwrap().child_ids();
+        assert_eq!(ids.len(), 2);
+        session.analyze_mark(ids[0], false);
+        for cancel in [false, true] {
+            let start = Instant::now();
+            assert!(session.analyze_preview_recycle());
+            session.dispatch_queued();
+            let feedback = start.elapsed();
+            session.apply_key(NavKey::RowLast);
+            let input = start.elapsed();
+            assert_eq!(
+                session.analyze_window().unwrap().board().list_selection(),
+                Some(ids[1])
+            );
+            if cancel {
+                session.analyze_cancel_recycle();
+            }
+            let wait = Instant::now();
+            while session.workers_pending() {
+                session.drain_mail();
+                assert!(start.elapsed() < Duration::from_secs(30));
+                std::thread::yield_now();
+            }
+            eprintln!(
+                "files=256 selected=1 cancel={cancel} feedback_us={} input_us={} terminal_us={} wait_us={}",
+                feedback.as_micros(),
+                input.as_micros(),
+                start.elapsed().as_micros(),
+                wait.elapsed().as_micros(),
+            );
+            assert_eq!(session.confirmation().is_none(), cancel);
+            session.analyze_cancel_recycle();
+            session.apply_key(NavKey::RowFirst);
+        }
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 256);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn analyze_recycle_preview_waits_for_the_worker_and_ignores_retired_requests() {
+        use crate::shell::{Mode, NavKey, Session};
+
+        let root = isolated_root("preview-worker");
+        fs::write(root.join("sample.bin"), b"unchanged").unwrap();
+        let mut session = Session::unbacked();
+        session.show_mode(Mode::Analyze);
+        assert!(session.analyze_open_isolated_root(root.clone()));
+        let id = session.analyze_window().unwrap().first_file_id().unwrap();
+        session.analyze_select(id);
+        session.enable_background_jobs();
+
+        assert!(session.analyze_preview_recycle());
+        assert!(session.confirmation().is_none());
+        let old = session.take_jobs().pop().unwrap().run();
+        session.analyze_mark(id, false);
+        session.analyze_mark(id, false);
+        session.apply_key(NavKey::Enter);
+        assert!(session.confirmation().is_none());
+        let current = session.take_jobs().pop().unwrap().run();
+        assert!(session.apply_job(current));
+        let ready = session.confirmation().unwrap();
+        assert!(!session.apply_job(old));
+        session.apply_key(NavKey::Enter);
+        assert_eq!(session.confirmation(), Some(ready));
+        assert!(session.take_jobs().is_empty());
+        session.show_mode(Mode::Clean);
+        session.show_mode(Mode::Analyze);
+        assert!(session.confirmation().is_none());
+        assert!(!session.confirm(ready));
+        assert_eq!(fs::read(root.join("sample.bin")).unwrap(), b"unchanged");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

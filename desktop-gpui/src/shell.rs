@@ -23,7 +23,7 @@ use std::{
 
 use crate::{
     analyze::AnalyzeBoard,
-    analyze_window::{AnalyzeRootChoice, AnalyzeWindow},
+    analyze_window::{AnalyzeRootChoice, AnalyzeWindow, recycle},
     clean_ai::{
         AiCategory, AiSubviewPhase, CleanAiExecutePayload, CleanAiRecoveryPayload,
         CleanAiRestorePayload, CleanAiScanPayload, CleanAiView,
@@ -1380,6 +1380,7 @@ pub enum BackgroundJob {
     StatusSnapshot {
         generation: u64,
     },
+    AnalyzePreview(recycle::PreviewRequest),
     AnalyzeOverview {
         generation: u64,
     },
@@ -1437,6 +1438,7 @@ pub enum JobResult {
         /// Boxed: a snapshot is far larger than the other results.
         result: Result<Box<StatusSnapshotV1>, String>,
     },
+    AnalyzePreview(recycle::PreviewDelivery),
     AnalyzeOverview {
         generation: u64,
         report: devsweep_core::analysis::AnalyzeOverviewV1,
@@ -1553,6 +1555,7 @@ impl BackgroundJob {
                 .map(Box::new)
                 .map_err(|error| error.to_string()),
             },
+            Self::AnalyzePreview(request) => JobResult::AnalyzePreview(request.run(flag)),
             Self::AnalyzeOverview { generation } => JobResult::AnalyzeOverview {
                 generation,
                 report: devsweep_core::analysis::analyze_overview(),
@@ -1766,6 +1769,7 @@ impl Session {
             || self.software_job.is_some()
             || self.status_job.is_some()
             || self.analyze_job.is_some()
+            || self.analyze_pending_preview().is_some()
     }
 
     /// True while a Status snapshot is being sampled off the UI thread.
@@ -1943,6 +1947,10 @@ impl Session {
                 self.apply_status_capture(result.map(|snapshot| *snapshot));
                 true
             }
+            JobResult::AnalyzePreview(delivery) => self
+                .analyze_window
+                .as_mut()
+                .is_some_and(|window| window.finish_preview(delivery)),
             JobResult::AnalyzeOverview { generation, report } => {
                 if self.overview_job != Some(generation) {
                     return false;
@@ -2100,7 +2108,9 @@ impl Session {
                 // a second Enter must not select a row and cancel the running review.
                 let software_running =
                     mode_before == Mode::Software && self.host_review.phase == HostPhase::Running;
-                if software_running || self.confirmation().is_some() {
+                if software_running
+                    || (mode_before != Mode::Analyze && self.confirmation().is_some())
+                {
                     return;
                 }
                 if self.activate_mode_enter() {
@@ -2139,6 +2149,11 @@ impl Session {
             }
         }
         self.shell.apply_key(key);
+        if mode_before == Mode::Analyze
+            && (self.shell.mode() != mode_before || self.shell.surface() != before)
+        {
+            self.analyze_cancel_recycle();
+        }
         if mode_before == Mode::Optimize
             && (self.shell.mode() != mode_before
                 || self.shell.surface() != before
@@ -2407,17 +2422,17 @@ impl Session {
             let _ = self.open_selected_analyze_root();
             return;
         }
-        let locale = self.locale();
         let selected = self
             .shell
-            .selection(Mode::Analyze)
+            .focused_row(Mode::Analyze)
             .and_then(|id| id.parse::<u32>().ok());
         let Some(window) = self.analyze_window.as_mut() else {
             return;
         };
-        if window.board().checked_count() <= 1
-            && let Some(id) = selected.or_else(|| window.child_ids().first().copied())
-        {
+        if window.comparison.is_some() {
+            return;
+        }
+        if let Some(id) = selected {
             if window.board().node(id).is_some_and(|node| {
                 node.kind == devsweep_core::analysis::AnalyzeNodeKind::Directory
             }) {
@@ -2427,21 +2442,13 @@ impl Session {
                 self.analyze_board = Some(window.board().clone());
                 return;
             }
-            if window.board().list_selection() != Some(id) {
-                window.select(id);
+            if window.board().checked_count() == 0 {
+                self.analyze_select(id);
             }
         }
-        if window.recycle_digest().is_none() && window.preview_selected(locale).is_ok() {
-            self.preview_generation = self.preview_generation.wrapping_add(1);
+        if self.confirmation().is_none() {
+            self.analyze_preview_recycle();
         }
-        let board = window.board().clone();
-        let chosen = window.board().list_selection();
-        if selected.is_none()
-            && let Some(id) = chosen
-        {
-            self.shell.select(Mode::Analyze, id.to_string());
-        }
-        self.analyze_board = Some(board);
     }
 
     fn status_enter(&mut self) {
@@ -2792,17 +2799,31 @@ impl Session {
         true
     }
 
-    /// Builds the Recycle Bin plan for the selected node and paints its live
-    /// `sha256:` digest. Nothing moves.
+    pub(crate) fn analyze_pending_preview(&self) -> Option<u64> {
+        self.analyze_window.as_ref()?.pending_preview()
+    }
+
+    /// Button and file-row Enter enqueue the same read. No file access here.
     pub fn analyze_preview_recycle(&mut self) -> bool {
+        if self.shell.mode() != Mode::Analyze
+            || self.shell.surface() != Surface::Mode
+            || self.clean.native_fixture().is_some()
+            || self.analyze_job.is_some()
+            || self.analyze_pending_preview().is_some()
+        {
+            return false;
+        }
+        let generation = self.next_generation();
         let locale = self.locale();
-        let Some(window) = self.analyze_window.as_mut() else {
+        let Some(request) = self
+            .analyze_window
+            .as_mut()
+            .and_then(|window| window.begin_preview(generation, locale))
+        else {
             return false;
         };
-        let ok = window.preview_selected(locale).is_ok();
-        self.preview_generation = self.preview_generation.wrapping_add(1);
-        self.analyze_board = Some(window.board().clone());
-        ok
+        self.jobs.push(BackgroundJob::AnalyzePreview(request));
+        true
     }
 
     /// Drops the preview. Nothing moves.
@@ -2858,11 +2879,8 @@ impl Session {
     }
 
     fn install_analyze_scan(&mut self, path: &Path) -> bool {
+        self.analyze_cancel_recycle();
         if self.background_jobs {
-            if !path.exists() {
-                self.analyze_notice = Some("analyze root is missing".to_string());
-                return false;
-            }
             if let Some((_, _, cancel)) = self.analyze_job.take() {
                 cancel.request_cancel();
             }
@@ -3985,6 +4003,7 @@ impl Session {
             return;
         }
         if mode != self.shell.mode() {
+            self.analyze_cancel_recycle();
             self.leave_batch();
             self.host_cancel();
         }
@@ -4011,6 +4030,7 @@ impl Session {
         let before = self.shell.surface();
         self.cancel_uninstall_review();
         self.leave_batch();
+        self.analyze_cancel_recycle();
         self.shell.open_menu_item(index);
         self.note_history_opened(before);
     }
@@ -4057,6 +4077,7 @@ impl Session {
         }
         self.cancel_uninstall_review();
         self.leave_batch();
+        self.analyze_cancel_recycle();
         self.shell.open_surface(Surface::Settings);
     }
 
@@ -6872,6 +6893,8 @@ mod tests {
         #[cfg(windows)]
         {
             assert!(session.analyze_preview_recycle());
+            let job = session.take_jobs().pop().unwrap();
+            assert!(session.apply_job(job.run()));
             let mut moved = Vec::new();
             let locale = session.locale();
             session

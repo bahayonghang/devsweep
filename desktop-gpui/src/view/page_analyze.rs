@@ -104,9 +104,23 @@ impl ShellView {
             handle.clone()
         };
         let origin = focus.clone();
+        let row_focus = focus.clone();
         let mut target = target
             .track_focus(&focus)
             .key_context("AnalyzeNode")
+            .when(!tile, |row| {
+                row.on_action(cx.listener(move |this, _: &Activate, host, cx| {
+                    if !row_focus.is_focused(host) || this.analyze_menu.is_some() {
+                        cx.propagate();
+                        return;
+                    }
+                    cx.stop_propagation();
+                    if this.session.focus_visible_row(&id.to_string()) {
+                        this.session.apply_key(crate::shell::NavKey::Enter);
+                        cx.notify();
+                    }
+                }))
+            })
             .on_action(cx.listener(move |this, _: &AnalyzeContextMenu, host, cx| {
                 cx.stop_propagation();
                 this.open_analyze_menu(id, tile, origin.clone(), None, host, cx);
@@ -169,21 +183,9 @@ impl ShellView {
                 .to_string(),
             )
         } else {
-            match devsweep_core::analysis::preview_analyze_trash(
-                "analyze-menu",
-                window.snapshot(),
-                &[id],
-            ) {
-                Ok(preview) => preview.refused.first().map(|item| {
-                    let label = crate::analyze_window::refusal_label(locale, item.reason_code);
-                    item.rule_id
-                        .as_ref()
-                        .map_or_else(|| label.to_string(), |rule| format!("{label} · {rule}"))
-                }),
-                Err(_) => Some(
-                    copy::pick(locale, "Cannot verify this item", "无法核实此项目").to_string(),
-                ),
-            }
+            // Checking an observed row grants no authority. The preview worker
+            // reports live refusals for the entire selection in one review.
+            None
         };
         let items = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         self.session.analyze_context_focus(id);
@@ -1347,8 +1349,10 @@ impl ShellView {
             copy::Locale::En => format!("{count} selected · {bytes}"),
             copy::Locale::ZhCn => format!("已选 {count} 项 · {bytes}"),
         };
-        let armed = window.recycle_digest().is_some() && !window.stale();
-        ui::card(t)
+        let checking = window.pending_preview().is_some();
+        let armed = window.recycle_digest().is_some();
+        ui::overlay(t)
+            .p(ui::SPACE_2)
             .gap(ui::SPACE_1)
             .child(
                 div()
@@ -1357,22 +1361,40 @@ impl ShellView {
                     .items_center()
                     .flex_wrap()
                     .gap(ui::SPACE_2)
-                    .child(div().flex_1().child(label))
-                    .when(count > 0 && !window.stale() && !armed, |bar| {
-                        bar.child(
-                            ui::button(
-                                t,
-                                "analyze-preview-recycle",
-                                copy::pick(locale, "Preview Recycle Bin move", "预览移到回收站"),
-                                ButtonKind::Secondary,
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_features(ui::tabular_numerals())
+                            .child(label),
+                    )
+                    .when(
+                        count > 0
+                            && !window.stale()
+                            && !armed
+                            && !checking
+                            && self.session.analyze_scanning().is_none(),
+                        |bar| {
+                            bar.child(
+                                ui::button(
+                                    t,
+                                    "analyze-preview-recycle",
+                                    copy::pick(
+                                        locale,
+                                        "Preview Recycle Bin move",
+                                        "预览移到回收站",
+                                    ),
+                                    ButtonKind::Primary,
+                                )
+                                .accessibility_id("analyze-preview-recycle")
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.session.analyze_preview_recycle();
+                                        cx.notify();
+                                    },
+                                )),
                             )
-                            .accessibility_id("analyze-preview-recycle")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.session.analyze_preview_recycle();
-                                cx.notify();
-                            })),
-                        )
-                    })
+                        },
+                    )
                     .when(armed, |bar| {
                         bar.child(self.confirmation_button(
                             t,
@@ -1381,7 +1403,9 @@ impl ShellView {
                             ButtonKind::Danger,
                             cx,
                         ))
-                        .child(
+                    })
+                    .when(armed || checking, |bar| {
+                        bar.child(
                             ui::button(
                                 t,
                                 "analyze-cancel-recycle",
@@ -1396,9 +1420,30 @@ impl ShellView {
                         )
                     }),
             )
-            .when_some(window.recycle_line(), |bar, line| {
-                bar.child(ui::muted(t, line.to_string()))
-            })
+            .when_some(
+                if checking {
+                    Some(copy::pick(
+                        locale,
+                        "Checking the selection…",
+                        "正在复核所选项…",
+                    ))
+                } else {
+                    window.recycle_line()
+                },
+                |bar, line| {
+                    let status = SharedString::from(line.to_owned());
+                    bar.child(
+                        div()
+                            .id("analyze-recycle-status")
+                            .accessibility_id("analyze-recycle-status")
+                            .role(gpui::Role::Status)
+                            .aria_label(status.clone())
+                            .max_h(rems(5.0))
+                            .overflow_y_scroll()
+                            .child(ui::muted(t, status)),
+                    )
+                },
+            )
             .into_any_element()
     }
 }

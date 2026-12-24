@@ -27,6 +27,7 @@ pub(super) enum Kind {
     Snapshot,
     Overview,
     Analyze,
+    AnalyzePreview,
 }
 
 impl Kind {
@@ -62,6 +63,7 @@ impl TaskId {
             Snapshot => session.status_job,
             Overview => session.overview_job,
             Analyze => session.analyze_job.as_ref().map(|job| job.0),
+            AnalyzePreview => session.analyze_pending_preview(),
         };
         slot == Some(self.generation)
     }
@@ -88,6 +90,7 @@ impl BackgroundJob {
             Self::StatusSnapshot { generation } => (Snapshot, generation),
             Self::AnalyzeOverview { generation } => (Overview, generation),
             Self::AnalyzeScan { generation, .. } => (Analyze, generation),
+            Self::AnalyzePreview(request) => (AnalyzePreview, &request.generation),
         };
         TaskId {
             kind,
@@ -438,6 +441,12 @@ impl Session {
             Overview => {
                 self.overview_job = None;
                 self.overview_failure = Some(fault);
+                return;
+            }
+            AnalyzePreview => {
+                if let Some(window) = self.analyze_window.as_mut() {
+                    window.preview_failed(message);
+                }
                 return;
             }
             Analyze => JobResult::AnalyzeScan {
