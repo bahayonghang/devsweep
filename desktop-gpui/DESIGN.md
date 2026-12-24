@@ -629,6 +629,18 @@ native caption targets are optical or system geometry, not text spacing.
   inset `{colors.input}` ring. A 2px `{colors.input}` ring alone cannot be seen
   on the primary button, whose fill is `{colors.input}`.
 
+### Software lists and evidence
+
+- Keep the three task tabs, search, sorting and current range ahead of the
+  rows. Use one mint paper, a readable text row with a fixed avatar slot and
+  a flat detail well. At wide widths put detail beside the list; stack it
+  below at narrow widths. Wrap long evidence and scroll without covering
+  the review bar. Keep the same layout when an icon arrives or fails.
+- Distinguish the cursor, the inspected identity and checked updates. Switching
+  tasks restores the list, not permission to act. Show source restrictions
+  and missing observations in words. Never treat a failed read as zero apps.
+  Only the shared host review confirms a change.
+
 ### Explicit confirmation and close feedback
 
 - Preview and confirmation are separate tab stops with different identities.
