@@ -5714,6 +5714,11 @@ impl Session {
             self.shell.reject_result();
             return false;
         }
+        // A stop can arrive between worker return and receipt delivery.
+        let stop_requested = self
+            .clean_cancel
+            .as_ref()
+            .is_some_and(|flag| flag.is_cancel_requested());
         self.finish_clean(id);
         match event {
             MailEvent::CleanScan { payload, .. } => {
@@ -5723,7 +5728,8 @@ impl Session {
                 self.clean.on_scan_result(payload);
                 self.refresh_clean_row_ids();
             }
-            MailEvent::CleanExecute { payload, .. } => {
+            MailEvent::CleanExecute { mut payload, .. } => {
+                payload.canceled |= stop_requested;
                 self.clean.on_execute_result(payload);
                 if self.clean.execution().is_some() {
                     self.reset_clean_row_view();

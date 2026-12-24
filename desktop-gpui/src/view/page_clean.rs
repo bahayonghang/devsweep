@@ -755,6 +755,9 @@ impl ShellView {
                     copy::clean_phase_completed(locale)
                 },
             ))
+            .when_some(execution.late_stop_note(locale), |card, note| {
+                card.child(ui::muted(t, note))
+            })
             .when_some(execution.digest.as_deref(), |card, digest| {
                 card.child(ui::muted(t, review::readable(digest)))
             })
@@ -814,6 +817,12 @@ impl ShellView {
                     OutcomeStatus::Failed { message } => {
                         format!("{}: {}", copy::pick(locale, "Failed", "失败"), message)
                     }
+                    status if status.is_canceled_before_start() => copy::pick(
+                        locale,
+                        "Skipped: canceled before the move started",
+                        "跳过：移动开始前已取消",
+                    )
+                    .to_string(),
                     OutcomeStatus::Skipped { reason } => {
                         format!("{}: {}", copy::pick(locale, "Skipped", "跳过"), reason)
                     }

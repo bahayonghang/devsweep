@@ -533,11 +533,21 @@ pub struct CleanExecutionSummary {
     pub skipped: usize,
     /// Live digest the executor verified, as `sha256:` plus hex.
     pub digest: Option<String>,
-    /// Whether cooperative cancellation was requested for this run.
+    pub cancel_requested: bool,
+    /// At least one target was skipped because the executor honored the request.
     pub canceled: bool,
 }
 
 impl CleanExecutionSummary {
+    pub fn late_stop_note(&self, locale: Locale) -> Option<&'static str> {
+        (self.cancel_requested && !self.canceled).then(|| {
+            copy::pick(
+                locale,
+                "Cancellation requested. No target was skipped because of it.",
+                "曾请求取消，没有目标因此跳过。",
+            )
+        })
+    }
     pub fn outcome(&self, id: &str) -> Option<&TargetOutcome> {
         let (group, index) = self.outcome_index.get(id)?;
         self.groups.get(*group)?.outcomes.get(*index)
@@ -659,7 +669,6 @@ pub struct CleanWorkbench {
     preview: Option<CleanPreview>,
     notice: Option<CleanOutcomeNotice>,
     failure_detail: Option<String>,
-    result_counts: Option<(usize, usize)>,
     execution: Option<CleanExecutionSummary>,
     last_scope: Option<CleanScope>,
     suggestions: Vec<PathBuf>,
@@ -701,7 +710,6 @@ impl CleanWorkbench {
             preview: None,
             notice: None,
             failure_detail: None,
-            result_counts: None,
             execution: None,
             last_scope: None,
             suggestions: Vec::new(),
@@ -1178,7 +1186,6 @@ impl CleanWorkbench {
         self.retire_preview();
         self.set_notice(None);
         self.failure_detail = None;
-        self.result_counts = None;
         self.execution = None;
         self.progress = CleanScanProgress::default();
     }
@@ -1189,7 +1196,8 @@ impl CleanWorkbench {
 
     #[cfg(test)]
     pub fn result_counts(&self) -> Option<(usize, usize)> {
-        self.result_counts
+        let execution = self.execution()?;
+        Some((execution.moved_count, execution.selected))
     }
 
     pub fn suggestions(&self) -> &[PathBuf] {
@@ -1257,7 +1265,6 @@ impl CleanWorkbench {
         self.retire_preview();
         self.set_notice(None);
         self.failure_detail = None;
-        self.result_counts = None;
         self.execution = None;
         self.progress = CleanScanProgress::default();
         self.last_scope = Some(scope);
@@ -1287,7 +1294,6 @@ impl CleanWorkbench {
         self.selected = Arc::default();
         self.set_rows(rows);
         self.retire_preview();
-        self.result_counts = None;
         self.execution = None;
         self.progress = CleanScanProgress {
             phase: None,
@@ -1514,7 +1520,6 @@ impl CleanWorkbench {
         self.phase = CleanPhase::Failed;
         self.retire_preview();
         self.execution = None;
-        self.result_counts = None;
         self.failure_detail = Some(detail.to_owned());
         self.set_notice(Some(notice));
     }
@@ -1523,7 +1528,6 @@ impl CleanWorkbench {
     pub fn on_execute_result(&mut self, payload: CleanExecutePayload) {
         self.retire_preview();
         self.execution = None;
-        self.result_counts = None;
         match payload.report {
             None => {
                 let failure = payload.failure.unwrap_or(CleanExecuteFailure::Failed);
@@ -1544,8 +1548,11 @@ impl CleanWorkbench {
                 }
             }
             Some(report) => {
-                self.result_counts = Some((report.succeeded, report.selected));
-                let notice = if payload.canceled && report.succeeded < report.selected {
+                let canceled = report
+                    .outcomes
+                    .iter()
+                    .any(|outcome| outcome.status.is_canceled_before_start());
+                let notice = if canceled {
                     Some(CleanOutcomeNotice::Canceled)
                 } else {
                     CleanOutcomeNotice::from_execution_report(&report)
@@ -1624,16 +1631,14 @@ impl CleanWorkbench {
                         sum
                     });
                 let moved_count = groups.iter().map(|group| group.moved_count).sum();
-                let history_incomplete = payload.canceled
+                let history_incomplete = canceled
                     || report.outcomes.iter().any(|outcome| {
                         let message = match &outcome.status {
                             OutcomeStatus::Failed { message } => message,
                             OutcomeStatus::Skipped { reason } => reason,
                             _ => return false,
                         };
-                        message.contains("audit")
-                            || message.contains("canceled")
-                            || message.contains("halted")
+                        message.contains("audit") || message.contains("halted")
                     });
                 let outcome_index = groups
                     .iter()
@@ -1659,7 +1664,8 @@ impl CleanWorkbench {
                     failed: report.failed,
                     skipped: report.skipped,
                     digest: Some(format!("sha256:{}", report.confirmation_digest.as_str())),
-                    canceled: payload.canceled,
+                    cancel_requested: payload.canceled,
+                    canceled,
                     report,
                 });
             }
@@ -1669,7 +1675,7 @@ impl CleanWorkbench {
     /// Truthful history entry for the last terminal execution, if any.
     pub fn history_entry(&self, locale: Locale) -> Option<String> {
         let execution = self.execution.as_ref()?;
-        let entry = if execution.canceled && execution.succeeded < execution.selected {
+        let mut entry = if execution.canceled {
             copy::history_clean_canceled(
                 locale,
                 execution.selected,
@@ -1687,6 +1693,10 @@ impl CleanWorkbench {
                 execution.digest.as_deref().unwrap_or(""),
             )
         };
+        if let Some(note) = execution.late_stop_note(locale) {
+            entry.push(' ');
+            entry.push_str(note);
+        }
         Some(format!(
             "{entry} {} {}",
             copy::clean_moved_summary(
@@ -1713,6 +1723,7 @@ impl CleanWorkbench {
                 | "results-pages"
                 | "previewed"
                 | "complete"
+                | "late-stop"
                 | "mixed"
                 | "canceled"
                 | "audit-failed"
@@ -1787,7 +1798,7 @@ impl CleanWorkbench {
             self.toggle_selected("fixture-0");
         } else if matches!(
             state,
-            "complete" | "mixed" | "canceled" | "audit-failed" | "results-pages"
+            "complete" | "late-stop" | "mixed" | "canceled" | "audit-failed" | "results-pages"
         ) {
             let outcomes = self.rows.len() - 1;
             let mut report = ExecutionReport {
@@ -1812,9 +1823,11 @@ impl CleanWorkbench {
                             "fixture: audit terminal persistence failed; physical result unknown"
                                 .to_string(),
                     }
-                } else if state == "canceled" || (state == "audit-failed" && index > 0) {
+                } else if state == "canceled" {
+                    OutcomeStatus::canceled_before_start()
+                } else if state == "audit-failed" {
                     OutcomeStatus::Skipped {
-                        reason: "fixture: canceled or halted before action started".to_string(),
+                        reason: "execution halted after audit persistence failure".to_string(),
                     }
                 } else if state == "mixed" && index == 1 {
                     OutcomeStatus::Failed {
@@ -1856,7 +1869,7 @@ impl CleanWorkbench {
             self.on_execute_result(CleanExecutePayload {
                 report: Some(report),
                 failure: None,
-                canceled: state == "canceled",
+                canceled: matches!(state, "canceled" | "late-stop"),
             });
         }
         true
@@ -2649,14 +2662,18 @@ mod tests {
         workbench.on_execute_result(payload(1, 0, 1));
         assert_eq!(workbench.notice(), Some(CleanOutcomeNotice::Mixed));
 
-        // A canceled run that did not move everything reports canceled.
+        // A cancellation skip preserves the moves already acknowledged.
+        let mut stopped = test_execution_report(1, 0, 1);
+        stopped.outcomes[1].status = OutcomeStatus::canceled_before_start();
         workbench.on_execute_result(CleanExecutePayload {
-            report: Some(test_execution_report(0, 0, 1)),
+            report: Some(stopped),
             failure: None,
             canceled: true,
         });
         assert_eq!(workbench.notice(), Some(CleanOutcomeNotice::Canceled));
         assert_eq!(workbench.phase(), CleanPhase::Completed);
+        assert_eq!(workbench.result_counts(), Some((1, 2)));
+        assert!(workbench.execution().unwrap().history_incomplete);
         let entry = workbench
             .history_entry(Locale::ZhCn)
             .expect("canceled history entry");
@@ -3313,6 +3330,7 @@ mod tests {
         let execution = workbench.execution().unwrap();
         assert_eq!(execution.report, report);
         assert_eq!(execution.moved_count, 2);
+        assert_eq!(workbench.result_counts(), Some((2, 5)));
         assert_eq!(
             execution.moved,
             CleanCapacity {
@@ -3337,6 +3355,35 @@ mod tests {
                 &execution.moved.label(locale)
             )));
             assert!(entry.contains(copy::pick(locale, "At least", "至少")));
+        }
+    }
+
+    #[test]
+    fn late_clean_stop_request_does_not_replace_actual_moves_failures_or_safety_skips() {
+        for (report, notice) in [
+            (
+                test_execution_report(1, 0, 0),
+                CleanOutcomeNotice::TrashReported,
+            ),
+            (test_execution_report(0, 1, 0), CleanOutcomeNotice::Failed),
+            (test_execution_report(1, 0, 1), CleanOutcomeNotice::Mixed),
+        ] {
+            let mut workbench = CleanWorkbench::new();
+            workbench.on_execute_result(CleanExecutePayload {
+                report: Some(report.clone()),
+                failure: None,
+                canceled: true,
+            });
+            let receipt = workbench.execution().unwrap();
+            assert!(receipt.cancel_requested);
+            assert!(!receipt.canceled);
+            assert!(!receipt.history_incomplete);
+            assert_eq!(workbench.notice(), Some(notice));
+            assert_eq!(receipt.moved_count, report.succeeded);
+            assert_eq!(receipt.skipped, report.skipped);
+            let history = workbench.history_entry(Locale::En).unwrap();
+            assert!(history.contains("Clean executed"), "{history}");
+            assert!(history.contains("Cancellation requested"), "{history}");
         }
     }
 
@@ -3462,6 +3509,7 @@ mod tests {
             "inherited",
             "previewed",
             "complete",
+            "late-stop",
             "mixed",
             "canceled",
             "audit-failed",

@@ -109,6 +109,8 @@ Changing pages or sorting with `F7` keeps your checks. **Select matches** and **
 
 Preview checks the paths in the background, then shows all selected targets and the live digest. Changing a check, protection or ignore rule invalidates the preview. Only **Confirm move to Recycle Bin** requests a move. Results list each outcome. Moved sizes are estimates, not free space. After cancellation or an audit error, History can show fewer items than the session report.
 
+A stop request cannot interrupt a move already in progress. If no target was skipped because of the request, the result and session history note the request but keep the actual outcome. A completed move still counts.
+
 ## Downloads review (C5)
 
 In desktop Clean, select Downloads and choose Review installers, or run `devsweep clean scan --scope downloads`. Only qualifying direct Windows Installer files appear. Select individual rows, preview the saved plan and confirm to move them to the Recycle Bin. The folder, nested directories and other personal files stay in place.

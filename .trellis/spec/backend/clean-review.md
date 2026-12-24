@@ -85,6 +85,10 @@ preview snapshot; view code only projects that state.
   all selected targets and is not moved capacity. Observed bytes never promise
   physical disk-space recovery; incomplete/unknown values remain qualified.
 - Completion and the session history entry derive from the same report.
+  A stop request is not a cancellation outcome. Only targets actually skipped
+  because of cancellation make the result canceled. If none were skipped for
+  that reason, keep the returned status and counts, mention the request, and
+  do not mark History incomplete on that basis.
   Persisted History contains recorded evidence, not a complete manifest of all
   selected targets. Cancellation can produce skipped outcomes without any audit
   record; a terminal write/sync failure can disagree with readable journal bytes.
@@ -96,7 +100,7 @@ preview snapshot; view code only projects that state.
   semantics to these Toggle controls or make the focused node its own active
   descendant. Verify Mixed as native UIA Indeterminate, not only a painted dash.
 - `DEVSWEEP_CLEAN_REVIEW_FIXTURE` is an optional explicit native review hook.
-  Its closed value is `<en|zh>:<empty|landing|session|missing|long|scanning|scanning-global|scanned|review|inherited|pages|previewed|complete|mixed|canceled|audit-failed|results-pages>`,
+  Its closed value is `<en|zh>:<empty|landing|session|missing|long|scanning|scanning-global|scanned|review|inherited|pages|previewed|complete|late-stop|mixed|canceled|audit-failed|results-pages>`,
   optionally followed by `:100`, `:110` or `:125` for text scale. `landing`
   has one saved path, `empty` none, `session` a temporary path, `missing`
   an unavailable path, and `long` two paths including a long Unicode name.
@@ -104,6 +108,8 @@ preview snapshot; view code only projects that state.
   `scanning-global` enters global discovery without a new snapshot after
   observing three project targets.
   `inherited` shows the first Windows target covered by a protected parent.
+  `late-stop` returns all successful moves despite a stop request; `canceled`
+  returns only pre-dispatch cancellation skips.
   `pages` and `results-pages` provide 100 synthetic review and result rows,
   respectively, for checking page ranges, real focus and disabled endpoints.
   An absent variable launches normally; invalid/non-Unicode values fail closed

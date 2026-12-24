@@ -74,13 +74,12 @@ impl Receipt {
             .map(|target_id| TargetOutcome {
                 target_id,
                 action: ActionKind::MoveToTrash,
-                status: OutcomeStatus::Skipped {
-                    reason: if canceled {
-                        "Synthetic: canceled / 演练已取消"
-                    } else {
-                        "Synthetic: counting only / 演练只计数，未移动文件"
+                status: if canceled {
+                    OutcomeStatus::canceled_before_start()
+                } else {
+                    OutcomeStatus::Skipped {
+                        reason: "Synthetic: counting only / 演练只计数，未移动文件".into(),
                     }
-                    .into(),
                 },
                 estimated_recoverable: CapacityEstimate::Unknown,
             })
