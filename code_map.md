@@ -167,6 +167,9 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
   outcomes.
 - `crates/devsweep-cli/tests/cli_contract.rs` - exhaustive parser/help contract.
 - `crates/devsweep-cli/tests/five_mode_contract.rs` - shipped-mode reachability and fail-closed roots.
+- `crates/devsweep-cli/tests/clean_plan.rs` - saved Scan Report compatibility,
+  ordered selection and rejection through CLI processes and large in-process argv.
+  `application/commands/clean.rs::load_scan_report` owns read-only decoding.
 - `crates/devsweep-cli/src/bin/process_fixture.rs` - child/grandchild process-tree test fixture.
 - `crates/devsweep-cli/src/tui/mod.rs` - crate-private TUI composition entrypoint (bare `devsweep`).
 - `crates/devsweep-cli/src/tui/shell/mod.rs` - five-mode shell navigation and presentation settings.

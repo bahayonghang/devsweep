@@ -1,10 +1,14 @@
 //! Frozen-grammar Clean handler.
 
-use std::{fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+};
 
 use devsweep_core::{
     execution::{ConfirmationDigest, ExecutionError, ExecutionReport, ExecutionRequest, Executor},
-    model::{CleanupIntent, ScanReport, TargetId, UntrustedPlan},
+    model::{CLEANUP_PLAN_VERSION, CleanupIntent, ScanReport, TargetId, UntrustedPlan},
     plan::validate_plan,
     scan::{ScanOptions, ScanProgressPolicy, Sweeper},
 };
@@ -94,26 +98,44 @@ fn run_scan(command: &CleanScanCommand, locale: Locale, cli: &Cli) -> Result<(),
 
 fn run_plan(command: &CleanPlanCommand, locale: Locale) -> Result<(), ApplicationError> {
     let observation = load_scan_report(&command.observation)?;
-    let mut selected = Vec::new();
+    // Borrow the argument strings and move only requested observations into the index.
+    let mut requested = HashMap::with_capacity(command.select.len());
     for id in &command.select {
-        let target = observation
-            .plan
-            .targets
-            .iter()
-            .find(|target| target.id.as_str() == id)
-            .ok_or_else(|| {
-                ApplicationError::failed("unknown_target", format!("unknown cleanup target: {id}"))
-            })?;
+        requested.insert(id.as_str(), None);
+    }
+    for target in observation.plan.targets {
+        if let Some(slot) = requested.get_mut(target.id.as_str()) {
+            *slot = Some(target);
+        }
+    }
+
+    let mut selected = Vec::with_capacity(requested.len());
+    let mut duplicate = None;
+    for id in &command.select {
+        let Some(slot) = requested.remove(id.as_str()) else {
+            // As before, unknown and Inspect Only errors precede plan validation.
+            duplicate.get_or_insert(id);
+            continue;
+        };
+        let mut target = slot.ok_or_else(|| {
+            ApplicationError::failed("unknown_target", format!("unknown cleanup target: {id}"))
+        })?;
         if matches!(target.intent, CleanupIntent::InspectOnly { .. }) {
             let message = catalogue(locale)
                 .render("clean.v1.error.inspect_only", &[], None)
                 .unwrap_or_else(|_| "inspect-only".to_string());
             return Err(ApplicationError::failed("inspect_only_target", message));
         }
-        let mut selected_target = target.clone();
-        selected_target.selected_by_default = true;
-        selected.push(selected_target);
+        target.selected_by_default = true;
+        selected.push(target);
     }
+    if let Some(id) = duplicate {
+        return Err(ApplicationError::failed(
+            "invalid_plan",
+            format!("duplicate cleanup target id: {id}"),
+        ));
+    }
+    drop(requested);
     let plan = UntrustedPlan {
         version: observation.plan.version,
         targets: selected,
@@ -240,23 +262,64 @@ fn load_scan_report(path: &Path) -> Result<ScanReport, ApplicationError> {
             format!("failed to read {}: {error}", path.display()),
         )
     })?;
-    if let Ok(envelope) = serde_json::from_slice::<serde_json::Value>(&bytes)
-        && envelope.get("schema_version") == Some(&serde_json::json!(1))
-        && let Some(data) = envelope.get("data")
-    {
-        return serde_json::from_value(data.clone()).map_err(|error| {
-            ApplicationError::failed(
-                "invalid_observation",
-                format!("failed to decode observation {}: {error}", path.display()),
-            )
-        });
+    // Decode envelope data directly into the closed core DTO. Only a top-level
+    // report version identifies a bare report; never retry a rejected envelope.
+    #[derive(serde::Deserialize)]
+    struct Document {
+        version: Option<u32>,
+        schema_version: Option<u32>,
+        command: Option<String>,
+        data: Option<ScanReport>,
     }
-    serde_json::from_slice(&bytes).map_err(|error| {
+
+    let invalid = |detail: &str| {
         ApplicationError::failed(
             "invalid_observation",
-            format!("failed to decode observation {}: {error}", path.display()),
+            format!("failed to decode observation {}: {detail}", path.display()),
         )
-    })
+    };
+    let decode_error = |error: serde_json::Error| invalid(&error.to_string());
+    let document: Document = serde_json::from_slice(&bytes).map_err(decode_error)?;
+    let report = match (
+        document.version,
+        document.schema_version,
+        document.command.as_deref(),
+        document.data,
+    ) {
+        (Some(_), None, None, None) => serde_json::from_slice(&bytes).map_err(decode_error)?,
+        (None, Some(1), Some("clean.scan"), Some(report)) => report,
+        _ => {
+            return Err(invalid(
+                "expected a scan report or a clean.scan V1 envelope",
+            ));
+        }
+    };
+    if !report.has_supported_version() {
+        return Err(invalid(&format!(
+            "unsupported scan report version {}",
+            report.version
+        )));
+    }
+    if report.plan.version != CLEANUP_PLAN_VERSION {
+        return Err(ApplicationError::failed(
+            "invalid_plan",
+            format!(
+                "unsupported cleanup plan version {}; re-run `devsweep clean scan` and `devsweep clean plan`",
+                report.plan.version
+            ),
+        ));
+    }
+    let mut ids = HashSet::with_capacity(report.plan.targets.len());
+    for target in &report.plan.targets {
+        let id = target.id.as_str();
+        if !ids.insert(id) {
+            return Err(ApplicationError::failed(
+                "ambiguous_target",
+                format!("multiple observations for cleanup target: {id}"),
+            ));
+        }
+    }
+    Ok(report)
 }
 
 fn load_validated_selection(
