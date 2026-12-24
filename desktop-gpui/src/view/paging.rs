@@ -10,12 +10,14 @@ pub(super) struct Paging {
     pub(super) request_focus: bool,
     pub(super) page: gpui::ScrollHandle,
     pub(super) rows: gpui::ScrollHandle,
+    pub(super) review: host_review::EvidenceScroll,
 }
 
 pub(super) enum FocusTarget {
     Section,
     Group,
     Row { id: String, nested: bool },
+    AnalyzeTile(u32),
 }
 
 impl FocusTarget {
@@ -39,7 +41,7 @@ fn reveal_delta(viewport: Bounds<gpui::Pixels>, bounds: Bounds<gpui::Pixels>) ->
     }
 }
 
-fn reveal(scroll: &gpui::ScrollHandle, bounds: Bounds<gpui::Pixels>) -> gpui::Pixels {
+pub(super) fn reveal(scroll: &gpui::ScrollHandle, bounds: Bounds<gpui::Pixels>) -> gpui::Pixels {
     let delta = reveal_delta(scroll.bounds(), bounds);
     let mut offset = scroll.offset();
     let old = offset.y;
@@ -65,6 +67,19 @@ impl ShellView {
             || shell.screen_covered()
             || self.analyze_menu.is_some()
         {
+            return;
+        }
+        let reviewing = match mode {
+            Mode::Optimize => self.session.batch().showing_review(),
+            Mode::Software | Mode::Status => {
+                self.session.host_review().phase != crate::host_review::Phase::Idle
+            }
+            _ => false,
+        };
+        paging
+            .review
+            .prepare_focus(reviewing, requested && mode == Mode::Status, window, cx);
+        if reviewing && mode == Mode::Optimize {
             return;
         }
         let ids = shell.visible_row_ids(mode);
@@ -169,10 +184,10 @@ impl ShellView {
         let geometry = gpui::ScrollHandle::new();
         control.track_scroll(&geometry).on_action(cx.listener(
             move |this, _: &RevealCleanFocus, _, cx| {
-                if let FocusTarget::Row { id, .. } = &target
-                    && !this.session.focus_visible_row(id)
-                {
-                    return;
+                match &target {
+                    FocusTarget::Row { id, .. } if !this.session.focus_visible_row(id) => return,
+                    FocusTarget::AnalyzeTile(id) => this.session.analyze_context_focus(*id),
+                    _ => {}
                 }
                 let rows = &this.paging.rows;
                 let bounds = target.page_bounds(geometry.bounds(), |b| reveal(rows, b));

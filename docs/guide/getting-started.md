@@ -121,6 +121,19 @@ choosing **Exit** in the tray. Canceling does not undo work already started.
 When no change is running, closing the window exits by default. If you chose
 to stay in the tray, the window hides instead, provided the tray is available.
 
+**Status** and the tray panel share one sampler. **Pause** freezes the main
+readings and trends, even if you minimize and restore the window. The open
+tray panel still gets new readings. The tray icon alone does not keep sampling
+active. If sampling stops unexpectedly, open **Status** and choose **Resume**.
+
+Check the sample time and window before comparing readings. Trend peaks cover
+up to 60 observations. Missing or stale values leave gaps. System CPU covers
+all logical cores, but a process using two full cores reads 200%. A high CPU
+label means consecutive samples exceeded 80% of one core for at least 12 seconds.
+The system count, sampled processes and search matches can differ. For processes
+with the same name, check the PID and creation time in the separate review.
+**Keep awake** also opens a review, even from the tray.
+
 If a read cannot start or stops unexpectedly, retry on the same page. In Software,
 use **Refresh**. Missing icons do not prevent you from reading the list. After
 30 minutes the desktop requests cancellation of a read and waits for it to stop.

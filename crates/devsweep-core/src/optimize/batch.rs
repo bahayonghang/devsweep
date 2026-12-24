@@ -235,6 +235,19 @@ impl MaintenanceBatchReport {
     }
 }
 
+/// Progress is observation only. Recorded follows a durable terminal or skip;
+/// starting does not assert that the adapter ran.
+pub enum BatchProgress<'a> {
+    Starting {
+        index: usize,
+        id: &'a str,
+    },
+    Recorded {
+        batch_id: &'a str,
+        item: &'a BatchResultItem,
+    },
+}
+
 impl MaintenanceExecutor {
     fn resolve_batch_item(
         &self,
@@ -313,6 +326,22 @@ impl MaintenanceExecutor {
         cancel: Option<&dyn CancelObserver>,
         mut progress: impl FnMut(usize, &str),
     ) -> Result<MaintenanceBatchReport, MaintenanceExecutionError> {
+        self.execute_batch_observed(plan, expected_digest, confirmed, cancel, |event| {
+            if let BatchProgress::Starting { index, id } = event {
+                progress(index, id);
+            }
+        })
+    }
+
+    /// Also publish each committed outcome before resolving the next item.
+    pub fn execute_batch_observed(
+        &self,
+        plan: &MaintenancePlanV2,
+        expected_digest: &str,
+        confirmed: bool,
+        cancel: Option<&dyn CancelObserver>,
+        mut progress: impl FnMut(BatchProgress<'_>),
+    ) -> Result<MaintenanceBatchReport, MaintenanceExecutionError> {
         if !confirmed {
             return Err(MaintenanceExecutionError::ConfirmationRequired);
         }
@@ -326,7 +355,10 @@ impl MaintenanceExecutor {
         journal.batch_size = Some(preview.operations.len());
         let mut outcomes = Vec::with_capacity(preview.operations.len());
         for (index, item) in preview.operations.iter().enumerate() {
-            progress(index, &item.operation_id);
+            progress(BatchProgress::Starting {
+                index,
+                id: &item.operation_id,
+            });
             let live = if cancel.is_some_and(|flag| flag.is_cancel_requested()) {
                 Err(BatchSkipReason::Canceled)
             } else {
@@ -365,6 +397,10 @@ impl MaintenanceExecutor {
                     record_skip(&mut journal, &item.operation_id, &preview.digest, reason)?
                 }
             };
+            progress(BatchProgress::Recorded {
+                batch_id: &batch_id,
+                item: &result,
+            });
             outcomes.push(result);
         }
         Ok(MaintenanceBatchReport {

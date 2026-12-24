@@ -142,7 +142,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
   `crates/devsweep-core/src/status/process_action_audit.rs` -
   PID/creation-time-bound process review, protected classes and audited termination;
   process-specific events share the Status journal without becoming liveness proof.
-- `crates/devsweep-core/src/optimize/batch.rs` - ordered maintenance plans, live batch previews and per-item audit outcomes.
+- `crates/devsweep-core/src/optimize/batch.rs` - ordered maintenance plans, live batch previews, item boundaries and recorded audit outcomes.
 - `crates/devsweep-core/src/history/totals.rs` - aggregate terminal results by domain and track incomplete evidence.
 - `crates/devsweep-core/src/history/mod.rs` - inspect-only reader for the fixed
   Clean/Software/Optimize/Status V1 domains, including Software support lifecycle.
@@ -207,6 +207,7 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `desktop-gpui/src/view/page_clean.rs` - single-step scope setup, folder edits, one-scan consent, progress and review. `Session` owns the saved-root observations and edit transaction.
 - `desktop-gpui/src/fonts.rs` - cached local font catalogue, bounded searchable choices and missing-family detection; Settings owns enumeration and selection.
 - `desktop-gpui/src/view/page_*.rs` - Clean, Software/Optimize, Analyze, Status, and Settings/support pages.
+- `desktop-gpui/src/analyze_window/recycle.rs`, `shell/analyze_recycle.rs` - Analyze live review, explicit single-use dispatch and terminal receipts; `shell/analyze_recycle/native.rs` gates a Windows test window without system moves.
 - `desktop-gpui/src/view/paging.rs` - shared page range, accessible controls, native row focus and scroll reveal for the shell's ID windows.
 - `desktop-gpui/src/shell.rs` - `Session` state machine, shared close decision and generation-guarded `BackgroundJob` queue.
 - `desktop-gpui/src/shell/confirmation.rs`, `desktop-gpui/src/view/confirmation.rs` - current review identity, explicit keyboard, pointer and UIA activation, and blocked-close feedback.
@@ -214,12 +215,15 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `desktop-gpui/src/shell/workers.rs` - owned worker terminals, cancellation and deadline handling for queued jobs and Clean/AI; `shell/workers/tests.rs` drives controlled failures, retries and late delivery.
 - `desktop-gpui/src/clean_workbench.rs` - Clean requested/effective scope, cached
   grouped recycle-only selection, preview authority and per-target completion.
-- `desktop-gpui/src/clean_ai.rs`, `clean_map.rs` - Clean AI subview and
-  confidence-qualified disk-map projection; no execution authority.
+- `desktop-gpui/src/clean.rs`, `clean_ai.rs` - isolated AI home gate, category
+  selection snapshots, worker preview and separate execution/recovery evidence.
+  `shell/workers/tests.rs` hosts the synthetic native AI receipt.
+- `desktop-gpui/src/clean_map.rs` - confidence-qualified disk-map projection;
+  no execution authority.
 - `desktop-gpui/src/software_review.rs`, `optimize_board.rs`, `workbench_review.rs` - Software/Optimize review models; host reads only in `load_host`.
-- `desktop-gpui/src/host_review.rs`, `view/host_review.rs` - immutable host review,
-  core previews, explicit confirmation, results and fixed actions for the
-  currently approved startup/update/keep-awake/process scope.
+- `desktop-gpui/src/host_review.rs`, `view/host_review.rs` - target-bound host previews,
+  full evidence, keyboard scrolling, fixed confirmation and return controls for
+  Software and Status. Optimize reuses the evidence reader.
 - `desktop-gpui/src/host_action_tests.rs` - fake-executor Session regressions for
   stale authority, inverse startup review, finite leases and lifecycle cleanup.
 - `desktop-gpui/src/view/page_workbench.rs` - Software task tabs, indexed rows,
@@ -229,9 +233,11 @@ workspace with reusable core and CLI/TUI crates plus Trellis/Codex scaffolding.
 - `desktop-gpui/src/software_icons.rs` - bounded positive/negative icon cache and
   local fixed-drive, no-reparse resource reads for background Software jobs.
 - `desktop-gpui/src/host_review/` - reviewed uninstall identity and receipt-bound leftover moves.
-- `desktop-gpui/src/shell/optimize_batch.rs`, `desktop-gpui/src/view/page_optimize.rs` - maintenance selection, worker progress and result rows.
+- `desktop-gpui/src/shell/optimize_batch.rs`, `shell/optimize_batch/evidence.rs`, `view/page_optimize.rs` - single and ordered plans, Settings handoffs, progress, cancellation and per-item receipts.
 - `desktop-gpui/src/tray/windows.rs`, `desktop-gpui/src/view/tray_panel.rs` - Windows notification callbacks, panel visibility and shared Status samples.
-- `desktop-gpui/src/analyze*.rs`, `status_panel.rs` - Analyze board/window and Status projections.
+- `desktop-gpui/src/analyze.rs`, `analyze_window.rs` - Analyze selection and cached folder/ranked projections shared by `view/page_analyze.rs`. `shell/analyze_navigation.rs` covers paging, focus and the Windows display fixture.
+- `desktop-gpui/src/view/page_status.rs`, `src/status_panel.rs` - sample age, trend peaks, process counts and the main/tray readings.
+- `desktop-gpui/src/view/tray_panel/receipt.rs`, `src/shell/status_replay.rs` - isolated Windows receipt, synthetic samples, failure, subscription and refresh counts.
 - `desktop-gpui/assets/` - beaver master PNG/ICO, licensed Earth still (see `desktop-gpui/THIRD_PARTY_NOTICES.txt`), original `icons/*.svg`.
 - `desktop-gpui/vendor/gpui_windows/` - patched GPUI Windows backend.
 - Linux review build: `cargo build --features linux-preview` (X11 backend, not a delivery target).

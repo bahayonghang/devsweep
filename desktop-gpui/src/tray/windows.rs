@@ -21,7 +21,10 @@ pub(crate) enum Event {
     Open,
     Exit,
     Visibility,
+    Status,
     Awake,
+    #[cfg(test)]
+    Receipt(usize),
 }
 
 type Notify = fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool;
@@ -76,6 +79,13 @@ impl State {
             }
         }
     }
+    fn rebuild(&self, hwnd: HWND) {
+        self.register(hwnd);
+        if !self.added.get() && self.tucked.get() {
+            self.emit(Event::Open);
+        }
+    }
+
     fn emit(&self, event: Event) {
         let _ = self.sender.try_send(event);
     }
@@ -132,8 +142,9 @@ impl Tray {
         if self.state.tucked.replace(tucked) != tucked
             && self.available()
             && let Some(hwnd) = self.receiver
+            && !(self.state.notify)(NIM_MODIFY, &self.state.data(hwnd))
         {
-            (self.state.notify)(NIM_MODIFY, &self.state.data(hwnd));
+            self.state.rebuild(hwnd);
         }
     }
     pub(crate) fn available(&self) -> bool {
@@ -205,11 +216,13 @@ unsafe extern "system" fn receiver_proc(
     data: usize,
 ) -> LRESULT {
     let state = unsafe { &*(data as *const State) };
+    #[cfg(test)]
+    if msg == WM_APP + 54 && std::env::var_os("DEVSWEEP_NATIVE_TRAY_RECEIPT").is_some() {
+        state.emit(Event::Receipt(w.0));
+        return LRESULT(0);
+    }
     if msg != 0 && msg == state.taskbar_created {
-        state.register(hwnd);
-        if !state.added.get() {
-            state.emit(Event::Open);
-        }
+        state.rebuild(hwnd);
         return LRESULT(0);
     }
     if msg == CALLBACK && ((l.0 as u32) >> 16) == ICON_ID && state.added.get() {
@@ -347,10 +360,8 @@ pub(crate) fn place_panel(window: &gpui::Window, anchor: POINT) {
         if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
             break;
         }
-        let width = (rect.right - rect.left).min(work.right - work.left);
-        let height = (rect.bottom - rect.top).min(work.bottom - work.top);
-        let x = (anchor.x - width).clamp(work.left, work.right - width);
-        let y = (anchor.y - height).clamp(work.top, work.bottom - height);
+        let (x, y, width, height) =
+            panel_bounds(work, anchor, rect.right - rect.left, rect.bottom - rect.top);
         let _ = unsafe {
             SetWindowPos(
                 hwnd,
@@ -363,6 +374,66 @@ pub(crate) fn place_panel(window: &gpui::Window, anchor: POINT) {
             )
         };
     }
+}
+
+fn panel_bounds(work: RECT, anchor: POINT, width: i32, height: i32) -> (i32, i32, i32, i32) {
+    let width = width.min(work.right - work.left);
+    let height = height.min(work.bottom - work.top);
+    let x = (anchor.x - width).clamp(work.left, work.right - width);
+    let y = (anchor.y - height).clamp(work.top, work.bottom - height);
+    (x, y, width, height)
+}
+
+#[test]
+fn popup_fits_the_anchors_work_area_after_a_dpi_change() {
+    let work = RECT {
+        left: -1920,
+        top: -250,
+        right: 0,
+        bottom: 790,
+    };
+    let anchor = POINT { x: -1890, y: -215 };
+    assert_eq!(
+        panel_bounds(work, anchor, 612, 834),
+        (-1920, -250, 612, 834)
+    );
+    let anchor = POINT { x: 18, y: 920 };
+    assert_eq!(panel_bounds(work, anchor, 510, 695), (-510, 95, 510, 695));
+    assert_eq!(
+        panel_bounds(work, anchor, 2200, 1300),
+        (-1920, -250, 1920, 1040)
+    );
+}
+
+#[test]
+fn taskbar_rebuild_requires_v4_or_reopens_the_tucked_window() {
+    let (sender, receiver) = async_channel::unbounded();
+    let mut state = State {
+        sender,
+        added: Cell::new(true),
+        language: Cell::new(Locale::En),
+        tucked: Cell::new(true),
+        icon: None,
+        taskbar_created: WM_APP + 100,
+        notify: |message, data| {
+            assert_eq!(data.uID, ICON_ID);
+            match message {
+                NIM_ADD => true,
+                NIM_SETVERSION => {
+                    assert_eq!(unsafe { data.Anonymous.uVersion }, NOTIFYICON_VERSION_4);
+                    true
+                }
+                _ => panic!("unexpected notification"),
+            }
+        },
+    };
+    state.rebuild(HWND::default());
+    assert!(state.added.get());
+    assert!(receiver.is_empty());
+    state.notify = |message, _| message != NIM_SETVERSION;
+    state.rebuild(HWND::default());
+    assert!(!state.added.get());
+    assert!(matches!(receiver.try_recv(), Ok(Event::Open)));
 }
 struct TrayIcon {
     handle: windows::Win32::UI::WindowsAndMessaging::HICON,

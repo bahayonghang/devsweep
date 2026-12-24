@@ -1076,20 +1076,6 @@ pub fn clean_ai_phase_cleaning(locale: Locale) -> &'static str {
     }
 }
 
-pub fn clean_ai_phase_completed(locale: Locale) -> &'static str {
-    match locale {
-        Locale::En => "The AI review action finished.",
-        Locale::ZhCn => "AI 审查操作已结束。",
-    }
-}
-
-pub fn clean_ai_phase_failed(locale: Locale) -> &'static str {
-    match locale {
-        Locale::En => "The AI review action did not finish.",
-        Locale::ZhCn => "AI 审查操作未完成。",
-    }
-}
-
 pub fn clean_ai_category_name(locale: Locale, id: &str) -> &'static str {
     match (locale, id) {
         (Locale::En, "cache") => "cache",
@@ -1216,6 +1202,17 @@ pub fn clean_ai_row_unsupported(locale: Locale) -> &'static str {
 /// Locale-neutral core reason code as user copy. Unknown codes stay verbatim.
 pub fn clean_ai_reason(locale: Locale, reason: &str) -> String {
     let mapped = match (locale, reason) {
+        (_, "selectable") => clean_ai_row_selectable(locale),
+        (_, "deletion_policy") => pick(
+            locale,
+            "Git worktrees cannot be moved safely",
+            "无法安全移出 Git 工作树",
+        ),
+        (_, "incomplete_observation") => {
+            pick(locale, "Session list is incomplete", "会话列表不完整")
+        }
+        (_, "protected") => clean_ai_row_protected(locale),
+        (_, "unsupported_version") => clean_ai_row_unsupported(locale),
         (Locale::En, "not_regen") => "not a regenerable cache",
         (Locale::En, "current_version") => "current version",
         (Locale::En, "current_unknown") => "current version unknown",
@@ -1309,10 +1306,35 @@ pub fn clean_ai_restore_refused(locale: Locale) -> &'static str {
     }
 }
 
-pub fn clean_ai_home_unavailable(locale: Locale) -> &'static str {
-    match locale {
-        Locale::En => "No AI provider home is available from USERPROFILE/HOME.",
-        Locale::ZhCn => "无法从 USERPROFILE/HOME 解析 AI 提供程序主目录。",
+pub fn clean_ai_gate(locale: Locale, gate: &crate::clean::ExplicitAiHome) -> String {
+    use crate::clean::{ExplicitAiHome, ExplicitAiHomeRefusal::*};
+    match gate {
+        ExplicitAiHome::Unset => clean_ai_isolated_home_required(locale).into(),
+        ExplicitAiHome::Isolated(home) => {
+            clean_ai_home_line(locale, &crate::ui::display_path(home))
+        }
+        ExplicitAiHome::Refused(reason) => {
+            let detail = match reason {
+                Empty => pick(locale, "The folder path is empty.", "目录路径为空。"),
+                NotAbsolute => pick(locale, "Use an absolute path.", "请使用绝对路径。"),
+                OutsideTemp => pick(
+                    locale,
+                    "Use a folder inside the temporary directory without links or parent traversal.",
+                    "请使用系统临时目录内的文件夹，路径不能包含链接或上级目录跳转。",
+                ),
+                MissingPrefix => pick(
+                    locale,
+                    "A folder name must start with devsweep-gpui-c11-.",
+                    "路径中须有以 devsweep-gpui-c11- 开头的文件夹。",
+                ),
+                NotADirectory => pick(
+                    locale,
+                    "The folder is missing or inaccessible. Check the path and reopen AI tools.",
+                    "文件夹不存在或无法访问。请检查路径后重新打开 AI 工具。",
+                ),
+            };
+            format!("{} {detail}", pick(locale, "Scan refused.", "已拒绝扫描。"))
+        }
     }
 }
 
@@ -1321,9 +1343,11 @@ pub fn clean_ai_home_unavailable(locale: Locale) -> &'static str {
 pub fn clean_ai_isolated_home_required(locale: Locale) -> &'static str {
     match locale {
         Locale::En => {
-            "AI review needs an explicit temporary home. Real .codex, .claude, and Cursor profiles are not read."
+            "DEVSWEEP_AI_REVIEW_HOME is not set. Use an absolute path to an isolated devsweep-gpui-c11- folder under the system temporary directory. Personal profiles are never scanned."
         }
-        Locale::ZhCn => "AI 审阅需要显式临时主目录。不会读取真实的 .codex、.claude 或 Cursor。",
+        Locale::ZhCn => {
+            "未设置 DEVSWEEP_AI_REVIEW_HOME。请指定系统临时目录下以 devsweep-gpui-c11- 开头的隔离文件夹绝对路径。不会扫描个人配置。"
+        }
     }
 }
 
@@ -1331,18 +1355,18 @@ pub fn clean_ai_isolated_home_required(locale: Locale) -> &'static str {
 /// the real user profile was read.
 pub fn clean_ai_home_line(locale: Locale, home: &str) -> String {
     match locale {
-        Locale::En => format!("AI home: {home}"),
-        Locale::ZhCn => format!("AI 主目录：{home}"),
+        Locale::En => format!("Isolated AI folder: {home}"),
+        Locale::ZhCn => format!("AI 隔离目录：{home}"),
     }
 }
 
 pub fn clean_ai_keys_hint(locale: Locale) -> &'static str {
     match locale {
         Locale::En => {
-            "Keyboard: F8 opens AI review without scanning; Enter scans or confirms the active AI category; Space toggles the focused row; Alt+Up/Alt+Down move the row cursor; Escape closes the AI review."
+            "F8 opens AI tools. Space toggles a row. Alt+Up/Down moves focus. Only Confirm AI move submits a preview."
         }
         Locale::ZhCn => {
-            "键盘：F8 打开 AI 审查且不扫描；Enter 扫描或确认当前 AI 分类；空格切换当前行；Alt+↑/Alt+↓ 移动行光标；Escape 关闭 AI 审查。"
+            "F8 打开 AI 工具。空格切换勾选，Alt+↑/↓ 移动焦点。只有“确认 AI 移出”能提交预览。"
         }
     }
 }
@@ -1816,9 +1840,9 @@ pub fn analyze_treemap_title(locale: Locale) -> &'static str {
 pub fn analyze_treemap_description(locale: Locale) -> &'static str {
     match locale {
         Locale::En => {
-            "Rectangle area represents only observed lower-bound bytes. Unknown-size entries appear in the list only."
+            "Area uses the positive sizes shown, including lower bounds. Zero and unknown sizes stay in the list."
         }
-        Locale::ZhCn => "矩形面积仅表示已观测的容量下限；容量未知的条目只在列表中显示。",
+        Locale::ZhCn => "面积按图中正数容量（含下界）计算，零值和未知项保留在列表中。",
     }
 }
 
@@ -2470,8 +2494,6 @@ mod tests {
                 clean_ai_landing_prompt(locale),
                 clean_ai_phase_scanning(locale),
                 clean_ai_phase_cleaning(locale),
-                clean_ai_phase_completed(locale),
-                clean_ai_phase_failed(locale),
                 clean_ai_confirm_action(locale),
                 clean_ai_row_selectable(locale),
                 clean_ai_row_inspect_only(locale),
@@ -2483,7 +2505,6 @@ mod tests {
                 clean_ai_recovery_empty(locale),
                 clean_ai_restore_action(locale),
                 clean_ai_restore_refused(locale),
-                clean_ai_home_unavailable(locale),
                 clean_ai_isolated_home_required(locale),
                 clean_ai_keys_hint(locale),
                 clean_keys_hint(locale),

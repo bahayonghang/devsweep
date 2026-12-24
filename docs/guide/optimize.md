@@ -1,12 +1,13 @@
 # Optimize catalogue and maintenance
 
-Optimize mode presents a closed eight-operation Windows maintenance catalogue. It does not invent operations, request elevation, or treat opening Windows Settings as completed maintenance. Run it as a standard user.
+Optimize lists a fixed set of Windows maintenance tasks. Start as a standard user. The desktop shows which tasks require administrator privileges and explains why a task cannot run.
 
-The catalogue is the only rendering source. Each row has a stable id and one of three badges:
+The catalogue has 20 entries with stable IDs:
 
-- **Runs here** — `dns.flush` executes native System32 `ipconfig.exe /flushdns` for at most 10 seconds. No other command is composed or searched on `PATH`.
-- **Opens Windows Settings** — `settings.storage_recommendations`, `settings.search`, and `settings.energy_recommendations` open a frozen Settings page. A successful launch is recorded as **launched**, never as an optimization completion. DevSweep does not change the setting.
-- **Guidance only** — `guidance.drive_optimize`, `guidance.system_integrity`, `guidance.filesystem_check`, and `guidance.network_reset` are display-only. They have no preview or run action.
+- **Runs here**: Seven tasks have checkboxes. For example, `dns.flush` runs System32 `ipconfig.exe /flushdns` with a ten-second timeout.
+- **Opens Windows Settings**: `settings.storage_recommendations`, `settings.search`, and `settings.energy_recommendations` each open a specific page after a separate review. You decide what to change there.
+- **Guidance only**: Eight entries provide instructions without a run action. Expand **Guidance and system settings** to read them or review a Settings shortcut.
+- **Read-only**: Disk health and local Windows Update status cannot be added to a batch.
 
 Storage and Search Settings rows require Windows build 22000 or later. Energy recommendations require build 22624 or later. DevSweep consumes the core typed build query (`RtlGetVersion`). If that query fails, the Settings rows are unavailable; DevSweep does not guess a version.
 
@@ -27,7 +28,9 @@ devsweep optimize run --plan dns-plan.json --preview-digest sha256:DIGEST --conf
 
 Cancellation before dispatch, failure, timeout, and unknown after dispatch are distinct terminals. Recovery reads the Optimize audit journal and does not redispatch. The journal is stored only at `%LOCALAPPDATA%\DevSweep\audit\v1\optimize.jsonl`. Legacy `%APPDATA%\devsweep\audit.jsonl` is not used or imported.
 
-TUI and Desktop follow the same staged states: checking, ready, selected, previewing, preview-ready, confirming, running (DNS only) or launching (Settings only), then terminal or unknown. The sticky summary never calls a Settings launch or guidance display a completed optimization.
+On the desktop, nothing is checked initially. Select tasks in the order you want them to run and choose **Review plan**. Read the impact, prerequisites and live digest before confirming. Use the arrow keys or Page Up and Page Down to scroll through the evidence. **Back to list** keeps the selection. Changing it requires a fresh review.
+
+**Stop after current item** prevents later tasks from starting. It does not undo a task already in progress. The receipt lists each outcome in order, with its audit ID when available. Only successful maintenance tasks count. If the result is unknown after dispatch, check the audit before trying again.
 
 ## Local Windows update status
 

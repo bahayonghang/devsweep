@@ -216,6 +216,7 @@ pub struct ShellView {
     font_search: Entity<TextInput>,
     fonts: crate::fonts::FontCatalogue,
     analyze_menu: Option<page_analyze::NodeMenu>,
+    analyze_expiry: Option<(std::time::Instant, gpui::Task<()>)>,
     paging: paging::Paging,
 }
 
@@ -378,6 +379,17 @@ impl ShellView {
         if self.analyze_menu.is_some() {
             self.close_analyze_menu(host, cx);
             return;
+        }
+        if !self.session.shell().menu_open() && self.session.shell().surface() == Surface::Mode {
+            self.paging.request_focus = match self.session.shell().mode() {
+                Mode::Optimize => {
+                    self.session.batch().showing_review() && !self.session.batch().running()
+                }
+                Mode::Software | Mode::Status => {
+                    self.session.host_review().phase != crate::host_review::Phase::Idle
+                }
+                _ => false,
+            };
         }
         self.session.apply_key(crate::shell::NavKey::Escape);
         cx.notify();
@@ -579,12 +591,12 @@ impl ShellView {
     }
 
     fn clean_ai_preview(&mut self, cx: &mut Context<Self>) {
-        self.session.clean_ai_preview();
-        cx.notify();
+        let started = self.session.clean_ai_preview();
+        self.after_clean_action(started, cx);
     }
 
-    fn clean_ai_clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.session.clean_ai_clear_selected();
+    fn clean_ai_bulk(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.session.clean_ai_select_matches(checked);
         cx.notify();
     }
 
@@ -675,6 +687,18 @@ impl Focusable for ShellView {
     }
 }
 
+impl ShellView {
+    fn display_family(&self) -> SharedString {
+        match self.session.font() {
+            DesktopFont::Installed { family } if !self.fonts.missing(self.session.font()) => {
+                SharedString::from(family.clone())
+            }
+            _ if self.bundled_font => SharedString::from(ui::FONT_FAMILY),
+            _ => gpui::TextStyle::default().font_family,
+        }
+    }
+}
+
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // GPUI caches the window appearance and refreshes it on the system
@@ -718,6 +742,7 @@ impl Render for ShellView {
         }
         self.session.software_prepare_icons();
         self.dispatch_jobs(cx);
+        self.sync_analyze_expiry(cx);
         // Status samples while its page is on screen and stops when it is not.
         let status_main = selected == Mode::Status && surface == Surface::Mode;
         #[cfg(windows)]
@@ -747,15 +772,7 @@ impl Render for ShellView {
         );
         self.prepare_paging(window, cx);
         let page = self.page(&t, window, cx);
-        let font_family = match self.session.font() {
-            DesktopFont::Installed { family } if !self.fonts.missing(self.session.font()) => {
-                SharedString::from(family.clone())
-            }
-            // The bundled Figtree is the default face. If it failed to
-            // register, the system UI font stands in.
-            _ if self.bundled_font => SharedString::from(ui::FONT_FAMILY),
-            _ => gpui::TextStyle::default().font_family,
-        };
+        let font_family = self.display_family();
         // Clean lays several papers straight onto the field. The other pages
         // have not been reworked yet and keep one paper around the page.
         let on_field = selected == Mode::Clean && surface == Surface::Mode;
@@ -946,7 +963,9 @@ impl ShellView {
             // model first so another mode's query cannot be published here.
             search.restore_content(self.session.search_query());
             search.set_style(base, cx);
-            let placeholder = if self.session.shell().mode() == Mode::Software {
+            let placeholder = if self.session.shell().mode() == Mode::Status {
+                copy::pick(locale, "Process name or PID", "进程名或 PID")
+            } else if self.session.shell().mode() == Mode::Software {
                 match self.session.software_review().segment() {
                     Some(crate::workbench::SoftwareSegment::Updates) => {
                         copy::pick(locale, "Search updates", "搜索更新")
@@ -1530,8 +1549,14 @@ impl ShellView {
                         if !this.session.status_poll_current(generation) {
                             return true;
                         }
-                        if this.session.poll_status_live() {
-                            cx.notify();
+                        use crate::shell::StatusRefresh;
+                        match this.session.status_update() {
+                            StatusRefresh::Main => cx.notify(),
+                            StatusRefresh::Tray => {
+                                #[cfg(windows)]
+                                tray_panel::refresh(cx);
+                            }
+                            StatusRefresh::None => {}
                         }
                         !this.session.status_poll_current(generation)
                     })
@@ -2207,22 +2232,24 @@ pub(crate) fn panel_entries(session: &Session, save_error: Option<&str>) -> Vec<
                 }
             }
             if mode == Mode::Status {
-                let phase = if session.status_phase() == crate::status_panel::StatusPhase::Live {
-                    copy::status_phase_live(locale)
-                } else if session.status_paused() {
+                let live = !session.status_paused()
+                    && session.status_phase() == crate::status_panel::StatusPhase::Live;
+                let phase = if session.status_paused() {
                     copy::status_phase_paused(locale)
+                } else if live {
+                    copy::status_phase_live(locale)
                 } else {
                     copy::status_phase_landing(locale)
                 };
                 entries.push(PanelEntry::Text(format!("phase={phase}")));
-                if session.status_phase() == crate::status_panel::StatusPhase::Live {
+                if live {
                     entries.push(PanelEntry::Text(copy::status_live_started(
                         locale,
                         crate::shell::STATUS_LIVE_INTERVAL_MS / 1_000,
                         crate::shell::STATUS_PROCESS_LIMIT,
                     )));
                 }
-                if let Some(snapshot) = session.status_snapshot() {
+                if let Some(snapshot) = session.status_main_snapshot() {
                     for line in crate::status_panel::group_lines(snapshot, locale) {
                         entries.push(PanelEntry::Text(line));
                     }
@@ -2443,12 +2470,7 @@ fn push_clean_ai_lines(session: &Session, entries: &mut Vec<PanelEntry>) {
         locale,
         view.provider().as_str(),
     )));
-    if let Some(home) = view.home() {
-        entries.push(PanelEntry::Text(copy::clean_ai_home_line(
-            locale,
-            &home.display().to_string(),
-        )));
-    }
+    entries.push(PanelEntry::Text(copy::clean_ai_gate(locale, view.gate())));
     entries.push(PanelEntry::Text(
         copy::clean_ai_keys_hint(locale).to_string(),
     ));
@@ -2459,8 +2481,7 @@ fn push_clean_ai_lines(session: &Session, entries: &mut Vec<PanelEntry>) {
             copy::clean_ai_phase_review(locale, view.rows().len(), view.sensitive_count())
         }
         AiSubviewPhase::Cleaning => copy::clean_ai_phase_cleaning(locale).to_string(),
-        AiSubviewPhase::Completed => copy::clean_ai_phase_completed(locale).to_string(),
-        AiSubviewPhase::Failed => copy::clean_ai_phase_failed(locale).to_string(),
+        AiSubviewPhase::Completed | AiSubviewPhase::Failed => view.result_status(locale).2,
     };
     entries.push(PanelEntry::Text(phase_line));
     if let Some(detail) = view.failure_detail() {
@@ -2692,6 +2713,8 @@ pub fn run(session: Session) {
     // Window HICONs also live for the whole run; `WM_SETICON` does not copy.
     #[cfg(windows)]
     let window_icons = crate::icon::WindowIcons::load();
+    #[cfg(all(windows, test))]
+    let review_fixture = session.review_fixture;
     application()
         .with_assets(PackagedAssets)
         .run(move |cx: &mut App| {
@@ -2830,6 +2853,8 @@ pub fn run(session: Session) {
                         // The window never blocks its UI thread on host reads.
                         #[cfg(windows)]
                         let enable_workers = !tray_panel::fixture_enabled();
+                        #[cfg(all(windows, test))]
+                        let enable_workers = enable_workers && !review_fixture;
                         #[cfg(not(windows))]
                         let enable_workers = true;
                         if enable_workers {
@@ -2847,6 +2872,7 @@ pub fn run(session: Session) {
                             font_search: font_search.clone(),
                             fonts: crate::fonts::FontCatalogue::default(),
                             analyze_menu: None,
+                            analyze_expiry: None,
                             paging: Default::default(),
                         });
                         let closing_view = view.downgrade();
