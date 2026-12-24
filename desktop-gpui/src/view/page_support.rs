@@ -192,14 +192,16 @@ impl ShellView {
                 cx.notify();
             }),
         );
-        let mut section = div().flex().flex_col().gap(ui::SPACE_2).child(
-            self.setting_row(
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(ui::SPACE_2)
+            .child(self.setting_row(
                 t,
                 copy::pick(locale, "Font", "字体"),
                 selected_label,
                 self.reveal_section(toggle, cx),
-            ),
-        );
+            ));
         if self.fonts.missing(&selected) {
             section = section.child(ui::banner(t, Tone::Warning, copy::pick(locale,
                 "The saved font is unavailable. Using the app default without changing your preference.",
@@ -1238,7 +1240,10 @@ mod tests {
         assert_eq!(focus.update(&session, false), Some(Destination::Back));
         assert_eq!(focus.update(&session, false), None);
         session.apply_key(NavKey::Escape);
-        assert_eq!(focus.update(&session, false), Some(Destination::Diagnostics));
+        assert_eq!(
+            focus.update(&session, false),
+            Some(Destination::Diagnostics)
+        );
         session.apply_key(NavKey::Escape);
         assert_eq!(focus.update(&session, false), Some(Destination::Settings));
     }
@@ -1262,7 +1267,10 @@ mod tests {
         session.open_settings();
         focus.update(&session, false);
         session.toggle_menu();
-        assert_eq!(focus.update(&session, false), Some(Destination::MenuItem(0)));
+        assert_eq!(
+            focus.update(&session, false),
+            Some(Destination::MenuItem(0))
+        );
         session.apply_key(NavKey::Escape);
         assert_eq!(focus.update(&session, false), Some(Destination::Menu));
         session.apply_key(NavKey::Escape);
@@ -1271,7 +1279,10 @@ mod tests {
         session.toggle_menu();
         focus.update(&session, false);
         session.apply_key(NavKey::Down);
-        assert_eq!(focus.update(&session, false), Some(Destination::MenuItem(1)));
+        assert_eq!(
+            focus.update(&session, false),
+            Some(Destination::MenuItem(1))
+        );
         session.apply_key(NavKey::Enter);
         assert_eq!(focus.update(&session, false), Some(Destination::Back));
         session.apply_key(NavKey::Escape);

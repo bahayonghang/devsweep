@@ -27,7 +27,10 @@ impl FocusTarget {
         mut bounds: Bounds<gpui::Pixels>,
         reveal_rows: impl FnOnce(Bounds<gpui::Pixels>) -> gpui::Pixels,
     ) -> Bounds<gpui::Pixels> {
-        if matches!(self, Self::Group | Self::Font | Self::Row { nested: true, .. }) {
+        if matches!(
+            self,
+            Self::Group | Self::Font | Self::Row { nested: true, .. }
+        ) {
             bounds.origin.y += reveal_rows(bounds);
         }
         bounds
