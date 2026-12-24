@@ -2083,7 +2083,7 @@ impl Session {
         {
             return;
         }
-        if self.clean.native_fixture().is_some()
+        if self.navigation_isolated()
             && (self.shell.menu_open()
                 || matches!(
                     key,
@@ -4011,7 +4011,7 @@ impl Session {
             assert!(self.clean.install_native_fixture("landing"));
             self.analyze_display_only = false;
         }
-        if self.clean.native_fixture().is_some() && mode != Mode::Clean {
+        if self.navigation_isolated() && mode != Mode::Clean {
             return;
         }
         if mode != self.shell.mode() {
@@ -4030,7 +4030,7 @@ impl Session {
         if self.analyze_display_only {
             return;
         }
-        if self.clean.native_fixture().is_some() {
+        if self.navigation_isolated() {
             return;
         }
         self.cancel_uninstall_review();
@@ -4090,7 +4090,7 @@ impl Session {
         if self.analyze_display_only {
             return;
         }
-        if self.clean.native_fixture().is_some() {
+        if self.navigation_isolated() {
             return;
         }
         self.cancel_uninstall_review();

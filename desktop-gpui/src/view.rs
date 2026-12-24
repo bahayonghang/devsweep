@@ -2764,17 +2764,19 @@ pub fn run(session: Session) {
             };
             let (width, height) = preview_window_size().unwrap_or((1240.0, 820.0));
             #[cfg(all(windows, test))]
-            let (width, height) =
-                if session.activation_release.is_some() || session.analyze_display_only {
-                    match std::env::var("DEVSWEEP_CONFIRM_WINDOW").as_deref() {
-                        Ok("720x560") => (720., 560.),
-                        Ok("720x820") => (720., 820.),
-                        Ok("1240x560") => (1240., 560.),
-                        _ => (width, height),
-                    }
+            let (width, height) = {
+                let key = if std::env::var_os("DEVSWEEP_NATIVE_TRAY_RECEIPT").is_some() {
+                    "DEVSWEEP_TRAY_WINDOW"
                 } else {
-                    (width, height)
+                    "DEVSWEEP_CONFIRM_WINDOW"
                 };
+                match std::env::var(key).as_deref() {
+                    Ok("720x560") => (720., 560.),
+                    Ok("720x820") => (720., 820.),
+                    Ok("1240x560") => (1240., 560.),
+                    _ => (width, height),
+                }
+            };
             let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
             let window = cx
                 .open_window(
