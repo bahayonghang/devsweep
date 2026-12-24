@@ -319,11 +319,11 @@ impl ShellView {
             .py(ui::SPACE_3)
             .child(setup)
             .when(!confirming, |column| {
-                column.child(self.reveal_clean_section(ai, cx))
+                column.child(self.reveal_section(ai, cx))
             });
         div()
             .id("page-scroll")
-            .track_scroll(&self.clean_page_scroll)
+            .track_scroll(&self.paging.page)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -405,7 +405,7 @@ impl ShellView {
         ui::card(t)
             .p(ui::SPACE_2)
             .gap(ui::SPACE_1)
-            .child(self.reveal_clean_section(row, cx))
+            .child(self.reveal_section(row, cx))
             .when(self.session.root_unavailable(root), |card| {
                 card.child(ui::banner(
                     t,
