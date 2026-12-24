@@ -9,7 +9,7 @@ use super::{
     ApplicationError, CleanScanCommand, CleanScope, Cli, ExitClass, Locale, ResultFormat,
     human_message, write_envelope, write_human,
 };
-use crate::application::cli::PathListCommand;
+use crate::application::{cli::PathListCommand, output::preflight_action_output};
 use crate::i18n::sanitize_terminal_data;
 
 fn store_error(locale: Locale, error: anyhow::Error) -> ApplicationError {
@@ -52,6 +52,9 @@ pub(super) fn run(
     command: &PathListCommand,
 ) -> Result<(), ApplicationError> {
     let path = scan_roots_path().map_err(|error| store_error(locale, error))?;
+    if !matches!(command, PathListCommand::List(_)) {
+        preflight_action_output(cli.output_path())?;
+    }
     let roots = match command {
         PathListCommand::List(_) => load_scan_roots_at(&path),
         PathListCommand::Add(args) => update_scan_roots_at(&path, ScanRootEdit::Add(&args.path)),

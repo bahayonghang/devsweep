@@ -36,6 +36,12 @@ There is no `--execute` flag.
 
 ## Capacity
 
+Within one project and cleanup action, the scan merges evidence for repeated
+paths and counts a parent folder and its contents only once. Caches with the
+same name in different folders stay separate. If the scan finds multiple
+Cargo workspaces sharing a target directory, each workspace shows it as
+Inspect Only.
+
 Preview shows three estimates for the selection together. For example,
 `Verified: 100 B | Partial lower bound: 50 B | Unknown targets: 1` means
 DevSweep measured 100 B in full, counted at least 50 B elsewhere and could not

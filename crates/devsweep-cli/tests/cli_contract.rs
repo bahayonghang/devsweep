@@ -29,6 +29,59 @@ fn stderr(output: &Output) -> String {
 }
 
 #[test]
+fn reviewed_size_help_explains_live_scope_and_rejects_a_stale_id() {
+    for (language, scope, budget) in [
+        ("en", "selected scope", "larger budget"),
+        ("zh-CN", "所选范围", "加大预算"),
+    ] {
+        let help = devsweep(&["--language", language, "clean", "scan", "--help"]);
+        let text = stdout(&help);
+        assert!(help.status.success(), "{}", stderr(&help));
+        assert!(text.contains(scope) && text.contains(budget), "{text}");
+    }
+
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("项目");
+    fs::create_dir_all(root.join("zig-out/bin")).unwrap();
+    fs::write(root.join("build.zig"), "// project").unwrap();
+    fs::write(root.join("zig-out/bin/example"), "installed").unwrap();
+    let args = [
+        "clean",
+        "scan",
+        "--root",
+        root.to_str().unwrap(),
+        "--scope",
+        "projects",
+        "--format",
+        "json",
+    ];
+    let scan = devsweep(&args);
+    assert!(scan.status.success(), "{}", stderr(&scan));
+    let report: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    let id = report["data"]["plan"]["targets"][0]["id"].as_str().unwrap();
+    let mut review = args.to_vec();
+    review.extend(["--rescan-target", id]);
+    let reviewed = devsweep(&review);
+    assert!(reviewed.status.success(), "{}", stderr(&reviewed));
+    let report: serde_json::Value = serde_json::from_slice(&reviewed.stdout).unwrap();
+    let row = &report["data"]["plan"]["targets"][0];
+    assert_eq!(row["id"], id);
+    assert_eq!(row["estimated_bytes"], 9);
+    assert_eq!(row["intent"]["type"], "inspect_only");
+    assert_eq!(row["selected_by_default"], false);
+    let coverage = report["data"]["health"]["coverage"].as_array().unwrap();
+    assert_eq!(coverage.len(), 1);
+    assert_eq!(coverage[0]["scope"], "project");
+
+    fs::rename(root.join("build.zig"), root.join("old-marker")).unwrap();
+    let stale = devsweep(&review);
+    assert!(!stale.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&stale.stdout).unwrap();
+    assert_eq!(error["error"]["code"], "scan_failed");
+    assert!(error["data"].is_null());
+}
+
+#[test]
 fn optimize_repeat_flags_save_order_and_require_explicit_run_authority() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("batch.json");

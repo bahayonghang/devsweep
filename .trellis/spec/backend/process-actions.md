@@ -60,10 +60,10 @@ the saved plan, live `--preview-digest sha256:...` and `--confirm`.
   input cannot dispatch a process action; activating the row's Review entry
   always prepares review, even when another process preview is Ready. Preserve
   the existing keyboard behavior of unrelated actions.
-- CLI checks a named create-new output destination before any termination.
-  An already-existing output file must cause zero killer calls. A later sink
-  failure cannot undo a dispatched action; keep its real durable history and
-  report the output error rather than claim rollback.
+- CLI follows the [action output contract](./quality-guidelines.md): a known
+  destination conflict or detected closed stdout pipe causes zero killer and
+  audit calls. Preserve real history after dispatch. A late stdout disconnect
+  leaves the action's exit class intact; other delivery failures exit 6.
 - Unbacked Hive fixtures use a private Hive-only executor, with no native
   process controller/audit or awake owner. That executor accepts only Hive
   startup intents at its boundary; environment/display fixtures cannot install

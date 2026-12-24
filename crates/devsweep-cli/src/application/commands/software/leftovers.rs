@@ -23,8 +23,8 @@ use super::super::super::{
         SoftwareLeftoversPreviewCommand, SoftwareLeftoversScanCommand,
     },
     output::{
-        ApplicationError, ExitClass, OutputSink, ResultFormat, ensure_output_absent,
-        from_domain_code, write_json,
+        ApplicationError, ExitClass, OutputSink, ResultFormat, from_domain_code,
+        preflight_action_output, write_json,
     },
     presentation,
 };
@@ -78,7 +78,7 @@ pub(super) fn run_execute(
         ));
     }
     let plan = load_plan(&command.plan)?;
-    ensure_output_absent(cli.output_path())?;
+    preflight_action_output(cli.output_path())?;
     let inventory = super::inventory::load_inventory(&command.inventory)?;
     let report = execute_software_leftover_plan(
         &inventory,
@@ -138,7 +138,7 @@ pub(super) fn run_registry_execute(
         ));
     }
     let plan = load_registry_plan(&command.plan)?;
-    ensure_output_absent(cli.output_path())?;
+    preflight_action_output(cli.output_path())?;
     let report = execute_registry_residue(
         &command.key,
         &command.backup,
@@ -181,7 +181,7 @@ pub(super) fn run_registry_restore_execute(
         ));
     }
     let plan = load_residue_restore_plan(&command.plan)?;
-    ensure_output_absent(cli.output_path())?;
+    preflight_action_output(cli.output_path())?;
     execute_registry_residue_restore(
         &command.key,
         &command.backup,

@@ -63,6 +63,11 @@ devsweep clean rules list
 
 `--language <en|zh-CN>` localizes human output only. It is invalid with JSON or NDJSON.
 
+Use a new `--output` path in an existing directory. DevSweep checks the path
+before making changes, but a later write can still fail. Check the action's
+state and available history before retrying. See [saving action results](docs/reference/cli.md#saving-action-results)
+for pipe closures and exit codes.
+
 See [`docs/guide/cli-migration.md`](docs/guide/cli-migration.md) for labeled old→new mappings.
 
 ## Desktop Development

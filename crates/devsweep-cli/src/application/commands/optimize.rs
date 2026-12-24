@@ -10,7 +10,9 @@ use devsweep_core::optimize::{
 
 use super::super::{
     cli::{Cli, Command, OptimizeCommand, PlanExecutionCommand, PlanPresentationCommand},
-    output::{ApplicationError, ExitClass, OutputSink, ResultFormat, write_json},
+    output::{
+        ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_output, write_json,
+    },
     presentation,
 };
 use crate::i18n::Locale;
@@ -164,6 +166,7 @@ fn run_run(
             return batch_run(&MaintenanceExecutor::default(), &plan, command, cli, locale);
         }
     };
+    preflight_action_output(cli.output_path())?;
     let report = MaintenanceExecutor::default()
         .execute(devsweep_core::optimize::MaintenanceExecutionRequest {
             plan: &plan,
@@ -268,8 +271,7 @@ fn batch_run(
     cli: &Cli,
     locale: Locale,
 ) -> Result<(), ApplicationError> {
-    // Open the requested create-new destination before mutating anything.
-    let mut sink = OutputSink::open(cli.output_path())?;
+    preflight_action_output(cli.output_path())?;
     let report = executor
         .execute_batch(
             plan,
@@ -280,6 +282,7 @@ fn batch_run(
         )
         .map_err(map_execution_error)?;
     let failed = report.has_failures();
+    let mut sink = OutputSink::open(cli.output_path())?;
     if cli.result_format() == ResultFormat::Human {
         let mut text = String::new();
         for item in &report.outcomes {
@@ -736,6 +739,29 @@ mod tests {
         let OptimizeCommand::Run(command) = &group.command else {
             unreachable!()
         };
+        let stale = parse(&[
+            "devsweep",
+            "optimize",
+            "run",
+            "--plan",
+            path,
+            "--preview-digest",
+            &format!("sha256:{}", "0".repeat(64)),
+            "--confirm",
+            "--format",
+            "json",
+            "--output",
+            output.to_str().unwrap(),
+        ]);
+        let Some(Command::Optimize(group)) = &stale.command else {
+            unreachable!()
+        };
+        let OptimizeCommand::Run(stale_command) = &group.command else {
+            unreachable!()
+        };
+        let refusal = batch_run(&executor, &plan, stale_command, &stale, Locale::En).unwrap_err();
+        assert_eq!(refusal.exit, ExitClass::InvalidAuthority);
+        assert!(!output.exists(), "preflight must not reserve an empty file");
         assert_eq!(
             batch_run(&executor, &plan, command, &cli, Locale::En)
                 .unwrap_err()
