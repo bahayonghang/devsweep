@@ -1012,6 +1012,35 @@ mod tests {
     }
 
     #[test]
+    fn page_navigation_keeps_analyze_checks_separate_from_the_row_cursor() {
+        use crate::shell::{Mode, NavKey, Session};
+        let root = isolated_root("page-navigation");
+        for index in 0..100 {
+            fs::write(root.join(format!("file-{index}.bin")), b"file").unwrap();
+        }
+        let mut session = Session::unbacked();
+        session.show_mode(Mode::Analyze);
+        assert!(session.analyze_open_isolated_root(root.clone()));
+        let ids = session.analyze_window().unwrap().child_ids();
+        assert_eq!(ids.len(), 100);
+        session.analyze_mark(ids[0], false);
+        session.analyze_mark(ids[47], false);
+        assert_eq!(session.analyze_window().unwrap().board().checked_count(), 2);
+        session.apply_key(NavKey::RowDown);
+        assert_eq!(session.shell().row_window_start(Mode::Analyze), 48);
+        assert_eq!(
+            session.analyze_window().unwrap().board().list_selection(),
+            Some(ids[48])
+        );
+        assert!(session.scroll_rows(48));
+        let board = session.analyze_window().unwrap().board();
+        assert!(board.is_checked(ids[0]) && board.is_checked(ids[47]));
+        assert_eq!(board.checked_count(), 2);
+        assert_eq!(session.shell().visible_row_ids(Mode::Analyze).len(), 4);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn listed_root_opens_without_reading_analyze_env() {
         let root = isolated_root("pick");
         fs::create_dir_all(root.join("nested")).expect("nested");

@@ -50,6 +50,7 @@ mod page_optimize;
 mod page_status;
 mod page_support;
 mod page_workbench;
+mod paging;
 #[cfg(windows)]
 mod tray_panel;
 
@@ -157,6 +158,8 @@ actions!(
         MenuDown,
         RowDown,
         RowUp,
+        RowFirst,
+        RowLast,
         Back,
         Activate,
         MenuToggle,
@@ -217,8 +220,7 @@ pub struct ShellView {
     fonts: crate::fonts::FontCatalogue,
     software_sort_open: bool,
     analyze_menu: Option<page_analyze::NodeMenu>,
-    clean_page_scroll: gpui::ScrollHandle,
-    clean_rows_scroll: gpui::ScrollHandle,
+    paging: paging::Paging,
 }
 
 /// Route a resolved mode action to the session.
@@ -295,13 +297,11 @@ impl ShellView {
     }
 
     fn row_down(&mut self, _: &RowDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.session.apply_key(crate::shell::NavKey::RowDown);
-        cx.notify();
+        self.move_cursor(crate::shell::NavKey::RowDown, cx);
     }
 
     fn row_up(&mut self, _: &RowUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.session.apply_key(crate::shell::NavKey::RowUp);
-        cx.notify();
+        self.move_cursor(crate::shell::NavKey::RowUp, cx);
     }
 
     /// Space toggles the focused Clean row only while review is active.
@@ -339,9 +339,7 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         window.focus_next(cx);
-        if self.clean_review_active() {
-            window.dispatch_action(Box::new(RevealCleanFocus), cx);
-        }
+        window.dispatch_action(Box::new(RevealCleanFocus), cx);
     }
 
     fn focus_prev_control(
@@ -351,19 +349,18 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         window.focus_prev(cx);
-        if self.clean_review_active() {
-            window.dispatch_action(Box::new(RevealCleanFocus), cx);
-        }
+        window.dispatch_action(Box::new(RevealCleanFocus), cx);
     }
 
-    /// F7 cycles Clean sort in the Found phase only. It does not change mode.
     fn cycle_clean_sort(&mut self, _: &CycleCleanSort, _: &mut Window, cx: &mut Context<Self>) {
         match self.session.shell().mode() {
-            Mode::Software => self.session.software_cycle_sort(),
-            Mode::Status => self.session.status_cycle_sort(),
-            _ => {
-                self.session.clean_cycle_sort();
+            Mode::Software => {
+                self.session.software_cycle_sort();
+                self.paging.request_focus = true;
             }
+            Mode::Status => self.session.status_cycle_sort(),
+            Mode::Clean => self.clean_sort(cx),
+            _ => return,
         }
         cx.notify();
     }
@@ -374,15 +371,11 @@ impl ShellView {
     }
 
     fn clean_page_up(&mut self, _: &CleanPageUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.session
-            .clean_scroll_rows(-(crate::shell::VISIBLE_ROW_CAPACITY as isize));
-        cx.notify();
+        self.turn_page(false, cx);
     }
 
     fn clean_page_down(&mut self, _: &CleanPageDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.session
-            .clean_scroll_rows(crate::shell::VISIBLE_ROW_CAPACITY as isize);
-        cx.notify();
+        self.turn_page(true, cx);
     }
 
     fn back(&mut self, _: &Back, host: &mut Window, cx: &mut Context<Self>) {
@@ -542,8 +535,10 @@ impl ShellView {
     }
 
     fn clean_sort(&mut self, cx: &mut Context<Self>) {
-        self.session.clean_cycle_sort();
-        cx.notify();
+        if self.session.clean_cycle_sort() {
+            self.paging.request_focus = true;
+            cx.notify();
+        }
     }
 
     fn clean_select_recommended(&mut self, cx: &mut Context<Self>) {
@@ -734,6 +729,7 @@ impl Render for ShellView {
         let top_bar = self.top_bar(
             &t, locale, selected, surface, menu_open, maximized, compact, narrow, tab_labels, cx,
         );
+        self.prepare_paging(window, cx);
         let page = self.page(&t, window, cx);
         let font_family = match self.session.font() {
             DesktopFont::Installed { family } if !self.fonts.missing(self.session.font()) => {
@@ -766,6 +762,12 @@ impl Render for ShellView {
             .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::row_down))
             .on_action(cx.listener(Self::row_up))
+            .on_action(cx.listener(|this, _: &RowFirst, _, cx| {
+                this.move_cursor(crate::shell::NavKey::RowFirst, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RowLast, _, cx| {
+                this.move_cursor(crate::shell::NavKey::RowLast, cx)
+            }))
             .on_action(cx.listener(Self::toggle_row))
             .on_action(cx.listener(Self::cycle_clean_sort))
             .on_action(cx.listener(Self::clean_page_up))
@@ -2133,7 +2135,7 @@ pub(crate) fn panel_entries(session: &Session, save_error: Option<&str>) -> Vec<
                 .flatten();
                 let ai_open = mode == Mode::Clean && session.clean_ai().open();
                 for id in visible {
-                    let focused = cursor == Some(id.as_str());
+                    let focused = shell.focused_row(mode) == Some(id.as_str());
                     if ai_open {
                         if let Some(entry) = clean_ai_row_entry(session, id, focused) {
                             entries.push(entry);
@@ -2153,28 +2155,12 @@ pub(crate) fn panel_entries(session: &Session, save_error: Option<&str>) -> Vec<
                 if let Some(selection) = cursor
                     && !visible.iter().any(|id| id == selection)
                 {
-                    // An offscreen cursor stays visible as a plain text line.
-                    let offscreen = if ai_open {
-                        session
-                            .clean_ai()
-                            .row_text(locale, selection, true)
-                            .map(PanelEntry::Text)
-                    } else if mode == Mode::Clean {
-                        session.clean_workbench().row(selection).map(|row| {
-                            PanelEntry::Text(crate::clean_workbench::row_text(
-                                locale,
-                                row,
-                                session.clean_workbench().is_selected(selection),
-                                true,
-                                row_protected(session, row),
-                                session.clean_workbench().is_ignored(selection),
-                            ))
-                        })
+                    // Identity summary only. Never paint an off-page row or its actions.
+                    entries.push(PanelEntry::Text(if mode == Mode::Clean {
+                        selection.to_owned()
                     } else {
-                        Some(PanelEntry::Text(format!("> {selection}")))
-                    };
-                    entries
-                        .push(offscreen.unwrap_or_else(|| PanelEntry::Text(selection.to_string())));
+                        format!("> {selection}")
+                    }));
                 }
                 if mode == Mode::Analyze {
                     let analyze_lines = session.analyze_window_lines();
@@ -2728,6 +2714,8 @@ pub fn run(session: Session) {
                 KeyBinding::new("down", MenuDown, None),
                 KeyBinding::new("alt-down", RowDown, None),
                 KeyBinding::new("alt-up", RowUp, None),
+                KeyBinding::new("alt-home", RowFirst, None),
+                KeyBinding::new("alt-end", RowLast, None),
                 // Review shortcuts yield to focused inputs and controls.
                 KeyBinding::new("space", ToggleRow, Some("CleanReview")),
                 KeyBinding::new("space", ToggleRow, Some("SpikeInput")),
@@ -2853,8 +2841,7 @@ pub fn run(session: Session) {
                             font_search: font_search.clone(),
                             fonts: crate::fonts::FontCatalogue::default(),
                             analyze_menu: None,
-                            clean_page_scroll: gpui::ScrollHandle::new(),
-                            clean_rows_scroll: gpui::ScrollHandle::new(),
+                            paging: Default::default(),
                             software_sort_open: false,
                         });
                         let closing_view = view.downgrade();

@@ -597,6 +597,17 @@ product keeps one named weight per role.
 - The smallest window is 720 by 560 logical px. Mode tabs keep their text
   labels at 720 and wider, at every text scale.
 
+### Paged lists
+
+- Keep the range, number of matches and any selection outside the filter
+  together on the paper. Use tabular figures and wrap the group before
+  truncating the range. Previous and Next are secondary controls. Show the
+  disabled state at either boundary, including an empty list.
+- A page contains up to 48 consecutive matches. The final page can be short.
+  Never append a second copy of an off-page row as a focus target. A cursor
+  moves independently of checkmarks; reveal the focused row inside both the
+  list and the page without animation.
+
 ## Known Gaps
 
 - The base palette covers light and dark appearances. DevSweep supplies the high-contrast and chart colours described under Product extensions.

@@ -89,21 +89,20 @@ impl ShellView {
         host: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let focus = host
-            .use_keyed_state(
-                gpui::ElementId::named_usize(
-                    if tile {
-                        "analyze-tile-focus"
-                    } else {
-                        "analyze-row-focus"
-                    },
-                    id as usize,
-                ),
+        let focus = if tile {
+            host.use_keyed_state(
+                gpui::ElementId::named_usize("analyze-tile-focus", id as usize),
                 cx,
                 |_, cx| cx.focus_handle().tab_stop(true),
             )
             .read(cx)
-            .clone();
+            .clone()
+        } else {
+            let Some(handle) = self.paging.handles.get(&id.to_string()) else {
+                return target;
+            };
+            handle.clone()
+        };
         let origin = focus.clone();
         let mut target = target
             .track_focus(&focus)
@@ -448,7 +447,12 @@ impl ShellView {
             .analyze_window()
             .is_some_and(|w| w.comparison.is_some());
         let footer = (detail && !comparing).then(|| self.analyze_footer(t, cx));
-        sheet_frame(bar, page.into_any_element(), footer)
+        scrollable_frame(
+            bar,
+            page.into_any_element(),
+            footer,
+            Some(&self.paging.page),
+        )
     }
 
     fn analyze_landing(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -560,7 +564,9 @@ impl ShellView {
                 copy::pick(locale, "Measuring locations…", "正在测量位置…"),
             ));
         }
-        let cards = roots.iter().enumerate().map(|(index, choice)| {
+        let shell = self.session.shell();
+        let cards = shell.row_page(Mode::Analyze).range().map(|index| {
+            let choice = &roots[index];
             let ready = choice.error.is_none();
             let label = choice
                 .normalized
@@ -569,7 +575,7 @@ impl ShellView {
             let hover = t.input;
             let hover_fill = t.control_fill.color();
             let high_contrast = t.high_contrast;
-            div()
+            let card = div()
                 .id(ElementId::Name(SharedString::from(format!(
                     "analyze-root-{index}"
                 ))))
@@ -659,7 +665,13 @@ impl ShellView {
                     }),
                     |card, used| card.child(div().w(rems(3.)).child(ui::meter(t, used, t.input))),
                 )
-                .when(ready, |c| c.child(ui::icon("chevron-right", t.muted)))
+                .when(ready, |c| c.child(ui::icon("chevron-right", t.muted)));
+            self.paged_row(
+                card,
+                &shell.filtered_row_ids(Mode::Analyze)[index],
+                false,
+                cx,
+            )
         });
         div()
             .flex()
@@ -686,6 +698,9 @@ impl ShellView {
                     .gap(ui::SPACE_3)
                     .children(cards),
             )
+            .when(!roots.is_empty(), |col| {
+                col.child(self.pager(t, "locations-page-up", "locations-page-down", cx))
+            })
             .into_any_element()
     }
 
@@ -928,13 +943,17 @@ impl ShellView {
         // Size-ranked list.
         let mut list = div()
             .id("analyze-list")
+            .track_scroll(&self.paging.rows)
             .role(gpui::Role::List)
             .aria_label(copy::analyze_list_title(locale))
             .max_h(rems(24.0))
             .overflow_y_scroll()
             .flex()
             .flex_col();
-        for (index, child) in children.iter().take(200).enumerate() {
+        let shell = self.session.shell();
+        for index in shell.row_page(Mode::Analyze).range() {
+            let key = &shell.filtered_row_ids(Mode::Analyze)[index];
+            let child = children[index];
             let id = child.id;
             let size = observed_size(locale, child.bytes, child.evidence);
             let unused = match devsweep_core::analysis::unused_days(
@@ -974,7 +993,7 @@ impl ShellView {
                 t,
                 ElementId::Name(element_id.clone()),
                 is_selected,
-                selected == Some(id),
+                shell.focused_row(Mode::Analyze) == Some(key.as_str()),
             )
             .accessibility_id(element_id)
             .aria_label(SharedString::from(format!(
@@ -1074,7 +1093,8 @@ impl ShellView {
             .when(drillable, |row| {
                 row.child(ui::icon("chevron-right", t.muted))
             });
-            list = list.child(self.analyze_menu_target(row, t, (id, false), host, cx));
+            let row = self.analyze_menu_target(row, t, (id, false), host, cx);
+            list = list.child(self.paged_row(row, key, true, cx));
         }
 
         let detail = selected.and_then(node).map(|chosen| {
@@ -1172,7 +1192,8 @@ impl ShellView {
                     copy::pick(locale, "No matching files", "没有符合条件的文件"),
                 ))
             })
-            .child(list);
+            .child(list)
+            .child(self.pager(t, "analyze-page-up", "analyze-page-down", cx));
         let map_card = ui::card(t)
             .min_w_0()
             .gap(ui::SPACE_2)
@@ -1285,6 +1306,7 @@ impl ShellView {
         } else {
             self.session.analyze_select(id);
         }
+        self.paging.request_focus = true;
         cx.notify();
     }
 

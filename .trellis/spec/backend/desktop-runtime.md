@@ -62,6 +62,22 @@ clicks (including the already-selected tab), Tab/Shift+Tab, and keyboard
 activation in the native debug build. Source guards and state tests do not
 replace that runtime check.
 
+### Paged row focus
+
+Clean review, execution results, AI review, Software, Analyze and Optimize use
+aligned pages of at most 48 matching IDs. A target index reveals its containing
+page; the last page never borrows from the previous one. Derive the accessible
+range and both button states from that same slice. No off-page row may be
+appended as a way to preserve focus or expose another action.
+
+A page turn moves focus to its first row, not back to the previous selection.
+Keep checked IDs independent of focus. After filtering, sorting or refreshing,
+reveal the same ID when present, otherwise a valid neighbour without checking it.
+Report selected items outside the filter separately from other pages. Native
+row focus must scroll both the inner list and outer page when necessary, without
+stealing the caret from a user typing a query. Verify the accessible range,
+disabled endpoints, actual focused row and unchanged checks with UIA.
+
 ## GPUI Status live lifecycle
 
 Status samples while its selected page is visible and unpaused, or while the

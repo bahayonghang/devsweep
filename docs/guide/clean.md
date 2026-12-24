@@ -51,6 +51,12 @@ devsweep clean rules list
 
 Execution appends redacted Clean V1 records only to `%LOCALAPPDATA%\DevSweep\audit\v1\clean.jsonl`. Records are `execution_transition` or `protection_mutation`. They do not contain argv, command strings, raw paths, plan payloads, or localized text. Unknown versions and corrupt bytes are preserved and fail closed. The removed `--audit-log` path and `%APPDATA%\devsweep\audit.jsonl` are never discovered or rewritten.
 
+## Browse desktop review and results
+
+Each page shows up to 48 matches. For example, the last page of 100 items shows **97–100 / 100**. Use **Previous** and **Next**, or press `Page Up` and `Page Down`. `Alt+↑` and `Alt+↓` move one row, including across page boundaries. `Alt+Home` and `Alt+End` jump to the first and last match.
+
+Changing pages or sorting the review with `F7` does not change your checks. Search can hide checked items. The range shows how many are outside the filter; clear the search to find them again. Moving focus to an unavailable item does not make it selectable.
+
 ## Downloads review (C5)
 
 In desktop Clean, select Downloads and choose Review installers, or run `devsweep clean scan --scope downloads`. Only qualifying direct Windows Installer files appear. Select individual rows, preview the saved plan and confirm to move them to the Recycle Bin. The folder, nested directories and other personal files stay in place.

@@ -706,6 +706,7 @@ impl SoftwareReview {
     pub fn selected_updates(&self) -> &[String] {
         &self.selected_updates
     }
+
     pub fn toggle_update(&mut self, id: &str) -> bool {
         if self.segment != Some(SoftwareSegment::Updates) {
             return false;
@@ -831,22 +832,13 @@ impl SoftwareReview {
         }
     }
 
-    /// Rows that pass the current search and filter.
-    #[must_use]
-    pub fn visible_count(&self) -> usize {
-        self.items
-            .iter()
-            .filter(|item| self.filter_matches(item) && self.query_matches(item))
-            .count()
-    }
-
+    /// Rows that pass the current search and filter, in display order.
     #[must_use]
     pub fn filtered_ids(&self) -> Vec<String> {
         let mut items = self
             .items
             .iter()
             .filter(|item| self.filter_matches(item) && self.query_matches(item))
-            .cloned()
             .collect::<Vec<_>>();
         items.sort_by(|left, right| {
             let order = match self.sort() {
@@ -861,7 +853,7 @@ impl SoftwareReview {
             };
             order.then_with(|| left.id.cmp(&right.id))
         });
-        items.into_iter().map(|item| item.id).collect()
+        items.into_iter().map(|item| item.id.clone()).collect()
     }
 
     #[must_use]
@@ -2196,7 +2188,6 @@ mod tests {
             .map(|id| review.item(id).expect("item").name.clone())
             .collect::<Vec<_>>();
         assert_eq!(names, ["Partial", "Reported", "Unknown"]);
-        assert_eq!(review.visible_count(), 3);
         review.cycle_sort();
         assert_eq!(review.sort(), SoftwareSort::Name);
     }

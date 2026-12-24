@@ -128,8 +128,7 @@ fn run_receipt(session: Session, surface: ReceiptSurface) {
                     fonts: crate::fonts::FontCatalogue::default(),
                     software_sort_open: false,
                     analyze_menu: None,
-                    clean_page_scroll: gpui::ScrollHandle::new(),
-                    clean_rows_scroll: gpui::ScrollHandle::new(),
+                    paging: Default::default(),
                 });
                 cx.new(|cx| {
                     cx.observe(&shell, |_, _, cx| cx.notify()).detach();

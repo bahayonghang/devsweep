@@ -89,10 +89,18 @@ impl ShellView {
         } else if review.item_count() > 0 {
             Some(match locale {
                 copy::Locale::En => {
-                    format!("{} of {}", review.visible_count(), review.item_count())
+                    format!(
+                        "{} of {}",
+                        self.session.shell().window_row_count(Mode::Software),
+                        review.item_count()
+                    )
                 }
                 copy::Locale::ZhCn => {
-                    format!("{} / {} 项", review.visible_count(), review.item_count())
+                    format!(
+                        "{} / {} 项",
+                        self.session.shell().window_row_count(Mode::Software),
+                        review.item_count()
+                    )
                 }
             })
         } else {
@@ -122,11 +130,12 @@ impl ShellView {
         }
         let row_height =
             (window.viewport_size().height - window.rem_size() * 23.0).max(window.rem_size() * 8.0);
-        sheet_frame(
+        scrollable_frame(
             bar,
             page.child(self.software_review_card(t, row_height, cx))
                 .into_any_element(),
             self.host_review_bar(t, cx),
+            Some(&self.paging.page),
         )
     }
 
@@ -151,9 +160,17 @@ impl ShellView {
             }
         };
         let count_label = match locale {
-            copy::Locale::En => format!("{} of {}", review.visible_count(), review.item_count()),
+            copy::Locale::En => format!(
+                "{} of {}",
+                self.session.shell().window_row_count(Mode::Software),
+                review.item_count()
+            ),
             copy::Locale::ZhCn => {
-                format!("{} / {} 项", review.visible_count(), review.item_count())
+                format!(
+                    "{} / {} 项",
+                    self.session.shell().window_row_count(Mode::Software),
+                    review.item_count()
+                )
             }
         };
         let filter_label = match review.filter() {
@@ -296,14 +313,12 @@ impl ShellView {
             .iter()
             .filter(|_| has_items)
             .map(|line| ui::muted(t, copy::software_review_line(locale, line)));
-        let cursor = self
-            .session
-            .shell()
-            .selection(Mode::Software)
-            .map(str::to_string);
+        let shell = self.session.shell();
+        let cursor = shell.focused_row(Mode::Software);
         let pending = review.pending_id().map(str::to_string);
         let mut rows = div()
             .id("software-rows")
+            .track_scroll(&self.paging.rows)
             .role(gpui::Role::List)
             .flex()
             .flex_col();
@@ -313,7 +328,8 @@ impl ShellView {
                 continue;
             };
             any_row = true;
-            let focused = cursor.as_deref() == Some(id.as_str());
+            let focused = cursor == Some(id.as_str());
+            let active = shell.selection(Mode::Software) == Some(id.as_str());
             let text = review.accessible_row(id, locale).unwrap_or_default();
             let needs_admin =
                 item.permission.contains("permission") || item.permission.contains("administrator");
@@ -438,8 +454,7 @@ impl ShellView {
             let enabled_update = updates
                 && !self.session.host_action_busy()
                 && matches!(review.host_intent(id),Ok(Some(crate::host_review::Intent::Update{row})) if row.source=="winget");
-            rows = rows.child(
-                ui::list_row(t, ElementId::Name(element_id.clone()), if updates{checked}else{focused},focused)
+            let item_row = ui::list_row(t, ElementId::Name(element_id.clone()), if updates{checked}else{active},focused)
                     .flex_wrap()
                     .accessibility_id(element_id)
                     .aria_label(SharedString::from(text))
@@ -522,7 +537,7 @@ impl ShellView {
                     )
                     .when(updates && item.last!=copy::workbench_not_run(locale),|row|row.child(ui::muted(t,item.last.clone())))
                     .when(!updates || item.last==copy::workbench_not_run(locale),|row|row.child(ui::badge(t,status,tone)))
-                    .when(focused && !updates, |row| {
+                    .when(active && !updates, |row| {
                         row.child(
                             div()
                                 .w_full()
@@ -617,8 +632,8 @@ impl ShellView {
                                     ),
                                 )),
                         )
-                    }),
-            );
+                    });
+            rows = rows.child(self.paged_row(item_row, id, true, cx));
         }
         if review.loading() {
             // The page bar already says what is being read.
@@ -680,10 +695,10 @@ impl ShellView {
                             if review.sort() == sort { ButtonKind::Primary } else { ButtonKind::Secondary })
                             .accessibility_id(id)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.session.software_set_sort(sort); this.software_sort_open = false; cx.notify();
+                                this.session.software_set_sort(sort); this.software_sort_open = false; this.paging.request_focus = true; cx.notify();
                             }))
                             .on_a11y_action(gpui::AccessibleAction::Click, on_view_a11y(cx, move |this, cx| {
-                                this.session.software_set_sort(sort); this.software_sort_open = false; cx.notify();
+                                this.session.software_set_sort(sort); this.software_sort_open = false; this.paging.request_focus = true; cx.notify();
                             }))
                     })))
             })
@@ -696,6 +711,7 @@ impl ShellView {
             .when_some(self.software_related_panel(t, cx), |card, panel| card.child(panel))
             .child(ui::divider(t))
             .child(rows.max_h(if review.related().is_some() { row_height * 0.55 } else { row_height }).overflow_y_scroll())
+            .when(!review.loading(), |card| card.child(self.pager(t, "software-page-up", "software-page-down", cx)))
             .into_any_element()
     }
 

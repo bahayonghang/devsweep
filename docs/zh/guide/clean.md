@@ -49,6 +49,12 @@ devsweep clean rules list
 
 执行只向 `%LOCALAPPDATA%\DevSweep\audit\v1\clean.jsonl` 追加经过脱敏的 Clean V1 记录。`record_kind` 只有 `execution_transition` 和 `protection_mutation`。记录不含 argv、命令字符串、原始路径、计划载荷或本地化文本。未知版本和损坏字节会被保留并失败关闭。已移除的 `--audit-log` 路径和 `%APPDATA%\devsweep\audit.jsonl` 不会被发现或改写。
 
+## 在桌面端翻阅清理清单和结果
+
+每页最多显示 48 个匹配项。共 100 项时，末页显示 **97–100 / 100**。点“上一页”“下一页”或按 `Page Up`、`Page Down` 翻页。按 `Alt+↑`、`Alt+↓` 逐行移动，遇到页边界会自动翻页。按 `Alt+Home`、`Alt+End` 跳到首项或末项。
+
+翻页或按 `F7` 重新排序不会改变勾选。搜索时，页码旁会显示筛选外已选的项数；清空搜索即可找回这些项。焦点移到不可选的项目上，也不能勾选它。
+
 ## 下载目录的安全边界（C5）
 
 在桌面清理页选择“下载目录”并点“审阅安装包”，或运行 `devsweep clean scan --scope downloads`。仅将符合 14 天、MSI 内容与空闲检查的直接子文件列为候选，初始未选。移入回收站须显式选择、预览并确认。下载目录本身、子目录、其他个人文件和清空回收站都在此能力之外。

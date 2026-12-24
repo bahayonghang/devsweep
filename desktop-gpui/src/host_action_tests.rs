@@ -756,6 +756,36 @@ fn failed_startup_result_cannot_keep_a_stale_enabled_badge() {
 }
 
 #[test]
+fn page_navigation_keeps_update_order_and_rejects_a_stale_checkbox() {
+    let mut session = Session::unbacked();
+    let rows = (0..100)
+        .map(|i| {
+            let HostIntent::Update { row } = update(&format!("App{i:02}")) else {
+                unreachable!()
+            };
+            row
+        })
+        .collect();
+    session.software_review.open_updates(rows, Locale::En);
+    session.show_mode(Mode::Software);
+    session.sync_software_rows();
+    assert!(session.toggle_software_update("App47"));
+    assert!(session.scroll_rows(48));
+    assert!(!session.toggle_software_update("App47"));
+    assert!(session.toggle_software_update("App48"));
+    session.select_mode_row(Mode::Software, "App48");
+    session.set_search_query("App48".into());
+    assert_eq!(session.shell().visible_row_ids(Mode::Software), ["App48"]);
+    assert_eq!(session.hidden_selection_count(), 1);
+    session.set_search_query(String::new());
+    assert_eq!(session.shell().row_window_start(Mode::Software), 48);
+    assert_eq!(
+        session.software_review().selected_updates(),
+        ["App47", "App48"]
+    );
+}
+
+#[test]
 fn selected_update_rows_invalidate_review_and_execute_as_one_ordered_batch() {
     let fake = Arc::new(FakeExecutor::default());
     let mut session = Session::unbacked();

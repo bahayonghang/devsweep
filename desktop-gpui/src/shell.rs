@@ -141,6 +141,8 @@ pub enum NavKey {
     Down,
     RowDown,
     RowUp,
+    RowFirst,
+    RowLast,
     Escape,
     Enter,
 }
@@ -424,9 +426,31 @@ where
     });
 }
 
-/// Visible Clean/Software/Optimize rows. The shell may store every id; rendering
-/// may append at most this many from the current window start.
+/// Maximum number of data rows in one page. Group headers are not rows.
 pub const VISIBLE_ROW_CAPACITY: usize = 48;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RowPage {
+    pub start: usize,
+    pub end: usize,
+    pub total: usize,
+}
+
+impl RowPage {
+    fn containing(index: usize, total: usize) -> Self {
+        let index = index.min(total.saturating_sub(1));
+        let start = index - index % VISIBLE_ROW_CAPACITY;
+        Self {
+            start,
+            end: start.saturating_add(VISIBLE_ROW_CAPACITY).min(total),
+            total,
+        }
+    }
+
+    pub fn range(self) -> std::ops::Range<usize> {
+        self.start..self.end
+    }
+}
 
 #[derive(Clone, Debug)]
 struct ModeMemory {
@@ -435,6 +459,11 @@ struct ModeMemory {
     review: Review,
     row_ids: Vec<String>,
     row_window_start: usize,
+    // Only a position in the current projection. Rebind by ID before replacing
+    // that projection; page moves must never rewrite a checked or reviewed ID.
+    cursor: Option<usize>,
+    // Retain identity through an empty search or the loading frame of a refresh.
+    suspended_cursor: Option<(String, usize)>,
     row_query: String,
     filtered_row_ids: Vec<String>,
     /// Number of times the filtered projection was rebuilt. Read-only
@@ -452,6 +481,8 @@ impl Default for ModeMemory {
             review: Review::Valid,
             row_ids: Vec::new(),
             row_window_start: 0,
+            cursor: None,
+            suspended_cursor: None,
             row_query: String::new(),
             filtered_row_ids: Vec::new(),
             filter_rebuilds: 0,
@@ -469,7 +500,7 @@ impl ModeMemory {
         }
     }
 
-    fn rebuild_filtered_rows(&mut self) {
+    fn rebuild_filtered_rows(&mut self, matches: impl Fn(&str, &str) -> bool) {
         self.filter_rebuilds += 1;
         if self.row_query.is_empty() {
             self.filtered_row_ids.clear();
@@ -478,15 +509,44 @@ impl ModeMemory {
         self.filtered_row_ids = self
             .row_ids
             .iter()
-            .filter(|id| id.contains(&self.row_query))
+            .filter(|id| matches(id, &self.row_query))
             .cloned()
             .collect();
     }
 
-    fn clamp_window_start(&mut self) {
-        let len = self.window_ids().len();
-        if self.row_window_start > len {
-            self.row_window_start = len;
+    fn cursor_id(&self) -> Option<&str> {
+        self.cursor.map(|index| self.window_ids()[index].as_str())
+    }
+
+    fn reveal(&mut self, index: usize) {
+        let total = self.window_ids().len();
+        self.row_window_start = RowPage::containing(index, total).start;
+        self.cursor = total.checked_sub(1).map(|last| index.min(last));
+    }
+
+    fn take_anchor(&mut self) -> Option<(String, usize)> {
+        self.cursor
+            .map(|index| (self.window_ids()[index].clone(), index))
+            .or_else(|| self.suspended_cursor.take())
+    }
+
+    fn restore_cursor(&mut self, anchor: Option<(String, usize)>) {
+        if self.window_ids().is_empty() {
+            self.cursor = None;
+            self.row_window_start = 0;
+            self.suspended_cursor = anchor;
+            return;
+        }
+        let index = anchor
+            .as_ref()
+            .map(|(id, _)| id.as_str())
+            .or(self.selection.as_deref())
+            .and_then(|id| self.window_ids().iter().position(|item| item == id))
+            .or_else(|| anchor.map(|(_, index)| index));
+        if let Some(index) = index {
+            self.reveal(index);
+        } else {
+            self.row_window_start = 0;
         }
     }
 }
@@ -674,15 +734,40 @@ impl ShellState {
     }
 
     pub fn select(&mut self, mode: Mode, selection: impl Into<String>) {
-        self.memories[mode.index()].selection = Some(selection.into());
+        let id = selection.into();
+        let memory = &mut self.memories[mode.index()];
+        if memory.cursor_id() != Some(&id)
+            && let Some(index) = memory.window_ids().iter().position(|item| item == &id)
+        {
+            memory.reveal(index);
+        }
+        memory.selection = Some(id);
+    }
+
+    pub fn focused_row(&self, mode: Mode) -> Option<&str> {
+        self.memories[mode.index()].cursor_id()
+    }
+
+    pub fn focus_visible_row(&mut self, mode: Mode, id: &str) -> bool {
+        let Some(offset) = self
+            .visible_row_ids(mode)
+            .iter()
+            .position(|item| item == id)
+        else {
+            return false;
+        };
+        let memory = &mut self.memories[mode.index()];
+        memory.cursor = Some(memory.row_window_start + offset);
+        true
     }
 
     pub fn set_row_ids(&mut self, mode: Mode, ids: Vec<String>) {
         let memory = &mut self.memories[mode.index()];
+        let anchor = memory.take_anchor();
         memory.row_set_installs += 1;
         memory.row_ids = ids;
-        memory.rebuild_filtered_rows();
-        memory.clamp_window_start();
+        memory.rebuild_filtered_rows(|id, query| id.contains(query));
+        memory.restore_cursor(anchor);
     }
 
     /// Number of filtered-projection rebuilds. Repeated reads through
@@ -696,9 +781,14 @@ impl ShellState {
         self.memories[mode.index()].row_set_installs
     }
 
-    pub fn set_row_window_start(&mut self, mode: Mode, start: usize) {
+    fn set_row_window_start(&mut self, mode: Mode, start: usize) -> bool {
         let memory = &mut self.memories[mode.index()];
-        memory.row_window_start = start.min(memory.window_ids().len());
+        let page = RowPage::containing(start, memory.window_ids().len());
+        if page.start == memory.row_window_start {
+            return false;
+        }
+        memory.reveal(page.start);
+        true
     }
 
     /// Current window start for the filtered row projection.
@@ -718,22 +808,29 @@ impl ShellState {
 
     /// Clears the row cursor without touching row ids or the window.
     pub fn clear_row_selection(&mut self, mode: Mode) {
-        self.memories[mode.index()].selection = None;
+        let memory = &mut self.memories[mode.index()];
+        memory.selection = None;
+        memory.cursor = None;
+        memory.suspended_cursor = None;
     }
 
     /// Filter visible ids by substring. An empty query uses the unfiltered window.
     /// This does not clear [`Self::selection`].
     pub fn set_row_query(&mut self, mode: Mode, query: impl Into<String>) {
         let memory = &mut self.memories[mode.index()];
+        let anchor = memory.take_anchor();
         memory.row_query = query.into();
-        memory.rebuild_filtered_rows();
-        memory.clamp_window_start();
+        memory.rebuild_filtered_rows(|id, query| id.contains(query));
+        memory.restore_cursor(anchor);
+    }
+
+    pub fn row_page(&self, mode: Mode) -> RowPage {
+        RowPage::containing(self.row_window_start(mode), self.window_row_count(mode))
     }
 
     /// At most [`VISIBLE_ROW_CAPACITY`] ids, beginning at the mode window start.
     pub fn visible_row_ids(&self, mode: Mode) -> &[String] {
-        let memory = &self.memories[mode.index()];
-        visible_slice(memory.window_ids(), memory.row_window_start)
+        &self.filtered_row_ids(mode)[self.row_page(mode).range()]
     }
 
     /// Every id in the current search projection, not only the painted window.
@@ -840,69 +937,40 @@ impl ShellState {
                     self.mode = self.mode.move_by(1);
                 }
             }
-            NavKey::RowDown => {
-                if self.surface == Surface::Mode {
-                    self.select_next_visible_row();
-                }
-            }
-            NavKey::RowUp => {
-                if self.surface == Surface::Mode {
-                    self.select_previous_visible_row();
+            NavKey::RowDown | NavKey::RowUp | NavKey::RowFirst | NavKey::RowLast => {
+                if self.surface == Surface::Mode && !self.menu_open {
+                    self.move_row(key);
                 }
             }
         }
     }
 
-    fn select_next_visible_row(&mut self) {
-        let next = {
-            let visible = self.visible_row_ids(self.mode);
-            if visible.is_empty() {
-                return;
-            }
-            let index = match self.selection(self.mode) {
-                Some(current) => visible
-                    .iter()
-                    .position(|id| id == current)
-                    .map(|i| (i + 1).min(visible.len() - 1))
-                    .unwrap_or(0),
-                None => 0,
-            };
-            visible[index].clone()
+    fn move_row(&mut self, key: NavKey) {
+        let memory = &mut self.memories[self.mode.index()];
+        let Some(last) = memory.window_ids().len().checked_sub(1) else {
+            return;
         };
-        self.select(self.mode, next);
-    }
-
-    fn select_previous_visible_row(&mut self) {
-        let previous = {
-            let visible = self.visible_row_ids(self.mode);
-            if visible.is_empty() {
-                return;
-            }
-            let index = match self.selection(self.mode) {
-                Some(current) => visible
-                    .iter()
-                    .position(|id| id == current)
-                    .map(|i| i.saturating_sub(1))
-                    .unwrap_or(0),
-                None => visible.len() - 1,
-            };
-            visible[index].clone()
+        let index = match key {
+            NavKey::RowFirst => 0,
+            NavKey::RowLast => last,
+            NavKey::RowDown => memory.cursor.map_or(memory.row_window_start, |i| i + 1),
+            NavKey::RowUp => memory.cursor.map_or(last, |i| i.saturating_sub(1)),
+            _ => return,
         };
-        self.select(self.mode, previous);
+        memory.reveal(index);
+        memory.selection = memory.cursor_id().map(str::to_owned);
     }
 
     pub fn set_scan_roots(&mut self, roots: Vec<String>) {
         self.scan_roots = roots;
-        let memory = &mut self.memories[Mode::Clean.index()];
-        memory.selection = None;
-        memory.review = Review::StaleScanRoots;
+        self.clear_row_selection(Mode::Clean);
+        self.memories[Mode::Clean.index()].review = Review::StaleScanRoots;
     }
 
     pub fn set_protections(&mut self, paths: Vec<String>) {
         self.protections = paths;
-        let memory = &mut self.memories[Mode::Clean.index()];
-        memory.selection = None;
-        memory.review = Review::StaleProtection;
+        self.clear_row_selection(Mode::Clean);
+        self.memories[Mode::Clean.index()].review = Review::StaleProtection;
     }
 
     /// Replaces the protection list without marking the review stale.
@@ -1103,21 +1171,6 @@ fn move_index(index: usize, delta: isize, len: usize) -> usize {
     next.clamp(0, len as isize - 1) as usize
 }
 
-fn visible_slice(ids: &[String], start: usize) -> &[String] {
-    if ids.is_empty() {
-        return ids;
-    }
-    let cap = VISIBLE_ROW_CAPACITY;
-    if start == 0 {
-        return &ids[..cap.min(ids.len())];
-    }
-    // A caller using `index - capacity` (9000 - 48 = 8952) still sees that
-    // index: inclusive last is start+capacity, clamped to 48 rows.
-    let last = start.saturating_add(cap).min(ids.len() - 1);
-    let first = last.saturating_sub(cap - 1);
-    &ids[first..=last]
-}
-
 /// Live Status sampling interval: 60 samples cover the last minute.
 pub const STATUS_LIVE_INTERVAL_MS: u32 = 1_000;
 /// Process rows per Status sample.
@@ -1152,6 +1205,7 @@ pub struct Session {
     status_lines: Vec<String>,
     workbench_review: WorkbenchReview,
     software_review: SoftwareReview,
+    hidden_updates: usize,
     host_review: HostReview,
     host_executor: Option<Arc<dyn ActionExecutor>>,
     host_job: Option<(u64, Arc<FlagCancelObserver>)>,
@@ -1562,6 +1616,7 @@ impl Session {
             status_lines: Vec::new(),
             workbench_review: WorkbenchReview::new(),
             software_review: SoftwareReview::new(),
+            hidden_updates: 0,
             host_review: HostReview::default(),
             host_executor,
             host_job: None,
@@ -1943,16 +1998,33 @@ impl Session {
             if key == NavKey::Enter && self.activate_mode_enter() {
                 return;
             }
-            if matches!(key, NavKey::RowDown | NavKey::RowUp)
-                && matches!(
-                    self.shell.mode(),
-                    Mode::Software | Mode::Optimize | Mode::Analyze
-                )
-                && self.slide_workbench_row(key)
+            if matches!(
+                key,
+                NavKey::RowDown | NavKey::RowUp | NavKey::RowFirst | NavKey::RowLast
+            ) && !self.shell.visible_row_ids(mode_before).is_empty()
             {
-                self.host_cancel();
-                if self.shell.mode() == Mode::Analyze {
-                    self.sync_analyze_board_selection();
+                self.shell.move_row(key);
+                if matches!(mode_before, Mode::Software | Mode::Optimize | Mode::Analyze) {
+                    self.host_cancel();
+                }
+                if mode_before == Mode::Software {
+                    self.software_close_related();
+                    self.software_review.cancel_review(self.locale());
+                }
+                if mode_before == Mode::Analyze
+                    && let Some(id) = self
+                        .shell
+                        .focused_row(mode_before)
+                        .and_then(|id| id.parse().ok())
+                {
+                    // A navigation key moves the list/treemap highlight, not the
+                    // checked set used to build a recycle preview.
+                    if let Some(window) = self.analyze_window.as_mut() {
+                        window.focus_node(id);
+                    }
+                    if let Some(board) = self.analyze_board.as_mut() {
+                        board.focus_node(id);
+                    }
                 }
                 return;
             }
@@ -2001,14 +2073,19 @@ impl Session {
         let mode = self.shell.mode();
         let id = self
             .shell
-            .selection(mode)
+            .focused_row(mode)
+            .or_else(|| {
+                self.shell.selection(mode).filter(|id| {
+                    mode == Mode::Software || crate::optimize_board::group_from_id(id).is_some()
+                })
+            })
             .map(str::to_string)
             .or_else(|| self.shell.visible_row_ids(mode).first().cloned());
         let Some(id) = id else {
             return;
         };
-        if self.shell.selection(mode).is_none() {
-            self.shell.select(mode, id.clone());
+        if self.shell.selection(mode) != Some(&id) {
+            self.select_mode_row(mode, id.clone());
         }
         let locale = self.locale();
         if mode == Mode::Software {
@@ -2054,7 +2131,7 @@ impl Session {
         if self.software_review.is_open() {
             if !self
                 .shell
-                .filtered_row_ids(Mode::Software)
+                .visible_row_ids(Mode::Software)
                 .iter()
                 .any(|row| row == id)
             {
@@ -2180,6 +2257,16 @@ impl Session {
     fn sync_software_rows(&mut self) {
         if self.software_review.is_open() {
             let ids = self.software_review.filtered_ids();
+            // Only a projection change can hide a checked update. Checkbox
+            // actions are restricted to visible IDs; renders need no rescan.
+            let selected = self.software_review.selected_updates();
+            self.hidden_updates =
+                if selected.is_empty() || ids.len() == self.software_review.item_count() {
+                    0
+                } else {
+                    let checked: std::collections::HashSet<_> = selected.iter().collect();
+                    checked.len() - ids.iter().filter(|id| checked.contains(*id)).count()
+                };
             if self
                 .software_review
                 .related()
@@ -2193,13 +2280,21 @@ impl Session {
 
     fn sync_optimize_rows(&mut self) {
         use devsweep_core::optimize::{MaintenanceActionClass, published_entries};
-        let ids = published_entries()
+        let query = self.optimize_board.query().to_ascii_lowercase();
+        let entries = published_entries()
             .iter()
-            .filter(|entry| {
-                entry.action_class == MaintenanceActionClass::Execute
-                    || (self.optimize_batch.guidance_open
-                        && entry.action_class != MaintenanceActionClass::Observe)
-            })
+            .filter(|entry| entry.id.contains(&query));
+        // Keep page order identical to the two sections painted by the view.
+        let ids = entries
+            .clone()
+            .filter(|entry| entry.action_class == MaintenanceActionClass::Execute)
+            .chain(entries.filter(|entry| {
+                self.optimize_batch.guidance_open
+                    && matches!(
+                        entry.action_class,
+                        MaintenanceActionClass::Guidance | MaintenanceActionClass::SettingsHandoff
+                    )
+            }))
             .map(|entry| entry.id.to_string())
             .collect();
         self.shell.set_row_ids(Mode::Optimize, ids);
@@ -2306,27 +2401,6 @@ impl Session {
         self.status_panel = Some(panel);
     }
 
-    fn slide_workbench_row(&mut self, key: NavKey) -> bool {
-        let mode = self.shell.mode();
-        let ids = self.shell.filtered_row_ids(mode).to_vec();
-        if ids.is_empty() {
-            return false;
-        }
-        let current = self.shell.selection(mode);
-        let index = current.and_then(|id| ids.iter().position(|item| item == id));
-        let next = match (current, key) {
-            (None, _) => 0,
-            (Some(_), NavKey::RowDown) => (index.unwrap_or(0) + 1).min(ids.len() - 1),
-            (Some(_), NavKey::RowUp) => index.unwrap_or(0).saturating_sub(1),
-            (Some(_), _) => index.unwrap_or(0),
-        };
-        let id = ids[next].clone();
-        self.select_mode_row(mode, id);
-        let start = next.saturating_sub(crate::shell::VISIBLE_ROW_CAPACITY / 2);
-        self.shell.set_row_window_start(mode, start);
-        true
-    }
-
     fn ensure_workbench_rows(&mut self) {
         match self.shell.mode() {
             Mode::Software if !self.software_review.is_open() => {
@@ -2405,8 +2479,13 @@ impl Session {
         self.shell.select(mode, id);
     }
 
-    pub fn set_mode_row_window(&mut self, mode: Mode, start: usize) {
-        self.shell.set_row_window_start(mode, start);
+    /// Reveal a zero-based match, not an offset measured from the page end.
+    pub fn set_mode_row_window(&mut self, mode: Mode, index: usize) {
+        self.shell.memories[mode.index()].reveal(index);
+    }
+
+    pub fn focus_visible_row(&mut self, id: &str) -> bool {
+        self.shell.focus_visible_row(self.shell.mode(), id)
     }
 
     pub fn workbench_review_lines(&self) -> &[String] {
@@ -2984,10 +3063,11 @@ impl Session {
         true
     }
 
-    /// Cancellation invalidates UI authority immediately. A dispatched core
-    /// call finishes truthfully; the token prevents later items from starting.
     pub fn toggle_software_update(&mut self, id: &str) -> bool {
-        if self.host_action_busy() || !self.software_review.toggle_update(id) {
+        if self.host_action_busy()
+            || !self.shell.focus_visible_row(Mode::Software, id)
+            || !self.software_review.toggle_update(id)
+        {
             return false;
         }
         self.host_review.invalidate();
@@ -2998,6 +3078,8 @@ impl Session {
             .batch_intent()
             .is_some_and(|intent| self.host_preview(vec![intent]))
     }
+    /// Cancellation invalidates UI authority immediately. A dispatched core
+    /// call finishes truthfully; the token prevents later items from starting.
     pub fn dismiss_or_cancel_host_review(&mut self) {
         if self
             .host_running
@@ -3843,21 +3925,6 @@ impl Session {
         // This does not clear production invalidations or grant a fixture plan.
         self.shell.memories[Mode::Clean.index()].review = Review::Valid;
         self.reset_clean_row_view();
-        if let Some(execution) = self.clean.execution() {
-            self.shell.set_row_ids(
-                Mode::Clean,
-                execution
-                    .groups
-                    .iter()
-                    .flat_map(|group| {
-                        group
-                            .outcomes
-                            .iter()
-                            .map(|outcome| outcome.target_id.as_str().to_string())
-                    })
-                    .collect(),
-            );
-        }
         true
     }
 
@@ -4001,40 +4068,27 @@ impl Session {
     /// becomes the cursor. Inspect-only, protected, ignored, and sensitive
     /// rows never enter the selection.
     pub fn clean_toggle_focused_row(&mut self) -> bool {
-        if self.clean_ai.open() {
-            if self.clean_ai.phase() != AiSubviewPhase::Review {
-                return false;
-            }
-            let focused = match self.shell.selection(Mode::Clean) {
-                Some(id) => id.to_string(),
-                None => match self.shell.visible_row_ids(Mode::Clean).first() {
-                    Some(id) => id.clone(),
-                    None => return false,
-                },
-            };
-            if self.shell.selection(Mode::Clean).is_none() {
-                self.shell.select(Mode::Clean, focused.clone());
-            }
-            return self.clean_ai.toggle_selected(&focused);
-        }
-        if self.clean.phase() != CleanPhase::Found {
+        let Some(id) = self
+            .shell
+            .focused_row(Mode::Clean)
+            .or_else(|| {
+                self.shell
+                    .visible_row_ids(Mode::Clean)
+                    .first()
+                    .map(String::as_str)
+            })
+            .map(str::to_owned)
+        else {
             return false;
-        }
-        let focused = match self.shell.selection(Mode::Clean) {
-            Some(id) => id.to_string(),
-            None => match self.shell.visible_row_ids(Mode::Clean).first() {
-                Some(id) => id.clone(),
-                None => return false,
-            },
         };
-        if self.shell.selection(Mode::Clean).is_none() {
-            self.shell.select(Mode::Clean, focused.clone());
-        }
-        self.clean.toggle_selected(&focused)
+        self.clean_click_row(&id)
     }
 
-    /// A row click moves the cursor and toggles the row selection.
+    /// A stale mouse, keyboard or accessibility action must not toggle a hidden ID.
     pub fn clean_click_row(&mut self, id: &str) -> bool {
+        if !self.shell.focus_visible_row(Mode::Clean, id) {
+            return false;
+        }
         if self.clean_ai.open() {
             if self.clean_ai.phase() != AiSubviewPhase::Review {
                 return false;
@@ -4080,6 +4134,8 @@ impl Session {
         if !self.clean_ai.open_subview() {
             return false;
         }
+        self.shell.clear_row_selection(Mode::Clean);
+        self.shell.set_row_query(Mode::Clean, "");
         self.reload_clean_ai_rows();
         true
     }
@@ -4300,17 +4356,12 @@ impl Session {
     /// the projection filters the user-visible relative path instead and hands
     /// the surviving ids to the shell table.
     fn reload_clean_ai_rows(&mut self) {
-        let query = self.shell.row_query(Mode::Clean).to_string();
-        let ids = self
-            .clean_ai
-            .active_row_ids()
-            .iter()
-            .filter(|id| self.clean_ai.matches_query(id, &query))
-            .cloned()
-            .collect::<Vec<_>>();
-        self.shell.set_row_ids(Mode::Clean, ids);
-        self.shell.set_row_window_start(Mode::Clean, 0);
-        self.shell.clear_row_selection(Mode::Clean);
+        let memory = &mut self.shell.memories[Mode::Clean.index()];
+        let anchor = memory.take_anchor();
+        memory.row_set_installs += 1;
+        memory.row_ids = self.clean_ai.active_row_ids().to_vec();
+        memory.rebuild_filtered_rows(|id, query| self.clean_ai.matches_query(id, query));
+        memory.restore_cursor(anchor);
     }
 
     fn clean_ai_enter(&mut self) -> bool {
@@ -4336,16 +4387,21 @@ impl Session {
         if self.shell.row_query(Mode::Clean) == query {
             return false;
         }
-        self.shell.set_row_query(Mode::Clean, query);
         if self.clean_ai.open() {
-            self.reload_clean_ai_rows();
+            let memory = &mut self.shell.memories[Mode::Clean.index()];
+            let anchor = memory.take_anchor();
+            memory.row_query = query;
+            memory.rebuild_filtered_rows(|id, query| self.clean_ai.matches_query(id, query));
+            memory.restore_cursor(anchor);
+        } else {
+            self.shell.set_row_query(Mode::Clean, query);
         }
         true
     }
 
     /// Cycles report/name/size order and refreshes the bounded window.
     pub fn clean_cycle_sort(&mut self) -> bool {
-        if self.clean.phase() != CleanPhase::Found {
+        if self.clean_ai.open() || self.clean.phase() != CleanPhase::Found {
             return false;
         }
         self.clean.cycle_sort();
@@ -4353,23 +4409,58 @@ impl Session {
         true
     }
 
-    /// Scrolls the bounded row window by whole rows over the full id set.
-    pub fn clean_scroll_rows(&mut self, delta: isize) -> bool {
-        let reviewable = self.clean.phase() == CleanPhase::Found
-            || self.clean.execution().is_some()
-            || (self.clean_ai.open() && self.clean_ai.phase() == AiSubviewPhase::Review);
-        if !reviewable {
+    /// A page change affects only the active list, never its checked IDs.
+    pub fn scroll_rows(&mut self, delta: isize) -> bool {
+        let mode = self.shell.mode();
+        if self.shell.surface() != Surface::Mode
+            || self.shell.menu_open()
+            || self.shell.screen_covered()
+        {
             return false;
         }
-        let start = self.shell.row_window_start(Mode::Clean);
-        let len = self.shell.window_row_count(Mode::Clean);
-        let next = usize::try_from((start as isize + delta).max(0)).unwrap_or(0);
-        let next = next.min(len);
-        if next == start {
-            return false;
+        let active = match mode {
+            Mode::Clean if self.clean_ai.open() => self.clean_ai.phase() == AiSubviewPhase::Review,
+            Mode::Clean => {
+                self.clean.phase() == CleanPhase::Found || self.clean.execution().is_some()
+            }
+            Mode::Software | Mode::Analyze | Mode::Optimize => true,
+            Mode::Status => false,
+        };
+        let start = self.shell.row_window_start(mode);
+        active
+            && self
+                .shell
+                .set_row_window_start(mode, start.saturating_add_signed(delta))
+    }
+
+    pub fn hidden_selection_count(&self) -> usize {
+        let mode = self.shell.mode();
+        let query = self.shell.row_query(mode);
+        match mode {
+            Mode::Clean if self.clean_ai.open() => {
+                let ai = &self.clean_ai;
+                let matching = ai
+                    .selection_for(ai.category())
+                    .iter()
+                    .filter(|id| ai.matches_query(id, query))
+                    .count();
+                ai.total_selected_count() - matching
+            }
+            Mode::Clean if !query.is_empty() => self
+                .clean
+                .selected_ids()
+                .iter()
+                .filter(|id| !id.contains(query))
+                .count(),
+            Mode::Software => self.hidden_updates,
+            Mode::Optimize => self
+                .optimize_batch
+                .selected
+                .iter()
+                .filter(|id| !self.shell.filtered_row_ids(mode).contains(id))
+                .count(),
+            _ => 0,
         }
-        self.shell.set_row_window_start(Mode::Clean, next);
-        true
     }
 
     /// Computes the live preview digest over the selected saved plan.
@@ -4468,7 +4559,7 @@ impl Session {
             } else {
                 scope
             });
-        self.reset_clean_row_view();
+        self.refresh_clean_row_ids();
         let cancel = Arc::new(FlagCancelObserver::new());
         self.clean_cancel = Some(Arc::clone(&cancel));
         let progress = Arc::new(AtomicUsize::new(0));
@@ -4542,17 +4633,22 @@ impl Session {
     }
 
     fn reset_clean_row_view(&mut self) {
-        let ids = self.clean.row_ids().to_vec();
-        self.shell.set_row_query(Mode::Clean, "");
-        self.shell.set_row_ids(Mode::Clean, ids);
-        self.shell.set_row_window_start(Mode::Clean, 0);
         self.shell.clear_row_selection(Mode::Clean);
+        self.shell.set_row_query(Mode::Clean, "");
+        self.refresh_clean_row_ids();
     }
 
     fn refresh_clean_row_ids(&mut self) {
-        let ids = self.clean.row_ids().to_vec();
+        let ids = match self.clean.execution() {
+            Some(execution) => execution
+                .groups
+                .iter()
+                .flat_map(|group| &group.outcomes)
+                .map(|outcome| outcome.target_id.as_str().to_owned())
+                .collect(),
+            None => self.clean.row_ids().to_vec(),
+        };
         self.shell.set_row_ids(Mode::Clean, ids);
-        self.shell.set_row_window_start(Mode::Clean, 0);
     }
 
     pub fn drain_mail(&mut self) -> Poll {
@@ -4607,7 +4703,7 @@ impl Session {
                     self.clean_observations = None;
                     self.clean_progress_seen = 0;
                     self.shell.finish_operation(*id);
-                    self.reset_clean_row_view();
+                    self.refresh_clean_row_ids();
                 } else {
                     self.shell.reject_result();
                 }
@@ -4616,22 +4712,8 @@ impl Session {
             MailEvent::CleanExecute { id, payload } => {
                 if self.shell.operation_id() == Some(*id) {
                     self.clean.on_execute_result(payload.clone());
-                    if let Some(execution) = self.clean.execution() {
-                        self.shell.set_row_query(Mode::Clean, "");
-                        self.shell.set_row_ids(
-                            Mode::Clean,
-                            execution
-                                .groups
-                                .iter()
-                                .flat_map(|group| {
-                                    group
-                                        .outcomes
-                                        .iter()
-                                        .map(|outcome| outcome.target_id.as_str().to_string())
-                                })
-                                .collect(),
-                        );
-                        self.shell.set_row_window_start(Mode::Clean, 0);
+                    if self.clean.execution().is_some() {
+                        self.reset_clean_row_view();
                     }
                     if let Some(entry) = self.clean.history_entry(self.locale()) {
                         self.shell.push_history(entry);
@@ -4736,7 +4818,7 @@ impl Session {
 
     /// The focused Clean row id, if any cursor exists.
     pub fn clean_focused_row_id(&self) -> Option<String> {
-        self.shell.selection(Mode::Clean).map(str::to_string)
+        self.shell.focused_row(Mode::Clean).map(str::to_string)
     }
 
     /// Toggles one row's ignore state. The row stays visible as inspect-only
@@ -5849,8 +5931,8 @@ mod tests {
         let far = ids[9000].clone();
         let before = crate::view::panel_lines(&session, None);
         session.shell.set_row_ids(Mode::Clean, ids);
-        session.shell.set_row_window_start(Mode::Clean, 0);
         session.shell.select(Mode::Clean, far.clone());
+        session.shell.set_row_window_start(Mode::Clean, 0);
 
         let visible = session.shell.visible_row_ids(Mode::Clean);
         assert!(visible.len() <= VISIBLE_ROW_CAPACITY);
@@ -5870,7 +5952,7 @@ mod tests {
         session.show_mode(Mode::Clean);
         assert_eq!(session.shell.selection(Mode::Clean), Some(far.as_str()));
 
-        session.shell.set_row_window_start(Mode::Clean, 8952);
+        session.set_mode_row_window(Mode::Clean, 9000);
         let visible = session.shell.visible_row_ids(Mode::Clean);
         assert!(visible.len() <= VISIBLE_ROW_CAPACITY);
         assert!(visible.contains(&far));
@@ -5889,8 +5971,8 @@ mod tests {
         let ids: Vec<String> = (0..10_000).map(|i| format!("clean-{i}")).collect();
         let far = ids[9000].clone();
         session.shell.set_row_ids(Mode::Clean, ids.clone());
-        session.shell.set_row_window_start(Mode::Clean, 0);
         session.shell.select(Mode::Clean, far.clone());
+        session.shell.set_row_window_start(Mode::Clean, 0);
 
         session.shell.set_row_query(Mode::Clean, "clean-9000");
         let visible = session.shell.visible_row_ids(Mode::Clean);
@@ -5938,10 +6020,10 @@ mod tests {
         session.shell.set_row_query(Mode::Clean, "");
         let visible = session.shell.visible_row_ids(Mode::Clean);
         assert_eq!(visible.len(), VISIBLE_ROW_CAPACITY);
-        assert_eq!(visible, &ids[..VISIBLE_ROW_CAPACITY]);
+        assert_eq!(visible, &ids[8976..9024]);
         assert_eq!(session.shell.selection(Mode::Clean), Some(far.as_str()));
         let lines = crate::view::panel_lines(&session, None);
-        assert_eq!(lines.iter().filter(|line| *line == &far).count(), 1);
+        assert_eq!(lines.iter().filter(|line| *line == &marked).count(), 1);
     }
 
     #[test]
@@ -5952,8 +6034,8 @@ mod tests {
         let far = ids[9000].clone();
         let before = crate::view::panel_lines(&session, None);
         session.shell.set_row_ids(Mode::Software, ids);
-        session.shell.set_row_window_start(Mode::Software, 0);
         session.shell.select(Mode::Software, far.clone());
+        session.shell.set_row_window_start(Mode::Software, 0);
 
         let visible = session.shell.visible_row_ids(Mode::Software);
         assert!(visible.len() <= VISIBLE_ROW_CAPACITY);
@@ -5971,7 +6053,7 @@ mod tests {
             lines.len()
         );
 
-        session.shell.set_row_window_start(Mode::Software, 8952);
+        session.set_mode_row_window(Mode::Software, 9000);
         let visible = session.shell.visible_row_ids(Mode::Software);
         assert!(visible.len() <= VISIBLE_ROW_CAPACITY);
         assert!(visible.contains(&far));
@@ -7375,13 +7457,11 @@ mod tests {
         assert!(session.clean_workbench().is_selected(&cursor));
 
         // The bounded row window clamps at both ends.
-        let window_len = session.shell().window_row_count(Mode::Clean);
-        assert!(session.clean_scroll_rows(48));
-        assert_eq!(session.shell().row_window_start(Mode::Clean), window_len);
-        assert!(session.clean_scroll_rows(-48));
+        assert!(!session.scroll_rows(48));
+        assert!(!session.scroll_rows(-48));
         assert_eq!(session.shell().row_window_start(Mode::Clean), 0);
         assert!(
-            !session.clean_scroll_rows(-1),
+            !session.scroll_rows(-1),
             "scrolling past the start is a no-op"
         );
         assert!(session.clean_workbench().is_selected(&cursor));
@@ -7572,14 +7652,34 @@ mod tests {
     }
 
     #[test]
-    fn page_navigation_moves_over_the_full_ten_thousand_id_set() {
-        use crate::clean_workbench::{CleanRow, CleanRowScope};
-        use std::time::Instant;
+    fn page_navigation_visits_exactly_the_matching_rows_in_both_directions() {
+        for count in [0, 1, 47, 48, 49, 96, 97, 100, 10_000] {
+            let mut session = Session::unbacked();
+            let expected: Vec<_> = (0..count).map(|i| format!("id-{i}")).collect();
+            session.set_row_ids(Mode::Software, expected.clone());
+            let mut start = 0;
+            for page in expected.chunks(48) {
+                session.set_mode_row_window(Mode::Software, start);
+                assert_eq!(session.shell().visible_row_ids(Mode::Software), page);
+                start += 48;
+            }
+            session.set_mode_row_window(Mode::Software, usize::MAX);
+            assert_eq!(
+                session.shell().visible_row_ids(Mode::Software),
+                expected.chunks(48).next_back().unwrap_or_default()
+            );
+            for page in expected.chunks(48).rev() {
+                start -= 48;
+                session.set_mode_row_window(Mode::Software, start);
+                assert_eq!(session.shell().visible_row_ids(Mode::Software), page);
+            }
+            assert_eq!(session.shell().row_window_start(Mode::Software), 0);
+        }
+    }
 
-        let started = Instant::now();
-        let mut session = Session::unbacked();
-        // The model-level injection keeps this test off the filesystem.
-        let rows = (0..10_000)
+    fn page_rows(count: usize) -> Vec<crate::clean_workbench::CleanRow> {
+        use crate::clean_workbench::{CleanRow, CleanRowScope};
+        (0..count)
             .map(|index| CleanRow {
                 id: format!("clean-{index}"),
                 plan_index: index as u32,
@@ -7596,46 +7696,247 @@ mod tests {
                 recycle_eligible: true,
                 selected_by_default: false,
             })
-            .collect::<Vec<_>>();
-        session.clean.install_rows_for_test(rows);
-        let ids = session.clean.row_ids().to_vec();
-        session.set_row_ids(Mode::Clean, ids);
+            .collect()
+    }
+
+    #[test]
+    fn page_navigation_keeps_focus_and_checks_independent_when_matches_change() {
+        let mut session = Session::unbacked();
+        session.install_clean_rows_for_test(page_rows(97));
+        // Ignoring keeps this target at the page boundary; Inspect Only
+        // targets instead belong to a separate review group.
+        assert!(session.clean_toggle_row_ignored("clean-48"));
+        assert!(session.clean_click_row("clean-47"));
+        session.apply_key(NavKey::RowDown);
+        assert_eq!(session.clean_focused_row_id().as_deref(), Some("clean-48"));
+        assert_eq!(session.shell().row_window_start(Mode::Clean), 48);
+        assert!(!session.clean_toggle_focused_row());
+        session.apply_key(NavKey::RowUp);
+        assert_eq!(session.clean_focused_row_id().as_deref(), Some("clean-47"));
+        assert_eq!(session.shell().row_window_start(Mode::Clean), 0);
+        assert!(session.scroll_rows(48));
+        assert!(!session.clean_click_row("clean-47"));
+        assert!(session.clean_workbench().is_selected("clean-47"));
+        assert!(session.clean_set_search("nothing matches"));
+        assert!(session.clean_focused_row_id().is_none());
+        assert!(session.clean_set_search(""));
+        assert_eq!(session.clean_focused_row_id().as_deref(), Some("clean-48"));
+        assert_eq!(session.shell().selection(Mode::Clean), Some("clean-47"));
+        assert!(session.scroll_rows(48));
+        assert!(session.clean_click_row("clean-96"));
+        assert_eq!(session.hidden_selection_count(), 0);
+        assert!(session.clean_set_search("clean-96"));
+        assert_eq!(session.hidden_selection_count(), 1);
+        assert_eq!(session.shell().visible_row_ids(Mode::Clean), ["clean-96"]);
+        assert!(session.clean_set_search("no matches"));
+        assert!(session.clean_focused_row_id().is_none());
+        assert!(!session.clean_toggle_focused_row());
+        assert!(session.clean_set_search(""));
+        assert_eq!(session.shell().row_window_start(Mode::Clean), 96);
+        assert!(session.clean_cycle_sort());
+        assert_eq!(session.clean_focused_row_id().as_deref(), Some("clean-96"));
+        assert!(
+            session
+                .shell()
+                .visible_row_ids(Mode::Clean)
+                .iter()
+                .any(|id| id == "clean-96")
+        );
+        assert_eq!(session.clean_workbench().selected_count(), 2);
+        assert!(session.clean_cycle_sort());
+        session.set_row_ids(
+            Mode::Clean,
+            page_rows(96).into_iter().map(|row| row.id).collect(),
+        );
+        assert_eq!(session.clean_focused_row_id().as_deref(), Some("clean-95"));
+        assert_eq!(session.shell().row_window_start(Mode::Clean), 48);
+        assert!(!session.clean_workbench().is_selected("clean-95"));
+        session.apply_key(NavKey::RowFirst);
+        session.apply_key(NavKey::RowUp);
+        assert_eq!(session.clean_focused_row_id().as_deref(), Some("clean-0"));
+        session.apply_key(NavKey::RowLast);
+        session.apply_key(NavKey::RowDown);
+        assert_eq!(session.clean_focused_row_id().as_deref(), Some("clean-95"));
+    }
+
+    #[test]
+    fn page_navigation_restores_an_adjacent_cursor_after_loading_removes_the_last_row() {
+        let mut session = Session::unbacked();
+        session.install_clean_rows_for_test(page_rows(97));
+        assert!(session.clean_click_row("clean-2"));
+        assert!(session.scroll_rows(96));
+        assert!(session.focus_visible_row("clean-96"));
+        session.set_row_ids(Mode::Clean, Vec::new());
+        assert!(session.clean_focused_row_id().is_none());
+        session.set_row_ids(
+            Mode::Clean,
+            page_rows(96).into_iter().map(|row| row.id).collect(),
+        );
+        assert_eq!(session.clean_focused_row_id().as_deref(), Some("clean-95"));
+        assert!(!session.clean_workbench().is_selected("clean-95"));
+        assert!(session.clean_workbench().is_selected("clean-2"));
+        assert!(session.focus_visible_row("clean-52"));
+        assert!(session.clean_toggle_focused_row());
+        assert!(session.clean_workbench().is_selected("clean-52"));
+        assert_eq!(session.clean_workbench().selected_count(), 2);
+    }
+
+    #[test]
+    fn page_navigation_keeps_filtered_maintenance_checks_without_dispatch() {
+        let mut session = Session::unbacked();
+        session.show_mode(Mode::Optimize);
+        session.select_mode_row(Mode::Optimize, "maintenance.retrim");
+        session.apply_key(NavKey::Enter);
+        session.set_search_query("not-in-the-catalogue".into());
+        assert!(session.shell().visible_row_ids(Mode::Optimize).is_empty());
+        assert_eq!(session.hidden_selection_count(), 1);
+        session.apply_key(NavKey::Enter);
+        session.set_search_query("ReTrim".into());
+        assert_eq!(
+            session.shell().visible_row_ids(Mode::Optimize),
+            ["maintenance.retrim"]
+        );
+        assert_eq!(session.hidden_selection_count(), 0);
+        assert_eq!(session.batch().selected, ["maintenance.retrim"]);
+        assert!(session.take_jobs().is_empty());
+    }
+
+    #[test]
+    fn page_navigation_in_results_and_review_is_bounded_and_never_grants_authority() {
+        for scene in ["en:pages", "zh:results-pages"] {
+            let mut session = Session::unbacked();
+            assert!(session.install_clean_review_fixture(scene));
+            assert!(!session.scroll_rows(-48));
+            for (start, end, delta) in [(0, 48, 48), (48, 96, 48), (96, 100, -48), (48, 96, -48)] {
+                let page = session.shell().row_page(Mode::Clean);
+                assert_eq!(page.range(), start..end);
+                assert_eq!(page.total, 100);
+                for (index, id) in (start..end).zip(session.shell().visible_row_ids(Mode::Clean)) {
+                    assert_eq!(id, &format!("fixture-{index}"));
+                    if let Some(results) = session.clean_workbench().execution() {
+                        assert!(results.outcome(id).is_some());
+                    }
+                }
+                if start == 96 {
+                    assert!(!session.scroll_rows(48));
+                    assert!(!session.clean_click_row("fixture-99"));
+                }
+                assert!(session.scroll_rows(delta));
+            }
+            assert_eq!(session.shell().row_window_start(Mode::Clean), 0);
+            assert!(!session.clean_preview_selection());
+            assert!(!session.clean_confirm_execute());
+        }
+    }
+
+    #[test]
+    fn page_navigation_in_ai_keeps_the_path_match_and_rejects_sensitive_rows() {
+        use crate::clean_ai::{AiCategory, isolated_ai_review_home};
+        let home = isolated_ai_review_home();
+        for index in 0..97 {
+            let dir = home.join(format!("cache/regen-{index:02}"));
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("data.bin"), b"test").unwrap();
+        }
+        let mut session = Session::unbacked();
+        assert!(session.clean_ai_open());
+        assert!(session.clean_ai_scan_home(home.clone()));
+        assert!(drain_until_idle(&mut session) > 0);
+        let ids = session.clean_ai().active_row_ids().to_vec();
+        assert_eq!(ids.len(), 100);
+        assert!(session.scroll_rows(48));
+        assert_eq!(session.shell().visible_row_ids(Mode::Clean), &ids[48..96]);
+        let id = ids[48..96]
+            .iter()
+            .find(|id| session.clean_ai().row(id).unwrap().selectable())
+            .unwrap();
+        assert!(session.clean_click_row(id));
+        let path = session.clean_ai().row(id).unwrap().relative_path.clone();
+        assert!(session.clean_set_search(path));
+        assert_eq!(session.clean_focused_row_id().as_ref(), Some(id));
+        assert!(session.clean_set_search(""));
+        assert_eq!(session.shell().row_window_start(Mode::Clean), 48);
+        assert!(session.clean_ai_set_category(AiCategory::Sensitive));
+        assert_eq!(session.hidden_selection_count(), 1);
+        session.apply_key(NavKey::RowFirst);
+        assert!(!session.clean_toggle_focused_row());
+        assert_eq!(session.clean_ai().total_selected_count(), 1);
+        assert!(session.clean_ai_set_category(AiCategory::Cache));
+        assert!(session.clean_ai().is_selected(id));
+        crate::clean::cleanup(&home);
+    }
+
+    #[test]
+    fn page_navigation_moves_over_the_full_ten_thousand_id_set() {
+        let started = std::time::Instant::now();
+        let mut session = Session::unbacked();
+        session.install_clean_rows_for_test(page_rows(10_000));
         assert_eq!(session.shell().window_row_count(Mode::Clean), 10_000);
         assert_eq!(
             session.shell().visible_row_ids(Mode::Clean).len(),
             VISIBLE_ROW_CAPACITY
         );
 
+        let first = started.elapsed();
+        let mut visited = 0;
+        for reverse in [false, true] {
+            for step in 0..209 {
+                let page = if reverse { 208 - step } else { step };
+                let expected = page * 48..(page * 48 + 48).min(10_000);
+                let ids = session.shell().visible_row_ids(Mode::Clean);
+                assert_eq!(ids.len(), expected.len());
+                for (id, index) in ids.iter().zip(expected) {
+                    let row = session.clean_workbench().row(id).unwrap();
+                    assert_eq!(row.id, format!("clean-{index}"));
+                    assert!(session.clean_workbench().row_selectable(row));
+                    visited += 1;
+                }
+                assert_eq!(
+                    session.scroll_rows(if reverse { -48 } else { 48 }),
+                    step < 208
+                );
+            }
+        }
+        eprintln!(
+            "first={first:?} traversal={:?} visits={visited}",
+            started.elapsed()
+        );
+        assert_eq!(visited, 20_000);
         // PageDown and PageUp scroll over the full filtered count and clamp at
         // both ends.
-        assert!(session.clean_scroll_rows(VISIBLE_ROW_CAPACITY as isize));
+        assert!(session.scroll_rows(VISIBLE_ROW_CAPACITY as isize));
         assert_eq!(
             session.shell().row_window_start(Mode::Clean),
             VISIBLE_ROW_CAPACITY
         );
-        assert!(session.clean_scroll_rows(20_000));
-        assert_eq!(session.shell().row_window_start(Mode::Clean), 10_000);
+        assert!(session.scroll_rows(20_000));
+        assert_eq!(session.shell().row_window_start(Mode::Clean), 9_984);
         let visible = session.shell().visible_row_ids(Mode::Clean);
-        assert!(visible.len() <= VISIBLE_ROW_CAPACITY);
-        assert!(visible.iter().any(|id| id == "clean-9999"));
-        assert!(session.clean_scroll_rows(-20_000));
+        assert_eq!(visible, &session.clean_workbench().row_ids()[9_984..10_000]);
+        assert!(!session.scroll_rows(48));
+        assert!(session.scroll_rows(-20_000));
         assert_eq!(session.shell().row_window_start(Mode::Clean), 0);
         assert!(
-            !session.clean_scroll_rows(-1),
+            !session.scroll_rows(-1),
             "scrolling past the start is a no-op"
         );
 
-        // A far selection survives page moves and stays visible offscreen.
-        session.shell.select(Mode::Clean, "clean-9000".to_string());
-        assert!(session.clean_scroll_rows(VISIBLE_ROW_CAPACITY as isize));
+        // Explicit targeting reveals an off-page ID. Manual paging then wins.
+        session.select_mode_row(Mode::Clean, "clean-9000");
+        assert_eq!(session.shell().row_window_start(Mode::Clean), 8_976);
+        assert_eq!(
+            session.clean_focused_row_id().as_deref(),
+            Some("clean-9000")
+        );
+        assert!(session.scroll_rows(VISIBLE_ROW_CAPACITY as isize));
         let visible = session.shell().visible_row_ids(Mode::Clean);
         assert!(!visible.iter().any(|id| id == "clean-9000"));
         assert_eq!(session.shell().selection(Mode::Clean), Some("clean-9000"));
         let lines = crate::view::panel_lines(&session, None);
-        let marked = "> [ ] python.fixture_rule · C:/fixture/clean-9000";
         assert!(
-            lines.iter().any(|line| line.starts_with(marked)),
-            "an offscreen cursor row must stay painted: {lines:?}"
+            !lines
+                .iter()
+                .any(|line| line.contains("C:/fixture/clean-9000"))
         );
 
         // Search keeps operating over the full id set while the window moved.

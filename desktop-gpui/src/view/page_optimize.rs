@@ -254,10 +254,11 @@ impl ShellView {
             t,
             pick("Maintenance operations", "维护项目"),
         ));
-        for entry in published_entries()
-            .iter()
-            .filter(|e| e.action_class == MaintenanceActionClass::Execute)
-        {
+        let shell = self.session.shell();
+        let visible = shell.visible_row_ids(Mode::Optimize);
+        for entry in published_entries().iter().filter(|e| {
+            e.action_class == MaintenanceActionClass::Execute && visible.iter().any(|id| id == e.id)
+        }) {
             let id = entry.id;
             let checked = batch.selected.iter().any(|s| s == id);
             let key = SharedString::from(format!("optimize-check-{id}"));
@@ -290,33 +291,41 @@ impl ShellView {
                 ),
             };
             let enabled = !batch.running();
-            rows = rows.child(
-                ui::list_row(t, ElementId::Name(key.clone()), checked, false)
-                    .accessibility_id(key)
-                    .role(gpui::Role::CheckBox)
-                    .aria_label(SharedString::from(format!("{title} · {detail}")))
-                    .aria_toggled(if checked {
-                        gpui::Toggled::True
-                    } else {
-                        gpui::Toggled::False
-                    })
-                    .when(!enabled, |row| {
-                        row.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+            let item = ui::list_row(
+                t,
+                ElementId::Name(key.clone()),
+                checked,
+                shell.focused_row(Mode::Optimize) == Some(id),
+            )
+            .accessibility_id(key)
+            .role(gpui::Role::CheckBox)
+            .aria_label(SharedString::from(format!("{title} · {detail}")))
+            .aria_toggled(if checked {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .when(!enabled, |row| {
+                row.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.session.focus_visible_row(id) {
+                    this.session.toggle_batch_item(id);
+                    cx.notify();
+                }
+            }))
+            .on_a11y_action(
+                gpui::AccessibleAction::Click,
+                on_view_a11y(cx, move |this, cx| {
+                    if this.session.focus_visible_row(id) {
                         this.session.toggle_batch_item(id);
                         cx.notify();
-                    }))
-                    .on_a11y_action(
-                        gpui::AccessibleAction::Click,
-                        on_view_a11y(cx, move |this, cx| {
-                            this.session.toggle_batch_item(id);
-                            cx.notify();
-                        }),
-                    )
-                    .child(ui::checkbox(t, checked, enabled))
-                    .child(ui::two_line(t, title, detail)),
-            );
+                    }
+                }),
+            )
+            .child(ui::checkbox(t, checked, enabled))
+            .child(ui::two_line(t, title, detail));
+            rows = rows.child(self.paged_row(item, id, false, cx));
         }
         body = body.child(rows);
         let mut guides = ui::card(t).gap(ui::SPACE_1).child(
@@ -345,10 +354,11 @@ impl ShellView {
         );
         if batch.guidance_open {
             for entry in published_entries().iter().filter(|e| {
-                matches!(
-                    e.action_class,
-                    MaintenanceActionClass::Guidance | MaintenanceActionClass::SettingsHandoff
-                )
+                visible.iter().any(|id| id == e.id)
+                    && matches!(
+                        e.action_class,
+                        MaintenanceActionClass::Guidance | MaintenanceActionClass::SettingsHandoff
+                    )
             }) {
                 let id = entry.id;
                 let key = SharedString::from(format!("optimize-guide-{id}"));
@@ -357,32 +367,32 @@ impl ShellView {
                 } else {
                     copy::optimize_class_label(locale, "guidance")
                 };
-                guides = guides.child(
-                    ui::button(
-                        t,
-                        ElementId::Name(key.clone()),
-                        format!("{} · {detail}", copy::optimize_task_title(locale, id)),
-                        ButtonKind::Ghost,
-                    )
-                    .accessibility_id(key)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                let guide = ui::button(
+                    t,
+                    ElementId::Name(key.clone()),
+                    format!("{} · {detail}", copy::optimize_task_title(locale, id)),
+                    ButtonKind::Ghost,
+                )
+                .accessibility_id(key)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.session
+                        .activate_mode_row(Mode::Optimize, id.to_string());
+                    cx.notify();
+                }))
+                .on_a11y_action(
+                    gpui::AccessibleAction::Click,
+                    on_view_a11y(cx, move |this, cx| {
                         this.session
                             .activate_mode_row(Mode::Optimize, id.to_string());
                         cx.notify();
-                    }))
-                    .on_a11y_action(
-                        gpui::AccessibleAction::Click,
-                        on_view_a11y(cx, move |this, cx| {
-                            this.session
-                                .activate_mode_row(Mode::Optimize, id.to_string());
-                            cx.notify();
-                        }),
-                    ),
+                    }),
                 );
+                guides = guides.child(self.paged_row(guide, id, false, cx));
             }
             guides = guides.children(self.workbench_review_card(t));
         }
         body = body.child(guides);
-        sheet_frame(bar, body.into_any_element(), None)
+        body = body.child(self.pager(t, "optimize-page-up", "optimize-page-down", cx));
+        scrollable_frame(bar, body.into_any_element(), None, Some(&self.paging.page))
     }
 }
