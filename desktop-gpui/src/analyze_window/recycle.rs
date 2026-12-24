@@ -14,6 +14,7 @@ pub(super) struct Recycle {
 #[derive(Clone, Debug)]
 pub(crate) struct Review {
     generation: u64,
+    checked_at: std::time::Instant,
     pub(crate) plan: AnalyzeTrashPlanV1,
     pub(crate) digest: String,
 }
@@ -96,6 +97,7 @@ impl PreviewRequest {
         Ok((
             Box::new(Review {
                 generation: self.generation,
+                checked_at: std::time::Instant::now(),
                 plan,
                 digest: preview.digest,
             }),
@@ -148,6 +150,10 @@ impl AnalyzeWindow {
             Err(message) => message,
         });
         true
+    }
+
+    pub(crate) fn review_checked_at(&self) -> Option<std::time::Instant> {
+        Some(self.recycle.ready.as_ref()?.checked_at)
     }
 
     pub(crate) fn review_generation(&self) -> Option<u64> {

@@ -216,6 +216,7 @@ pub struct ShellView {
     font_search: Entity<TextInput>,
     fonts: crate::fonts::FontCatalogue,
     analyze_menu: Option<page_analyze::NodeMenu>,
+    analyze_expiry: Option<(std::time::Instant, gpui::Task<()>)>,
     paging: paging::Paging,
 }
 
@@ -718,6 +719,7 @@ impl Render for ShellView {
         }
         self.session.software_prepare_icons();
         self.dispatch_jobs(cx);
+        self.sync_analyze_expiry(cx);
         // Status samples while its page is on screen and stops when it is not.
         let status_main = selected == Mode::Status && surface == Surface::Mode;
         #[cfg(windows)]
@@ -2842,6 +2844,7 @@ pub fn run(session: Session) {
                             font_search: font_search.clone(),
                             fonts: crate::fonts::FontCatalogue::default(),
                             analyze_menu: None,
+                            analyze_expiry: None,
                             paging: Default::default(),
                         });
                         let closing_view = view.downgrade();

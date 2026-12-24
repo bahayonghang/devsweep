@@ -603,6 +603,68 @@ fn terminal_inventory_failure_explicitly_distinguishes_an_absent_result_from_a_l
 
 #[cfg(windows)]
 #[test]
+fn analyze_mixed_preview_expires_and_all_refused_never_authorizes_a_move() {
+    let root = std::env::temp_dir().join(format!("devsweep-review-mixed-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(root.join("node_modules")).unwrap();
+    std::fs::write(root.join("node_modules/sample"), b"cache").unwrap();
+    std::fs::write(root.join("sample.bin"), b"sample").unwrap();
+    let mut session = Session::unbacked();
+    session.show_mode(Mode::Analyze);
+    assert!(session.analyze_open_isolated_root(root.clone()));
+    let window = session.analyze_window().unwrap();
+    let find = |name| {
+        window
+            .snapshot()
+            .nodes
+            .iter()
+            .find(|node| node.name == name)
+            .unwrap()
+            .id
+    };
+    let file = find("sample.bin");
+    let cache = find("node_modules");
+    // Ownership appears after the scan; the checked directory itself is unchanged.
+    std::fs::write(root.join("package.json"), b"{}").unwrap();
+    session.analyze_mark(file, false);
+    session.analyze_mark(cache, false);
+    assert!(session.analyze_preview_recycle());
+    let preview = session.take_jobs().pop().unwrap().run();
+    assert!(session.apply_job(preview));
+    let status = session.analyze_recycle_status().unwrap();
+    assert!(status.contains(&format!("Accepted: #{file}\n")), "{status}");
+    assert!(
+        status.contains(&format!(
+            "Refused: #{cache} Review in Clean · node.node_modules"
+        )),
+        "{status}"
+    );
+    let expired = session.confirmation().unwrap();
+    session.poll_workers(Instant::now() + WORKER_DEADLINE);
+    assert!(session.confirmation().is_none());
+    assert!(!session.confirm(expired));
+    assert!(
+        session
+            .analyze_recycle_status()
+            .unwrap()
+            .contains("expired")
+    );
+    session.analyze_mark(file, false);
+    assert!(session.analyze_preview_recycle());
+    let preview = session.take_jobs().pop().unwrap().run();
+    assert!(session.apply_job(preview));
+    assert!(session.confirmation().is_none());
+    let status = session.analyze_recycle_status().unwrap();
+    assert!(
+        status.contains("Review in Clean") && !status.contains("sha256:"),
+        "{status}"
+    );
+    assert!(std::fs::read(root.join("node_modules/sample")).unwrap() == b"cache");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
 fn analyze_execution_holds_close_until_the_single_real_terminal_even_after_cancel() {
     let root = std::env::temp_dir().join(format!("devsweep-dispatch-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();

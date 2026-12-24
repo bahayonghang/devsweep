@@ -54,6 +54,26 @@ impl Execute {
 }
 
 impl Session {
+    pub(crate) fn analyze_review_deadline(&self) -> Option<std::time::Instant> {
+        Some(self.analyze_window.as_ref()?.review_checked_at()? + workers::WORKER_DEADLINE)
+    }
+
+    pub(crate) fn expire_analyze_review(&mut self, now: std::time::Instant) -> bool {
+        if self.analyze_review_deadline().is_none_or(|end| now < end) {
+            return false;
+        }
+        let message = pick(
+            self.locale(),
+            "Preview expired. Check the selection again.",
+            "预览已过期，请重新复核所选项。",
+        );
+        self.analyze_window
+            .as_mut()
+            .unwrap()
+            .preview_failed(message);
+        true
+    }
+
     pub(super) fn recycle_generation(&self) -> Option<u64> {
         self.recycle_dispatch.as_ref().map(|job| job.generation)
     }
@@ -108,7 +128,10 @@ impl Session {
     }
 
     pub(super) fn analyze_confirm_recycle(&mut self, generation: u64) -> bool {
-        if self.analyze_moving() || self.analyze_job.is_some() {
+        if self.analyze_moving()
+            || self.analyze_job.is_some()
+            || self.expire_analyze_review(std::time::Instant::now())
+        {
             return false;
         }
         let Some(window) = self.analyze_window.as_mut() else {

@@ -46,6 +46,34 @@ pub(super) struct NodeMenu {
 }
 
 impl ShellView {
+    /// One wake-up for the visible review, never an idle redraw loop.
+    pub(super) fn sync_analyze_expiry(&mut self, cx: &mut Context<Self>) {
+        let Some(deadline) = self.session.analyze_review_deadline() else {
+            self.analyze_expiry = None;
+            return;
+        };
+        if self
+            .analyze_expiry
+            .as_ref()
+            .is_some_and(|(end, _)| *end == deadline)
+        {
+            return;
+        }
+        self.analyze_expiry = Some((
+            deadline,
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.session.expire_analyze_review(deadline) {
+                        cx.notify();
+                    }
+                });
+            }),
+        ));
+    }
+
     fn choose_analyze_baseline(&mut self, cx: &mut Context<Self>) {
         let Some(window) = self.session.analyze_window_mut() else {
             return;
@@ -336,7 +364,7 @@ impl ShellView {
                 "analyze-choose-root",
                 "folder",
                 copy::clean_root_choose(locale),
-                if detail || self.session.analyze_roots().is_empty() {
+                if !detail && self.session.analyze_roots().is_empty() {
                     ButtonKind::Primary
                 } else {
                     ButtonKind::Secondary

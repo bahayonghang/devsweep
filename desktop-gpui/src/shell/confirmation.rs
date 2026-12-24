@@ -55,6 +55,10 @@ impl Session {
                 .analyze_window
                 .as_ref()
                 .and_then(AnalyzeWindow::review_generation)
+                .filter(|_| {
+                    self.analyze_review_deadline()
+                        .is_some_and(|end| std::time::Instant::now() < end)
+                })
                 .map(Confirmation::Analyze),
             Mode::Software | Mode::Status => {
                 let status = matches!(
