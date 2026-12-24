@@ -14,7 +14,9 @@ use super::super::{
         CleanCommand, CleanPlanCommand, CleanScanCommand, CleanScope, Cli, Command,
         PlanExecutionCommand, PlanPresentationCommand,
     },
-    output::{ApplicationError, ExitClass, OutputSink, ResultFormat, write_json},
+    output::{
+        ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_output, write_json,
+    },
     presentation,
 };
 use crate::i18n::{Locale, catalogue, occupancy_message};
@@ -179,6 +181,7 @@ fn run_execute(
         .preview_digest
         .strip_prefix("sha256:")
         .unwrap_or(&command.preview_digest);
+    preflight_action_output(cli.output_path())?;
     let report = match Executor::default().run_plan(
         &validated,
         ExecutionRequest {

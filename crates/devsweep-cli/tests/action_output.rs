@@ -1,0 +1,486 @@
+use std::{
+    fs, io,
+    path::Path,
+    process::{Command, Stdio},
+    sync::Arc,
+    time::Duration,
+};
+
+use devsweep_core::status::{
+    BackendCall, FakeClock, KeepAwakeAudit, KeepAwakeError, KeepAwakeService, KeepAwakeSession,
+    RecordingBackend, RecordingKeepAwakeAudit, StatusActionAuditAction, StatusActionAuditCode,
+    StatusActionAuditRecordV1,
+};
+use serde_json::{Value, json};
+
+fn cli(home: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_devsweep"));
+    cmd.current_dir(home);
+    for var in [
+        "LOCALAPPDATA",
+        "APPDATA",
+        "USERPROFILE",
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "ProgramData",
+    ] {
+        cmd.env(var, home);
+    }
+    cmd
+}
+
+fn isolated() -> tempfile::TempDir {
+    #[cfg(target_os = "macos")]
+    let base = std::env::temp_dir().canonicalize().unwrap();
+    #[cfg(not(target_os = "macos"))]
+    let base = std::env::temp_dir();
+    tempfile::tempdir_in(base).unwrap()
+}
+
+fn closed_pipe() -> Stdio {
+    let (reader, writer) = io::pipe().unwrap();
+    drop(reader);
+    writer.into()
+}
+
+#[test]
+fn root_edit_requires_a_viable_result_channel_before_creating_the_store() {
+    let temp = isolated();
+    let home = temp.path();
+    let store = home.join("DevSweep/settings/clean-scan-roots-v1.json");
+    let add = || {
+        let mut cmd = cli(home);
+        cmd.args(["clean", "roots", "add", "--path"])
+            .arg(home)
+            .arg("--confirm");
+        cmd
+    };
+    refused_outputs(home, || {
+        let mut cmd = add();
+        cmd.args(["--format", "json"]);
+        cmd
+    });
+    assert!(
+        !store.exists(),
+        "preflight must precede the first configuration write"
+    );
+    let malformed = add().args(["--output", "file/"]).output().unwrap();
+    assert_eq!(malformed.status.code(), Some(6));
+    assert!(!store.exists());
+    let out = add()
+        .args(["--format", "json", "--output", "new"])
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    let doc: Value = serde_json::from_slice(&fs::read(home.join("new")).unwrap()).unwrap();
+    assert_eq!(doc["command"], "clean.roots.add");
+    assert_eq!(doc["data"]["roots"].as_array().unwrap().len(), 1);
+    assert!(store.exists());
+}
+
+fn refused_outputs(home: &Path, command: impl Fn() -> Command) {
+    let sentinel = home.join("existing");
+    fs::write(&sentinel, b"\0sentinel\xff").unwrap();
+    for (destination, code) in [
+        ("existing", "output_exists"),
+        ("missing/result", "output_open_failed"),
+        ("existing/result", "output_open_failed"),
+    ] {
+        let mut cmd = command();
+        let out = cmd.args(["--output", destination]).output().unwrap();
+        assert_eq!(out.status.code(), Some(6), "{cmd:?}: {out:?}");
+        assert!(out.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(code),
+            "{cmd:?}: {out:?}"
+        );
+        assert_eq!(fs::read(&sentinel).unwrap(), b"\0sentinel\xff");
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = command();
+        let out = cmd.stdout(closed_pipe()).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{cmd:?}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("broken_pipe"),
+            "{cmd:?}: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn configuration_edits_do_not_change_the_list_or_append_audit_on_refusal() {
+    for group in ["protect", "roots"] {
+        let dir = isolated();
+        let home = dir.path();
+        let target = home.join("target");
+        fs::create_dir(&target).unwrap();
+        let audit = home.join("DevSweep/audit/v1/clean.jsonl");
+        let list = || {
+            let out = cli(home)
+                .args(["clean", group, "list", "--format", "json"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].clone()
+        };
+        let empty = list();
+        for verb in ["add", "remove"] {
+            let edit = || {
+                let mut cmd = cli(home);
+                cmd.args(["clean", group, verb, "--path"])
+                    .arg(&target)
+                    .arg("--confirm");
+                cmd
+            };
+            let before = list();
+            let journal = fs::read(&audit).ok();
+            refused_outputs(home, edit);
+            assert_eq!(list(), before);
+            assert_eq!(fs::read(&audit).ok(), journal);
+            let out = edit()
+                .args(["--output", verb])
+                .stdout(closed_pipe())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert!(out.stderr.is_empty());
+            assert!(!fs::read(home.join(verb)).unwrap().is_empty());
+            assert_ne!(list(), before);
+        }
+        assert_eq!(list(), empty);
+        if group == "protect" {
+            assert_eq!(fs::read_to_string(audit).unwrap().lines().count(), 4);
+        }
+    }
+}
+
+#[test]
+fn action_inputs_are_decoded_before_preflight_but_no_executor_or_audit_starts() {
+    use devsweep_core::optimize::{MaintenancePlanV2, plan_operation};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let digest = format!("sha256:{}", "0".repeat(64));
+    let plan = home.join("plan");
+    fs::write(home.join("existing"), b"\0sentinel\xff").unwrap();
+    let key = home.join("DevSweepResidue");
+    fs::write(&key, b"before").unwrap();
+    fs::write(home.join("hive"), b"fixture").unwrap();
+    fs::write(
+        home.join("inventory"),
+        serde_json::to_vec(&json!({
+            "version":1, "observed_at_unix_ms":1, "sources":[], "entries":[], "fingerprint":digest
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let action = |args: &str| {
+        let mut cmd = cli(home);
+        cmd.args(args.split_ascii_whitespace()).args([
+            "--plan",
+            "plan",
+            "--confirm",
+            "--preview-digest",
+            &digest,
+        ]);
+        cmd
+    };
+    let package = |id| json!({"package_id":id, "source":"winget", "installed_version":"1", "available_version":"2"});
+    let toggle = json!({"version":1,"entry_id":"fixture", "requested_enabled":false,
+        "expected_entry_identity_sha256":"0".repeat(64), "expected_approval_identity_sha256":"1".repeat(64)});
+    // The digest deliberately cannot authorize any host operation. The provider,
+    // process name, inventory, and saved identities all belong to this fixture.
+    for (args, document) in [
+        ("clean execute", json!({"version":2,"targets":[]})),
+        (
+            "clean ai execute",
+            json!({"schema":"devsweep.ai.plan.v1","version":1,"kind":"cleanup","provider":"codex",
+            "home":home,"class":"regenerable_cache","targets":[],"refused":[]}),
+        ),
+        (
+            "software uninstall",
+            json!({"version":1,"inventory_fingerprint":digest,"inventory_observed_at_unix_ms":1,
+            "expires_at_unix_ms":2,"selected_ids":["software:v1:msi:fixture"]}),
+        ),
+        (
+            "software updates execute --provider missing-double",
+            json!({"version":1,"provider_fingerprint":digest,
+            "package_id":"Example.One","source":"winget","installed_version":"1","available_version":"2"}),
+        ),
+        (
+            "software updates execute --provider missing-double",
+            json!({"version":2,"provider_fingerprint":digest,
+            "packages":[package("Example.One"),package("Example.Two")]}),
+        ),
+        ("software startup execute", toggle.clone()),
+        ("software startup hive-execute --hive hive", toggle),
+        (
+            "software startup restore-execute --hive hive",
+            json!({"version":1,"entry_id":"fixture",
+            "post_change_approval_identity_sha256":"1".repeat(64)}),
+        ),
+        (
+            "software leftovers execute --inventory inventory",
+            json!({"version":1,"software_id":"fixture",
+            "identity":{"source":"msix","package_full_name":"Example_1.0.0.0_x64__publisher"},
+            "uninstall_operation_id":"fixture","selected_candidate_ids":["fixture"]}),
+        ),
+        (
+            "software leftovers registry-execute --key DevSweepResidue --backup backup",
+            json!({"version":1,"key_name":"DevSweepResidue","before_sha256":digest}),
+        ),
+        (
+            "software leftovers registry-restore-execute --key DevSweepResidue --backup backup",
+            json!({"version":1,"key_name":"DevSweepResidue","backup_sha256":digest,"post_change_sha256":digest}),
+        ),
+        ("optimize run", json!(plan_operation("dns.flush").unwrap())),
+        (
+            "optimize run",
+            json!(
+                MaintenancePlanV2::new(&["maintenance.clock_probe".into(), "dns.flush".into()])
+                    .unwrap()
+            ),
+        ),
+        (
+            "status process terminate",
+            json!(
+                devsweep_core::status::bind_process_termination_plan(42, 1000, "fixture.exe")
+                    .unwrap()
+            ),
+        ),
+    ] {
+        fs::write(&plan, b"{").unwrap();
+        let out = action(args)
+            .args(["--output", "existing"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains("output_exists"),
+            "{args}"
+        );
+        fs::write(&plan, serde_json::to_vec(&document).unwrap()).unwrap();
+        refused_outputs(home, || action(args));
+        assert!(!home.join("DevSweep/audit").exists(), "{args}");
+        assert_eq!(fs::read(&key).unwrap(), b"before");
+        assert_eq!(fs::read(home.join("hive")).unwrap(), b"fixture");
+        assert!(!home.join("backup").exists());
+        assert!(!home.join(".devsweep-recovery").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_destinations_and_uninspectable_parents_do_not_create_a_store() {
+    use std::os::unix::fs::symlink;
+    let dir = isolated();
+    let home = dir.path();
+    symlink("missing", home.join("dangling")).unwrap();
+    symlink("loop", home.join("loop")).unwrap();
+    for (path, code) in [
+        ("dangling", "output_exists"),
+        ("loop/out", "output_open_failed"),
+    ] {
+        let out = cli(home)
+            .args(["clean", "roots", "add", "--confirm", "--path"])
+            .arg(home)
+            .args(["--output", path])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(6));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(code));
+        assert!(
+            !home
+                .join("DevSweep/settings/clean-scan-roots-v1.json")
+                .exists()
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn analyze_rejects_unavailable_channels_before_trash_or_explorer() {
+    use devsweep_core::analysis::{analyze_path, plan_analyze_trash};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let root = home.join("root");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("keep"), b"example").unwrap();
+    let observed = analyze_path(&root, None, None).unwrap();
+    let snapshot = observed.snapshot();
+    let node = snapshot.nodes.iter().find(|n| n.name == "keep").unwrap();
+    let plan = plan_analyze_trash(snapshot, &[node.id]).unwrap();
+    fs::write(home.join("plan"), serde_json::to_vec(&plan).unwrap()).unwrap();
+    fs::write(home.join("snapshot"), serde_json::to_vec(snapshot).unwrap()).unwrap();
+    let digest = format!("sha256:{}", "0".repeat(64));
+    for args in [
+        vec![
+            "analyze",
+            "trash-execute",
+            "--plan",
+            "plan",
+            "--confirm",
+            "--preview-digest",
+            &digest,
+        ],
+        // A nonexistent node cannot launch Explorer even on regression.
+        vec![
+            "analyze",
+            "reveal",
+            "--snapshot",
+            "snapshot",
+            "--node",
+            "4294967295",
+        ],
+    ] {
+        refused_outputs(home, || {
+            let mut cmd = cli(home);
+            cmd.args(&args);
+            cmd
+        });
+        assert_eq!(fs::read(root.join("keep")).unwrap(), b"example");
+        assert!(!home.join("DevSweep/audit").exists());
+    }
+}
+
+// Alter the channel only *after* the recording backend has released the lease.
+// No scheduling assumptions or real power API are involved.
+struct OnStop {
+    records: RecordingKeepAwakeAudit,
+    on_terminal: Option<Box<dyn FnOnce() -> Result<(), KeepAwakeError> + Send>>,
+}
+
+impl KeepAwakeAudit for OnStop {
+    fn append(&mut self, record: StatusActionAuditRecordV1) -> Result<(), KeepAwakeError> {
+        if record.action == StatusActionAuditAction::Stop
+            && record.status_code == StatusActionAuditCode::Succeeded
+        {
+            self.on_terminal.take().unwrap()()?;
+        }
+        self.records.append(record)
+    }
+}
+
+#[test]
+fn stop_is_not_sent_if_the_channel_is_known_closed() {
+    let temp = tempfile::tempdir().unwrap();
+    let (backend, calls) = RecordingBackend::pair();
+    let audit = RecordingKeepAwakeAudit::default();
+    let service = KeepAwakeService::new_with_audit(
+        Arc::new(FakeClock::new()),
+        Box::new(backend),
+        true,
+        Box::new(audit.clone()),
+    );
+    let session =
+        KeepAwakeSession::open(service, "fixture", Duration::from_secs(30), true).unwrap();
+    let stop = || {
+        let mut cmd = cli(temp.path());
+        cmd.args([
+            "status",
+            "keep-awake",
+            "stop",
+            "--owner",
+            "fixture",
+            "--endpoint",
+            session.endpoint(),
+            "--token",
+            session.token(),
+        ]);
+        cmd
+    };
+    refused_outputs(temp.path(), stop);
+    assert_eq!(session.status().unwrap().state, "active");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    assert_eq!(audit.0.lock().unwrap().len(), 2);
+    let out = stop()
+        .args(["--format", "json", "--output", "new"])
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(session.status().unwrap().state, "stopped");
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    assert_eq!(audit.0.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn late_pipe_close_preserves_success_or_unknown_and_a_file_race_never_replays_stop() {
+    for format in ["json", "human"] {
+        for (race, lost_audit, exit) in [(false, false, 0), (false, true, 6), (true, false, 6)] {
+            let temp = tempfile::tempdir().unwrap();
+            let output = temp.path().join("result");
+            let competitor = output.clone();
+            let (reader, writer) = io::pipe().unwrap();
+            let (backend, calls) = RecordingBackend::pair();
+            let records = RecordingKeepAwakeAudit::default();
+            let audit = OnStop {
+                records: records.clone(),
+                on_terminal: Some(Box::new(move || {
+                    drop(reader);
+                    if race {
+                        fs::File::create_new(&competitor).unwrap();
+                        fs::write(competitor, b"competitor").unwrap();
+                    }
+                    if lost_audit {
+                        return Err(KeepAwakeError::AuditFailed {
+                            after_dispatch: true,
+                            message: "terminal unavailable".into(),
+                        });
+                    }
+                    Ok(())
+                })),
+            };
+            let service = KeepAwakeService::new_with_audit(
+                Arc::new(FakeClock::new()),
+                Box::new(backend),
+                true,
+                Box::new(audit),
+            );
+            let session =
+                KeepAwakeSession::open(service, "fixture", Duration::from_secs(30), true).unwrap();
+            let mut cmd = cli(temp.path());
+            cmd.args([
+                "status",
+                "keep-awake",
+                "stop",
+                "--owner",
+                "fixture",
+                "--endpoint",
+                session.endpoint(),
+                "--token",
+                session.token(),
+                "--format",
+                format,
+            ]);
+            if race {
+                cmd.arg("--output").arg(&output);
+            }
+            let out = cmd.stdout(writer).output().unwrap();
+            assert_eq!(
+                out.status.code(),
+                Some(exit),
+                "{format} race={race} lost_audit={lost_audit}: {out:?}"
+            );
+            assert!(matches!(
+                calls.lock().unwrap().as_slice(),
+                [BackendCall::Acquire(_), BackendCall::Release(_)]
+            ));
+            let journal = records.0.lock().unwrap();
+            assert_eq!(journal.len(), if lost_audit { 3 } else { 4 });
+            assert_eq!(
+                journal[2].status_code,
+                StatusActionAuditCode::DispatchStarted
+            );
+            if !lost_audit {
+                assert_eq!(journal[3].status_code, StatusActionAuditCode::Succeeded);
+            }
+            if race {
+                assert!(String::from_utf8_lossy(&out.stderr).contains("output_exists"));
+                assert_eq!(fs::read(&output).unwrap(), b"competitor");
+            }
+        }
+    }
+}
