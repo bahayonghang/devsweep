@@ -2108,6 +2108,20 @@ impl Session {
         let before = self.shell.surface();
         let mode_before = self.shell.mode();
         if !self.shell.menu_open() && self.shell.surface() == Surface::Mode {
+            if mode_before == Mode::Optimize
+                && self.batch().showing_review()
+                && matches!(
+                    key,
+                    NavKey::Enter
+                        | NavKey::RowDown
+                        | NavKey::RowUp
+                        | NavKey::RowFirst
+                        | NavKey::RowLast
+                )
+            {
+                // The catalogue is not mounted while the evidence reader is open.
+                return;
+            }
             if key == NavKey::Enter {
                 // A focused control handles its own click. Once Confirm disappears,
                 // a second Enter must not select a row and cancel the running review.

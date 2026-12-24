@@ -144,6 +144,13 @@ fn discarded_review_keeps_focus_and_a_mismatched_preview_never_arms_confirm() {
     items.operations.swap(0, 1);
     session.apply_job(preview);
     assert!(session.confirmation().is_none());
+    session.apply_key(NavKey::RowDown);
+    session.apply_key(NavKey::Enter);
+    assert!(session.batch().showing_review());
+    assert_eq!(
+        session.shell().focused_row(Mode::Optimize),
+        Some("dns.flush")
+    );
     session.apply_key(NavKey::Escape);
     assert_eq!(
         session.shell().focused_row(Mode::Optimize),

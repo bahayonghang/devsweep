@@ -35,6 +35,7 @@ impl Progress {
 
 pub(crate) struct Evidence<'a> {
     pub rows: Vec<Row<'a>>,
+    pub current: Option<usize>,
     pub completed: usize,
     pub batch_id: Option<String>,
 }
@@ -166,6 +167,7 @@ impl BatchState {
         }
         Evidence {
             rows,
+            current,
             completed,
             batch_id: report.map(|r| r.batch_id.clone()),
         }

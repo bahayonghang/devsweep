@@ -353,7 +353,7 @@ impl ShellView {
             Phase::Running if batch.settings() => {
                 pick("Opening Windows Settings", "正在打开 Windows 设置").into()
             }
-            Phase::Running => match batch.current() {
+            Phase::Running => match evidence.current {
                 Some(i) => format!(
                     "{} {}/{} · {}",
                     pick("Running", "正在执行"),
