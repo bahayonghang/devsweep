@@ -52,15 +52,18 @@ pub(super) fn run(
     command: &PathListCommand,
 ) -> Result<(), ApplicationError> {
     let path = scan_roots_path().map_err(|error| store_error(locale, error))?;
-    if !matches!(command, PathListCommand::List(_)) {
+    let edit = match command {
+        PathListCommand::List(_) => None,
+        PathListCommand::Add(args) => Some(ScanRootEdit::Add(&args.path)),
+        PathListCommand::Remove(args) => Some(ScanRootEdit::Remove(&args.path)),
+    };
+    let roots = if let Some(edit) = edit {
+        edit.validate_at(&path)
+            .map_err(|error| store_error(locale, error))?;
         preflight_action_output(cli)?;
-    }
-    let roots = match command {
-        PathListCommand::List(_) => load_scan_roots_at(&path),
-        PathListCommand::Add(args) => update_scan_roots_at(&path, ScanRootEdit::Add(&args.path)),
-        PathListCommand::Remove(args) => {
-            update_scan_roots_at(&path, ScanRootEdit::Remove(&args.path))
-        }
+        update_scan_roots_at(&path, edit)
+    } else {
+        load_scan_roots_at(&path)
     }
     .map_err(|error| store_error(locale, error))?;
     let observations = roots

@@ -62,52 +62,67 @@ impl std::error::Error for ScanRootsChanged {}
 
 /// Reread, apply the edit and atomically persist under one cross-process lock.
 pub fn update_scan_roots_at(path: &Path, edit: ScanRootEdit<'_>) -> Result<Vec<PathBuf>> {
-    edit_with_replace(path, replace_file, |mut current| match edit {
-        ScanRootEdit::Add(path) => {
-            let roots = validate_scan_roots(&[path.to_path_buf()])?;
-            for root in roots {
+    edit_with_replace(path, replace_file, |current| edit.apply(current))
+}
+
+impl ScanRootEdit<'_> {
+    /// Check the store and edit without creating settings or taking a lock.
+    /// The transaction independently applies the edit to its fresh snapshot.
+    pub fn validate_at(&self, path: &Path) -> Result<()> {
+        self.apply(load_scan_roots_at(path)?).map(drop)
+    }
+
+    fn apply(&self, mut current: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+        match *self {
+            Self::Add(path) => {
+                let root = PathBuf::from(normalize_absolute_path(path)?);
+                validate_directory(&root)?;
                 if !current.contains(&root) {
                     current.push(root);
                 }
             }
-            Ok(current)
-        }
-        ScanRootEdit::Remove(path) => {
-            let path = PathBuf::from(normalize_absolute_path(path)?);
-            current.retain(|root| root != &path);
-            Ok(current)
-        }
-        ScanRootEdit::Replace { expected, roots } => {
-            if normalize_roots(expected)? != current {
-                return Err(ScanRootsChanged.into());
+            Self::Remove(path) => {
+                let path = PathBuf::from(normalize_absolute_path(path)?);
+                current.retain(|root| root != &path);
             }
-            let next = normalize_roots(roots)?;
-            for root in &next {
-                if !current.contains(root) {
-                    validate_scan_roots(std::slice::from_ref(root))?;
+            Self::Replace { expected, roots } => {
+                if normalize_roots(expected)? != current {
+                    return Err(ScanRootsChanged.into());
                 }
+                let next = normalize_roots(roots)?;
+                for root in &next {
+                    if !current.contains(root) {
+                        validate_directory(root)?;
+                    }
+                }
+                return Ok(next);
             }
-            Ok(next)
         }
-    })
+        Ok(current)
+    }
 }
 
 /// Validate a session scope without reading or modifying preference storage.
 pub fn validate_scan_roots(roots: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let roots = normalize_roots(roots)?;
     for root in &roots {
-        for ancestor in root.ancestors().collect::<Vec<_>>().into_iter().rev() {
-            let entry = inspect_entry_no_follow(ancestor, &SystemPathReparseProbe)
-                .with_context(|| format!("cannot inspect scan root {}", ancestor.display()))?;
-            if !entry.is_dir || entry.safety != PathSafety::Safe {
-                bail!(
-                    "scan root must be an existing directory without reparse points: {}",
-                    root.display()
-                );
-            }
-        }
+        validate_directory(root)?;
     }
     Ok(roots)
+}
+
+fn validate_directory(root: &Path) -> Result<()> {
+    for ancestor in root.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let entry = inspect_entry_no_follow(ancestor, &SystemPathReparseProbe)
+            .with_context(|| format!("cannot inspect scan root {}", ancestor.display()))?;
+        if !entry.is_dir || entry.safety != PathSafety::Safe {
+            bail!(
+                "scan root must be an existing directory without reparse points: {}",
+                root.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Offer only existing conventional containers. This performs metadata checks,

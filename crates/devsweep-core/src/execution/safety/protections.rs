@@ -266,16 +266,19 @@ impl UserProtectionList {
         Self::load_from_path(Self::config_path()?)
     }
 
+    /// Check both inputs without acquiring a lock or starting an audit.
+    /// Add and remove repeat these checks against live state under the lock.
+    pub fn load_for_mutation(
+        action: ProtectionMutationAction,
+        path: &Path,
+    ) -> Result<Self, ProtectionError> {
+        let list = Self::load()?;
+        resolve_mutation_path(action, path)?;
+        Ok(list)
+    }
+
     pub(crate) fn load_from_path(path: PathBuf) -> Result<Self, ProtectionError> {
-        if !path.exists() {
-            return Ok(Self {
-                path,
-                entries: Vec::new(),
-                in_memory: false,
-            });
-        }
-        let raw = io_result("read_protection_store", &path, fs::read(&path))?;
-        let entries = decode_store_bytes(&path, &raw)?;
+        let entries = read_store(&path)?;
         Ok(Self {
             path,
             entries,
@@ -400,15 +403,7 @@ impl UserProtectionList {
         let _lock = self.acquire_lock()?;
         self.reload_locked()?;
 
-        let (canonical, display, identity, prepare_error) = match prepare_identity(action, path) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                return Err(error);
-            }
-        };
-        if let Some(error) = prepare_error {
-            return Err(error);
-        }
+        let (canonical, display, identity) = prepare_identity(action, path)?;
 
         let operation_id = new_operation_id();
         let requested = CleanAuditRecordV1::protection(
@@ -487,10 +482,7 @@ impl UserProtectionList {
         action: ProtectionMutationAction,
         path: &Path,
     ) -> Result<ProtectionMutationReport, ProtectionError> {
-        let (canonical, display, identity, prepare_error) = prepare_identity(action, path)?;
-        if let Some(error) = prepare_error {
-            return Err(error);
-        }
+        let (canonical, display, identity) = prepare_identity(action, path)?;
         let changed = match action {
             ProtectionMutationAction::Add => {
                 if self
@@ -539,12 +531,7 @@ impl UserProtectionList {
     }
 
     fn reload_locked(&mut self) -> Result<(), ProtectionError> {
-        if !self.path.exists() {
-            self.entries.clear();
-            return Ok(());
-        }
-        let raw = io_result("read_protection_store", &self.path, fs::read(&self.path))?;
-        self.entries = decode_store_bytes(&self.path, &raw)?;
+        self.entries = read_store(&self.path)?;
         Ok(())
     }
 
@@ -599,47 +586,34 @@ impl UserProtectionList {
 fn prepare_identity(
     action: ProtectionMutationAction,
     path: &Path,
-) -> Result<(PathBuf, String, String, Option<ProtectionError>), ProtectionError> {
-    let display = path.display().to_string();
+) -> Result<(PathBuf, String, String), ProtectionError> {
+    let canonical = resolve_mutation_path(action, path)?;
+    let display = match action {
+        ProtectionMutationAction::Add => canonical.display().to_string(),
+        ProtectionMutationAction::Remove => path.display().to_string(),
+    };
+    let identity = identity_sha256(&canonical_protection_identity(&canonical));
+    Ok((canonical, display, identity))
+}
+
+fn resolve_mutation_path(
+    action: ProtectionMutationAction,
+    path: &Path,
+) -> Result<PathBuf, ProtectionError> {
+    if path.exists() {
+        let canonical = io_result("canonicalize_protection_path", path, path.canonicalize())?;
+        return Ok(normalize_path_for_compare(&canonical));
+    }
     match action {
-        ProtectionMutationAction::Add => {
-            if !path.exists() {
-                return Ok((
-                    PathBuf::new(),
-                    display.clone(),
-                    identity_sha256(&canonical_protection_identity(path)),
-                    Some(ProtectionError::TargetMissing { display }),
-                ));
-            }
-            let canonical = normalize_path_for_compare(&io_result(
-                "canonicalize_protection_path",
-                path,
-                path.canonicalize(),
-            )?);
-            let identity = identity_sha256(&canonical_protection_identity(&canonical));
-            Ok((
-                canonical.clone(),
-                canonical.display().to_string(),
-                identity,
-                None,
-            ))
+        ProtectionMutationAction::Add => Err(ProtectionError::TargetMissing {
+            display: path.display().to_string(),
+        }),
+        ProtectionMutationAction::Remove if path.is_absolute() => {
+            Ok(normalize_path_for_compare(path))
         }
         ProtectionMutationAction::Remove => {
-            let candidate = if path.exists() {
-                normalize_path_for_compare(&io_result(
-                    "canonicalize_protection_path",
-                    path,
-                    path.canonicalize(),
-                )?)
-            } else if path.is_absolute() {
-                normalize_path_for_compare(path)
-            } else {
-                let joined =
-                    io_result("resolve_cwd", path, env::current_dir()).map(|cwd| cwd.join(path))?;
-                normalize_path_for_compare(&joined)
-            };
-            let identity = identity_sha256(&canonical_protection_identity(&candidate));
-            Ok((candidate.clone(), display, identity, None))
+            let cwd = io_result("resolve_cwd", path, env::current_dir())?;
+            Ok(normalize_path_for_compare(&cwd.join(path)))
         }
     }
 }
@@ -665,6 +639,14 @@ fn validate_replacement(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, ProtectionE
         }
     }
     Ok(entries)
+}
+
+fn read_store(path: &Path) -> Result<Vec<PathBuf>, ProtectionError> {
+    match fs::read(path) {
+        Ok(raw) => decode_store_bytes(path, &raw),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(io_error("read_protection_store", path, error)),
+    }
 }
 
 fn decode_store_bytes(path: &Path, raw: &[u8]) -> Result<Vec<PathBuf>, ProtectionError> {
