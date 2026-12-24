@@ -2062,6 +2062,19 @@ impl Session {
     }
 
     pub fn apply_key(&mut self, key: NavKey) {
+        #[cfg(test)]
+        if self.analyze_display_only
+            && !matches!(
+                key,
+                NavKey::RowDown
+                    | NavKey::RowUp
+                    | NavKey::RowFirst
+                    | NavKey::RowLast
+                    | NavKey::Enter
+            )
+        {
+            return;
+        }
         #[cfg(all(windows, test))]
         if self.review_fixture
             && matches!(
@@ -2071,7 +2084,7 @@ impl Session {
         {
             return;
         }
-        if self.clean.native_fixture().is_some()
+        if self.navigation_isolated()
             && (self.shell.menu_open()
                 || matches!(
                     key,
@@ -2562,7 +2575,11 @@ impl Session {
         if self.review_fixture {
             return;
         }
-        if self.clean.native_fixture().is_some() {
+        #[cfg(test)]
+        if self.analyze_display_only {
+            return;
+        }
+        if self.navigation_isolated() {
             return;
         }
         if self.shell.mode() != Mode::Software || self.shell.surface() != Surface::Mode {
@@ -4025,7 +4042,15 @@ impl Session {
         if self.review_fixture {
             return;
         }
-        if self.clean.native_fixture().is_some() && mode != Mode::Clean {
+        #[cfg(test)]
+        if self.analyze_display_only {
+            if mode != Mode::Clean {
+                return;
+            }
+            assert!(self.clean.install_native_fixture("landing"));
+            self.analyze_display_only = false;
+        }
+        if self.navigation_isolated() && mode != Mode::Clean {
             return;
         }
         if mode != self.shell.mode() {
@@ -4044,7 +4069,11 @@ impl Session {
         if self.review_fixture {
             return;
         }
-        if self.clean.native_fixture().is_some() {
+        #[cfg(test)]
+        if self.analyze_display_only {
+            return;
+        }
+        if self.navigation_isolated() {
             return;
         }
         self.cancel_uninstall_review();
@@ -4104,7 +4133,11 @@ impl Session {
         if self.review_fixture {
             return;
         }
-        if self.clean.native_fixture().is_some() {
+        #[cfg(test)]
+        if self.analyze_display_only {
+            return;
+        }
+        if self.navigation_isolated() {
             return;
         }
         self.cancel_uninstall_review();

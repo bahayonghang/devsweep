@@ -640,6 +640,17 @@ native caption targets are optical or system geometry, not text spacing.
   as a bilingual status below the title bar on an opaque surface, using the
   existing body text and inset spacing. Do not cover the review or steal focus.
 
+### Analyze Recycle Bin review
+
+- Keep one opaque action bar below the scrollable analysis. Use the existing
+  status text and tabular figures for selection and task state. Separate
+  accepted IDs from refused IDs and reasons, allow long evidence to scroll,
+  and keep Cancel and the single destructive confirmation reachable.
+- Enter on a file requests a read-only review, never a move. Directory Enter
+  navigates. Keep the focus ring independent of checkmarks. While the worker
+  runs, show its phase without animation; after dispatch, distinguish a request
+  to stop from the receipt. A changed selection needs a new preview.
+
 ### Host review and Optimize
 
 - Keep the mint paper and one opaque action strip. Read the object, source,
