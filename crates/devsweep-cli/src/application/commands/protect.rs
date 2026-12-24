@@ -73,7 +73,9 @@ fn run_mutate(
 ) -> Result<(), ApplicationError> {
     let mut list =
         UserProtectionList::load().map_err(|error| map_protection_error(locale, error))?;
-    preflight_config_output(cli.output_path(), |output| list.mutation_requires_path(output))?;
+    preflight_config_output(cli.output_path(), |output| {
+        list.mutation_requires_path(output)
+    })?;
     let report = match action {
         ProtectionMutationAction::Add => list.add(path),
         ProtectionMutationAction::Remove => list.remove(path),

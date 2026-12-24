@@ -240,7 +240,10 @@ pub(super) fn preflight_config_output(
         if reserved(&proposed) {
             return Err(ApplicationError::sink(
                 "output_open_failed",
-                format!("output conflicts with configuration edit: {}", path.display()),
+                format!(
+                    "output conflicts with configuration edit: {}",
+                    path.display()
+                ),
             ));
         }
     }
