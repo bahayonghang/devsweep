@@ -190,6 +190,11 @@ impl Session {
                 continue;
             }
             let cancel = job.cancel_flag();
+            #[cfg(test)]
+            if self.software_fixture {
+                self.start_worker(task, cancel, move |_| software_tests::deliver(job));
+                continue;
+            }
             self.start_worker(task, cancel, move |cancel| job.run_with_cancel(&cancel));
         }
     }

@@ -284,6 +284,213 @@ fn obsolete_detail_cannot_request_review_for_the_new_cursor() {
     assert!(session.take_jobs().is_empty());
 }
 
+// Full window, but no preference files, live inventory, icon paths, host
+// executor or tray installation. Only simulated observations reach the view.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated interactive Windows desktop"]
+fn native_software_workspace() {
+    use crate::workbench::SoftwareSegment;
+    let scene = std::env::var("DEVSWEEP_SOFTWARE_SCENE").expect("en:light:100:ready");
+    let parts = scene.split(':').collect::<Vec<_>>();
+    let [language, palette, size, scenario] = parts.as_slice() else {
+        panic!("scene")
+    };
+    assert!(matches!(*scenario, "ready" | "partial" | "retry" | "many"));
+    for segment in [
+        SoftwareSegment::Uninstall,
+        SoftwareSegment::Updates,
+        SoftwareSegment::Startup,
+    ] {
+        assert!(!SoftwareReview::has_fixture(segment));
+    }
+    let mut session = Session::unbacked();
+    session.set_locale(match *language {
+        "en" => Locale::En,
+        "zh" => Locale::ZhCn,
+        _ => panic!("language"),
+    });
+    session.set_theme(match *palette {
+        "light" => DesktopTheme::Light,
+        "dark" => DesktopTheme::Dark,
+        _ => panic!("theme"),
+    });
+    let scale = size.parse().unwrap();
+    session.set_text_scale(scale);
+    assert_eq!(session.text_scale(), scale);
+    session.software_fixture = true;
+    session.enable_background_jobs();
+    session.show_mode(Mode::Software);
+    assert!(session.host_executor.is_none());
+    crate::view::run(session);
+}
+
+pub(super) fn deliver(job: BackgroundJob) -> JobResult {
+    use crate::{
+        software_icons::IconResult, software_review::SoftwareHostLoad, workbench::SoftwareSegment,
+    };
+    use devsweep_core::software::*;
+    use std::time::Duration;
+
+    match job {
+        BackgroundJob::SoftwareHost {
+            generation,
+            segment,
+            progress,
+        } => {
+            let scene = std::env::var("DEVSWEEP_SOFTWARE_SCENE").unwrap();
+            let load = match segment {
+                SoftwareSegment::Uninstall if scene.ends_with(":retry") && generation == 1 => {
+                    SoftwareHostLoad::Inventory(Err("access_denied".into()))
+                }
+                SoftwareSegment::Uninstall => {
+                    let mut rows = inventory(if scene.ends_with(":many") {
+                        10_000
+                    } else {
+                        104
+                    });
+                    for (index, row) in rows.entries.iter_mut().enumerate().skip(1) {
+                        row.display_name = Some(format!("Studio Editor {index:05}"));
+                    }
+                    rows.entries[1].display_name = Some("Evidence Fixture".into());
+                    rows.entries[1].publisher = Some("示例工作室 · Studio North".into());
+                    rows.entries[1].installed_on = None;
+                    rows.entries[1].version = None;
+                    for index in 0..2 {
+                        rows.entries[index].icon = Some(IconEvidenceV1 {
+                            path: format!("synthetic-{index}.png"),
+                            index: index as i32,
+                        });
+                    }
+                    seal_inventory(&mut rows).unwrap();
+                    let _ = progress.send(SoftwareHostLoad::Inventory(Ok(rows)));
+                    if scene.ends_with(":partial") {
+                        thread::sleep(Duration::from_millis(1200));
+                        let _ = progress.send(SoftwareHostLoad::Inventory(Err(
+                            "MSI: access_denied".into(),
+                        )));
+                    }
+                    SoftwareHostLoad::InventoryFinished
+                }
+                SoftwareSegment::Updates => {
+                    SoftwareHostLoad::Updates(SoftwareUpdatesV1::Available {
+                        version: 1,
+                        observed_at_unix_ms: 1_700_000_000_000,
+                        rows: (0..104)
+                            .map(|index| SoftwareUpdateRowV1 {
+                                id: format!("Studio.Editor{index:03}"),
+                                name: format!("Editor {index:03}"),
+                                name_truncated: false,
+                                installed_version: "1.0".into(),
+                                available_version: "2.0".into(),
+                                source: if index == 1 { "local" } else { "winget" }.into(),
+                                matched_software_ids: vec![],
+                            })
+                            .collect(),
+                    })
+                }
+                SoftwareSegment::Startup => SoftwareHostLoad::Startup(SoftwareStartupListV1 {
+                    version: 1,
+                    observed_at_unix_ms: 1_700_000_000_000,
+                    sources: Vec::new(),
+                    entries: [
+                        SoftwareStartupLocation::CurrentUserRun,
+                        SoftwareStartupLocation::MachineRun,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, location)| SoftwareStartupEntryV1 {
+                        id: format!("fixture-{index}"),
+                        location,
+                        scope: if index == 0 {
+                            SoftwareScope::CurrentUser
+                        } else {
+                            SoftwareScope::Machine
+                        },
+                        name: "Studio Agent".into(),
+                        state: SoftwareStartupState::Enabled,
+                        toggle: if index == 0 {
+                            SoftwareStartupToggle::Allowed
+                        } else {
+                            SoftwareStartupToggle::RequiresAdministrator
+                        },
+                    })
+                    .collect(),
+                }),
+                SoftwareSegment::Leftovers => unreachable!(),
+            };
+            JobResult::SoftwareHost {
+                generation,
+                load: Some(load),
+            }
+        }
+        BackgroundJob::SoftwareIcons {
+            generation,
+            cache_generation,
+            requests,
+        } => {
+            thread::sleep(Duration::from_millis(800));
+            let results = requests
+                .into_iter()
+                .map(|request| {
+                    let bytes: &[u8] = if request.evidence.index == 0 {
+                        include_bytes!("../../assets/devsweep-icon-master.png")
+                    } else {
+                        b"not an image"
+                    };
+                    let pixels = image::load_from_memory(bytes)
+                        .ok()
+                        .map(|image| image.thumbnail(48, 48).into_rgba8());
+                    IconResult { request, pixels }
+                })
+                .collect();
+            JobResult::SoftwareIcons {
+                generation,
+                cache_generation,
+                results,
+            }
+        }
+        BackgroundJob::SoftwareRelated {
+            generation,
+            inventory,
+            id,
+            ..
+        } => {
+            let entry = inventory.entries.iter().find(|row| row.id == id).unwrap();
+            let app = SoftwareLeftoverAppV1 {
+                software_id: id.clone(),
+                identity: entry.identity.clone(),
+                display_name: entry.display_name.clone(),
+                publisher: entry.publisher.clone(),
+                app_size: entry.size.clone(),
+                candidates: (0..8)
+                    .map(|i| SoftwareLeftoverCandidateV1 {
+                        id: format!("candidate-{i}"),
+                        path: PathBuf::from(format!(
+                            r"C:\Synthetic\示例工作区\{}\Editor {i}\Cache",
+                            "Long directory name\\".repeat(6)
+                        )),
+                        origin: SoftwareLeftoverOrigin::LocalAppData,
+                        certainty: SoftwareLeftoverCertainty::Uncertain,
+                        selected_by_default: false,
+                        size: entry.size.clone(),
+                    })
+                    .collect(),
+                read_only: vec![],
+            };
+            JobResult::SoftwareRelated {
+                generation,
+                id,
+                result: Ok(SoftwareLeftoverPreviewV1 {
+                    version: 1,
+                    apps: vec![app],
+                }),
+            }
+        }
+        _ => panic!("no non-Software job in this fixture"),
+    }
+}
+
 #[test]
 #[ignore = "Release Software projection measurement on synthetic evidence"]
 fn measure_software_projection() {

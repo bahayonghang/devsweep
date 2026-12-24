@@ -1267,6 +1267,8 @@ pub struct Session {
     workbench_review: WorkbenchReview,
     software_review: SoftwareReview,
     software_tabs: Vec<SoftwareTab>,
+    #[cfg(test)]
+    pub(crate) software_fixture: bool,
     software_sort_open: bool,
     hidden_updates: usize,
     host_review: HostReview,
@@ -1669,6 +1671,8 @@ impl Session {
             workbench_review: WorkbenchReview::new(),
             software_review: SoftwareReview::new(),
             software_tabs: Vec::new(),
+            #[cfg(test)]
+            software_fixture: false,
             software_sort_open: false,
             hidden_updates: 0,
             host_review: HostReview::default(),
@@ -2078,6 +2082,15 @@ impl Session {
     }
 
     pub fn apply_key(&mut self, key: NavKey) {
+        #[cfg(test)]
+        if self.software_fixture
+            && matches!(
+                key,
+                NavKey::Left | NavKey::Right | NavKey::Up | NavKey::Down
+            )
+        {
+            return;
+        }
         if self.clean.native_fixture().is_some()
             && (self.shell.menu_open()
                 || matches!(
@@ -4104,6 +4117,10 @@ impl Session {
     }
 
     pub fn show_mode(&mut self, mode: Mode) {
+        #[cfg(test)]
+        if self.software_fixture && mode != Mode::Software {
+            return;
+        }
         if self.clean.native_fixture().is_some() && mode != Mode::Clean {
             return;
         }
@@ -4119,6 +4136,10 @@ impl Session {
     }
 
     pub fn toggle_menu(&mut self) {
+        #[cfg(test)]
+        if self.software_fixture {
+            return;
+        }
         if self.clean.native_fixture().is_some() {
             return;
         }
@@ -4175,6 +4196,10 @@ impl Session {
     }
 
     pub fn open_settings(&mut self) {
+        #[cfg(test)]
+        if self.software_fixture {
+            return;
+        }
         if self.clean.native_fixture().is_some() {
             return;
         }
