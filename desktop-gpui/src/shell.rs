@@ -5684,15 +5684,15 @@ impl Session {
         let progress = Arc::new(Mutex::new(CleanScanProgress::default()));
         self.clean_progress = Some((id, Arc::clone(&progress)));
         self.start_mail(Kind::CleanScan, id, move |cancel| {
-            if scope == CleanScope::Downloads {
-                return MailEvent::CleanScan {
-                    id,
-                    payload: crate::clean_workbench::scan_download_rows(&cancel),
-                };
-            }
-            let payload = scan_clean_rows(&options, &cancel, &mut |latest| {
-                progress.lock().unwrap().merge_from(&latest);
-            });
+            let payload = if scope == CleanScope::Downloads {
+                crate::clean_workbench::scan_download_rows_with_progress(&cancel, &mut |latest| {
+                    progress.lock().unwrap().merge_from(&latest);
+                })
+            } else {
+                scan_clean_rows(&options, &cancel, &mut |latest| {
+                    progress.lock().unwrap().merge_from(&latest);
+                })
+            };
             MailEvent::CleanScan { id, payload }
         })
     }

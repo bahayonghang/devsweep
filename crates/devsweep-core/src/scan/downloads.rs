@@ -7,7 +7,7 @@ use super::ScanReportRunOutcome;
 use crate::{
     model::{
         CLEANUP_PLAN_VERSION, ScanCoverage, ScanCoverageScope, ScanCoverageStatus, ScanHealth,
-        ScanReport, TargetId, UntrustedPlan, UntrustedTarget,
+        ScanPreviewSnapshot, ScanReport, TargetId, UntrustedPlan, UntrustedTarget,
     },
     process::CancelObserver,
 };
@@ -61,6 +61,25 @@ pub(crate) fn overview_folder(home: Option<&Path>) -> Result<Option<std::path::P
 
 /// Reads Downloads only when a caller explicitly selects this scope.
 pub fn scan(cancel: Option<&dyn CancelObserver>) -> Result<ScanReportRunOutcome> {
+    scan_internal(cancel, None)
+}
+
+/// Reads Downloads incrementally when a caller explicitly selects this scope.
+///
+/// Publishes cumulative display-only `ScanPreviewSnapshot` observations at
+/// throttled intervals without constructing a `CleanupPlan` or exposing
+/// cleanup intent, action, reversibility, or default selection fields.
+pub fn scan_with_progress(
+    cancel: Option<&dyn CancelObserver>,
+    on_progress: &mut dyn FnMut(ScanPreviewSnapshot),
+) -> Result<ScanReportRunOutcome> {
+    scan_internal(cancel, Some(on_progress))
+}
+
+fn scan_internal(
+    cancel: Option<&dyn CancelObserver>,
+    on_progress: Option<&mut dyn FnMut(ScanPreviewSnapshot)>,
+) -> Result<ScanReportRunOutcome> {
     if cancel.is_some_and(CancelObserver::is_cancel_requested) {
         return Ok(ScanReportRunOutcome::Canceled);
     }
@@ -70,10 +89,13 @@ pub fn scan(cancel: Option<&dyn CancelObserver>) -> Result<ScanReportRunOutcome>
             Ok(root) => root,
             Err(_) => return Ok(report(None, Vec::new(), ScanCoverageStatus::Failed)),
         };
-        native::scan_root(&root, cancel)
+        native::scan_root_with_progress(&root, cancel, on_progress)
     }
     #[cfg(not(windows))]
-    Ok(report(None, Vec::new(), ScanCoverageStatus::Unsupported))
+    {
+        let _ = on_progress;
+        Ok(report(None, Vec::new(), ScanCoverageStatus::Unsupported))
+    }
 }
 
 fn report(
@@ -125,7 +147,10 @@ mod native {
             occupancy::{FileOccupancy, OccupancyBudget, query_file_occupancy},
             paths_equal,
         },
-        model::{CleanupIntent, Ecosystem, Evidence, RiskLevel, Scope, TargetKind},
+        model::{
+            CleanupIntent, Ecosystem, Evidence, RiskLevel, ScanPreviewDisposition,
+            ScanPreviewTarget, Scope, TargetKind,
+        },
     };
     use anyhow::{Context, ensure};
     use sha2::{Digest, Sha256};
@@ -488,16 +513,73 @@ mod native {
         }))
     }
 
-    pub(super) fn scan_root(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum PublishOutcome {
+        Published,
+        Canceled,
+    }
+
+    fn preview_target_from_verified(target: &UntrustedTarget) -> ScanPreviewTarget {
+        ScanPreviewTarget {
+            id: target.id.clone(),
+            scope: target.scope.clone(),
+            ecosystem: target.ecosystem.clone(),
+            kind: target.kind.clone(),
+            path: target.path.clone(),
+            estimated_bytes: target.estimated_bytes,
+            size_complete: target.size_complete,
+            sizing_warnings: target.sizing_warnings.clone(),
+            last_modified: target.last_modified,
+            risk: target.risk.clone(),
+            disposition: ScanPreviewDisposition::Candidate,
+            evidence: target.evidence.clone(),
+        }
+    }
+
+    fn preview_snapshot(targets: &[UntrustedTarget]) -> Result<ScanPreviewSnapshot> {
+        crate::scan::validate_preview_target_ids(targets.iter().map(|target| &target.id))?;
+        let mut ordered: Vec<&UntrustedTarget> = targets.iter().collect();
+        ordered.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(ScanPreviewSnapshot::from_targets(
+            ordered
+                .into_iter()
+                .map(preview_target_from_verified)
+                .collect(),
+        ))
+    }
+
+    fn publish_preview(
+        targets: &[UntrustedTarget],
+        cancel: Option<&dyn CancelObserver>,
+        callback: &mut dyn FnMut(ScanPreviewSnapshot),
+    ) -> Result<PublishOutcome> {
+        if cancel.is_some_and(CancelObserver::is_cancel_requested) {
+            return Ok(PublishOutcome::Canceled);
+        }
+        let snapshot = preview_snapshot(targets)?;
+        callback(snapshot);
+        if cancel.is_some_and(CancelObserver::is_cancel_requested) {
+            return Ok(PublishOutcome::Canceled);
+        }
+        Ok(PublishOutcome::Published)
+    }
+
+    pub(super) fn scan_root_with_progress(
         root: &Path,
         cancel: Option<&dyn CancelObserver>,
+        mut on_progress: Option<&mut dyn FnMut(ScanPreviewSnapshot)>,
     ) -> Result<ScanReportRunOutcome> {
         let mut targets = Vec::new();
         let mut status = ScanCoverageStatus::Complete;
+        if cancel.is_some_and(CancelObserver::is_cancel_requested) {
+            return Ok(ScanReportRunOutcome::Canceled);
+        }
         let Ok(entries) = root_identity(root).and_then(|_| Ok(fs::read_dir(root)?)) else {
             return Ok(report(Some(root), targets, ScanCoverageStatus::Failed));
         };
         let start = Instant::now();
+        let mut last_discovery: Option<Instant> = None;
+        let mut published_count = 0usize;
         for (index, entry) in entries.enumerate() {
             if cancel.is_some_and(CancelObserver::is_cancel_requested) {
                 return Ok(ScanReportRunOutcome::Canceled);
@@ -515,10 +597,39 @@ mod native {
                 }
             };
             match candidate(root, &entry, SystemTime::now()) {
-                Ok(Some(target)) => targets.push(target),
+                Ok(Some(target)) => {
+                    targets.push(target);
+                    if let Some(callback) = on_progress.as_mut() {
+                        let due = last_discovery.is_none_or(|last| {
+                            Instant::now().saturating_duration_since(last)
+                                >= crate::scan::SCAN_PUBLICATION_INTERVAL
+                        });
+                        if due {
+                            if publish_preview(&targets, cancel, *callback)?
+                                == PublishOutcome::Canceled
+                            {
+                                return Ok(ScanReportRunOutcome::Canceled);
+                            }
+                            published_count = targets.len();
+                            last_discovery = Some(Instant::now());
+                        }
+                    }
+                }
                 Ok(None) => (),
                 Err(_) => status = ScanCoverageStatus::Skipped,
             }
+        }
+        if cancel.is_some_and(CancelObserver::is_cancel_requested) {
+            return Ok(ScanReportRunOutcome::Canceled);
+        }
+        if let Some(callback) = on_progress.as_mut()
+            && targets.len() > published_count
+            && publish_preview(&targets, cancel, *callback)? == PublishOutcome::Canceled
+        {
+            return Ok(ScanReportRunOutcome::Canceled);
+        }
+        if cancel.is_some_and(CancelObserver::is_cancel_requested) {
+            return Ok(ScanReportRunOutcome::Canceled);
         }
         targets.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(report(Some(root), targets, status))
@@ -622,6 +733,259 @@ mod native {
             date(&nested, boundary, boundary);
             assert!(candidate(&root, &nested, now).is_err());
             assert!(candidate(&root, &root, now).is_err());
+        }
+
+        struct FixtureFolderReset;
+        impl Drop for FixtureFolderReset {
+            fn drop(&mut self) {
+                set_fixture_folder(None);
+            }
+        }
+
+        struct CountingCancelObserver(std::sync::atomic::AtomicUsize);
+        impl CancelObserver for CountingCancelObserver {
+            fn is_cancel_requested(&self) -> bool {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                false
+            }
+        }
+
+        struct CancelAfter(std::sync::atomic::AtomicUsize);
+        impl CancelObserver for CancelAfter {
+            fn is_cancel_requested(&self) -> bool {
+                loop {
+                    let current = self.0.load(std::sync::atomic::Ordering::SeqCst);
+                    let Some(next) = current.checked_sub(1) else {
+                        return true;
+                    };
+                    if self
+                        .0
+                        .compare_exchange(
+                            current,
+                            next,
+                            std::sync::atomic::Ordering::SeqCst,
+                            std::sync::atomic::Ordering::SeqCst,
+                        )
+                        .is_ok()
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        fn assert_no_cleanup_authority_keys(value: &serde_json::Value) {
+            const FORBIDDEN: &[&str] = &[
+                "intent",
+                "action",
+                "selected_by_default",
+                "reversible",
+                "version",
+            ];
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, nested) in map {
+                        assert!(
+                            !FORBIDDEN.contains(&key.as_str()),
+                            "unexpected cleanup authority key {key} in preview snapshot"
+                        );
+                        assert_no_cleanup_authority_keys(nested);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for nested in items {
+                        assert_no_cleanup_authority_keys(nested);
+                    }
+                }
+                _ => (),
+            }
+        }
+
+        fn old_installer_fixture(root: &Path, name: &str) -> PathBuf {
+            let path = root.join(name);
+            database(&path);
+            let old = SystemTime::now() - Duration::from_secs(16 * 86400);
+            date(&path, old, old);
+            path
+        }
+
+        #[test]
+        fn downloads_scan_with_progress_accumulates_and_omits_cleanup_authority() {
+            let tmp = crate::test_support::tempdir().unwrap();
+            let root = tmp.path().join("downloads-progress");
+            fs::create_dir(&root).unwrap();
+            let alpha = old_installer_fixture(&root, "alpha.msi");
+            let zeta = old_installer_fixture(&root, "zeta.msi");
+            let ignored = root.join("ignored.msi");
+            fs::write(&ignored, b"not an installer").unwrap();
+            let old = SystemTime::now() - Duration::from_secs(16 * 86400);
+            date(&ignored, old, old);
+
+            set_fixture_folder(Some(root.clone()));
+            let _reset = FixtureFolderReset;
+
+            let cancel = crate::process::FlagCancelObserver::new();
+            let mut snapshots = Vec::new();
+            let ScanReportRunOutcome::Completed(report) =
+                scan_with_progress(Some(&cancel), &mut |snapshot| snapshots.push(snapshot))
+                    .unwrap()
+            else {
+                panic!("expected completed Downloads scan");
+            };
+
+            assert!(snapshots.len() >= 2);
+            assert_eq!(snapshots[0].targets.len(), 1);
+            assert_eq!(snapshots.last().unwrap().targets.len(), 2);
+            for window in snapshots.windows(2) {
+                assert!(window[0].targets.len() < window[1].targets.len());
+            }
+            for snapshot in &snapshots {
+                let paths: Vec<_> = snapshot.targets.iter().map(|t| &t.path).collect();
+                let mut sorted = paths.clone();
+                sorted.sort();
+                assert_eq!(paths, sorted);
+                assert_eq!(snapshot.totals.target_count, snapshot.targets.len() as u64);
+                assert_eq!(
+                    snapshot.totals.verified_bytes,
+                    snapshot
+                        .targets
+                        .iter()
+                        .map(|target| target.estimated_bytes)
+                        .sum::<u64>()
+                );
+                assert_eq!(snapshot.totals.partial_lower_bound_bytes, 0);
+                assert_eq!(snapshot.totals.unknown_target_count, 0);
+                assert!(
+                    snapshot
+                        .targets
+                        .iter()
+                        .all(|target| target.disposition == ScanPreviewDisposition::Candidate)
+                );
+                assert_no_cleanup_authority_keys(&serde_json::to_value(snapshot).unwrap());
+            }
+
+            let final_snapshot = snapshots.last().unwrap();
+            assert_eq!(report.plan.targets.len(), 2);
+            assert_eq!(report.health.coverage.len(), 1);
+            assert_eq!(
+                report.health.coverage[0].status,
+                ScanCoverageStatus::Complete
+            );
+            assert_eq!(report.health.coverage[0].target_count, 2);
+            let expected_paths = vec![Some(alpha), Some(zeta)];
+            assert_eq!(
+                report
+                    .plan
+                    .targets
+                    .iter()
+                    .map(|target| target.path.clone())
+                    .collect::<Vec<_>>(),
+                expected_paths
+            );
+            assert_eq!(
+                final_snapshot
+                    .targets
+                    .iter()
+                    .map(|target| target.id.clone())
+                    .collect::<Vec<_>>(),
+                report
+                    .plan
+                    .targets
+                    .iter()
+                    .map(|target| target.id.clone())
+                    .collect::<Vec<_>>()
+            );
+
+            // Backward-compatible no-callback entry matches coverage, ordering, and IDs.
+            let ScanReportRunOutcome::Completed(legacy) = scan(None).unwrap() else {
+                panic!("expected completed legacy Downloads scan");
+            };
+            assert_eq!(legacy.health.coverage, report.health.coverage);
+            assert_eq!(
+                legacy
+                    .plan
+                    .targets
+                    .iter()
+                    .map(|target| (&target.id, &target.path))
+                    .collect::<Vec<_>>(),
+                report
+                    .plan
+                    .targets
+                    .iter()
+                    .map(|target| (&target.id, &target.path))
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        #[test]
+        fn downloads_scan_with_progress_cancels_when_callback_cancels_single_installer() {
+            let tmp = crate::test_support::tempdir().unwrap();
+            let root = tmp.path().join("downloads-cancel-callback");
+            fs::create_dir(&root).unwrap();
+            old_installer_fixture(&root, "single.msi");
+
+            set_fixture_folder(Some(root));
+            let _reset = FixtureFolderReset;
+
+            let cancel = crate::process::FlagCancelObserver::new();
+            let mut snapshots = Vec::new();
+            let outcome = scan_with_progress(Some(&cancel), &mut |snapshot| {
+                snapshots.push(snapshot);
+                cancel.request_cancel();
+            })
+            .unwrap();
+
+            assert_eq!(snapshots.len(), 1);
+            assert_eq!(snapshots[0].targets.len(), 1);
+            assert_eq!(outcome, ScanReportRunOutcome::Canceled);
+        }
+
+        #[test]
+        fn downloads_scan_checks_cancel_boundaries_and_rejects_invalid_preview_ids() {
+            let tmp = crate::test_support::tempdir().unwrap();
+            let root = tmp.path().join("downloads-cancel-boundaries");
+            fs::create_dir(&root).unwrap();
+            let path = old_installer_fixture(&root, "boundary.msi");
+
+            set_fixture_folder(Some(root.clone()));
+            let _reset = FixtureFolderReset;
+
+            let pre_canceled = crate::process::FlagCancelObserver::new();
+            pre_canceled.request_cancel();
+            assert_eq!(
+                scan(Some(&pre_canceled)).unwrap(),
+                ScanReportRunOutcome::Canceled
+            );
+            let mut invoked = false;
+            assert_eq!(
+                scan_with_progress(Some(&pre_canceled), &mut |_| invoked = true).unwrap(),
+                ScanReportRunOutcome::Canceled
+            );
+            assert!(!invoked);
+
+            // Measure checks in an uncanceled no-callback run, then cancel on the final post-loop check.
+            let counter = CountingCancelObserver(std::sync::atomic::AtomicUsize::new(0));
+            let ScanReportRunOutcome::Completed(completed) =
+                scan_root_with_progress(&root, Some(&counter), None).unwrap()
+            else {
+                panic!("expected uncanceled scan_root_with_progress to complete");
+            };
+            assert_eq!(completed.plan.targets.len(), 1);
+            let total_checks = counter.0.load(std::sync::atomic::Ordering::SeqCst);
+            assert!(total_checks >= 2);
+            let cancel_last = CancelAfter(std::sync::atomic::AtomicUsize::new(total_checks - 1));
+            assert_eq!(
+                scan_root_with_progress(&root, Some(&cancel_last), None).unwrap(),
+                ScanReportRunOutcome::Canceled
+            );
+
+            let valid = candidate(&root, &path, SystemTime::now())
+                .unwrap()
+                .expect("fixture installer candidate");
+            assert!(preview_snapshot(&[valid.clone(), valid.clone()]).is_err());
+            let mut blank = valid;
+            blank.id = TargetId::new("   ");
+            assert!(preview_snapshot(&[blank]).is_err());
         }
     }
 }

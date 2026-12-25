@@ -1092,4 +1092,66 @@ mod scan_preview_tests {
         assert!(wb.begin_execute().is_none());
         assert!(wb.preview().is_none());
     }
+
+    #[test]
+    fn downloads_progress_stays_distinct_from_global_and_preserves_snapshot() {
+        let mut wb = CleanWorkbench::new();
+        wb.on_scan_started(CleanScope::Downloads);
+
+        let mut slot = CleanScanProgress::default();
+        slot.observe_downloads_stage();
+        assert!(wb.on_scan_progress_at(slot.clone(), std::time::Instant::now()));
+        assert_eq!(
+            wb.scan_stages(),
+            vec![CleanScanStageEntry {
+                stage: CleanScanStage::Downloads,
+                status: CleanScanStageStatus::Active,
+            }]
+        );
+        assert!(wb.live_preview().is_none());
+        assert!(wb.scan_progress_label(Locale::En).contains("Downloads"));
+        assert!(!wb.scan_progress_label(Locale::En).contains("Global"));
+        assert!(wb.scan_progress_label(Locale::ZhCn).contains("下载目录"));
+        assert!(!wb.scan_progress_label(Locale::ZhCn).contains("全局"));
+
+        let msi = preview_target(
+            "dl-1",
+            Scope::Global,
+            Some("C:/fixtures/downloads/installer.msi"),
+            "windows.downloads.old_msi",
+            (Ecosystem::Generic, TargetKind::InstallerPackage),
+            (8192, true),
+        );
+        slot.observe_downloads_snapshot(snapshot(vec![msi]));
+        assert_eq!(slot.stage(), Some(CleanScanStage::Downloads));
+        assert_eq!(slot.phase(), None);
+        assert!(wb.on_scan_progress_at(slot.clone(), std::time::Instant::now()));
+        assert_eq!(wb.found_so_far(), 1);
+        let live = wb.live_preview().expect("downloads preview visible");
+        assert_eq!(live.total_count, 1);
+        assert!(!live.global_groups[0].title(Locale::En).contains("Global"));
+        assert!(!live.global_groups[0].title(Locale::ZhCn).contains("全局"));
+        assert!(wb.scan_progress_label(Locale::En).contains("Downloads"));
+        assert!(!wb.scan_progress_label(Locale::En).contains("Global"));
+        assert!(wb.scan_progress_label(Locale::ZhCn).contains("下载目录"));
+        assert!(!wb.scan_progress_label(Locale::ZhCn).contains("全局"));
+
+        // Stage-only Downloads merge keeps the accumulated snapshot intact.
+        let mut stage_only = CleanScanProgress::default();
+        stage_only.observe_downloads_stage();
+        slot.merge_from(&stage_only);
+        assert_eq!(slot.stage(), Some(CleanScanStage::Downloads));
+        assert_eq!(slot.phase(), None);
+        assert_eq!(slot.found(), 1);
+        assert_eq!(slot.preview().expect("snapshot preserved").targets.len(), 1);
+
+        // Zero cleanup authority while scanning Downloads.
+        assert!(wb.rows().is_empty());
+        assert!(!wb.toggle_selected("dl-1"));
+        assert_eq!(wb.select_recommended(), 0);
+        assert_eq!(wb.selected_count(), 0);
+        assert!(wb.start_validation(1).is_none());
+        assert!(wb.begin_execute().is_none());
+        assert!(wb.preview().is_none());
+    }
 }

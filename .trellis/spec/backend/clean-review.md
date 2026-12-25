@@ -69,9 +69,20 @@ preview snapshot; view code only projects that state.
   effective scan scope (unconfirmed All lists projects only with the global
   omission notice). Starting a new scan clears stale `Review::StaleScanRoots` /
   `StaleProtection` flags immediately; requesting cancel marks a distinct
-  canceling-waiting state and disables duplicate cancel clicks. Active scan
-  progress motion (`#58`) and Downloads incremental preview (`#59`) remain
-  pending follow-up work. Redraw on applied changes, not on duplicate
+  canceling-waiting state and disables duplicate cancel clicks. Downloads
+  incremental preview (`devsweep_core::scan::downloads::scan_with_progress`)
+  projects verified MSI observations directly into read-only
+  `ScanPreviewSnapshot` DTOs (reusing shared ID validation and
+  `ScanPreviewTotals` without constructing a `CleanupPlan` or exposing
+  `intent`, `action`, `selected_by_default`, or `reversible`), checks
+  cooperative cancellation at traversal start, before each publication, right
+  after the progress callback returns, and after loop exit before constructing
+  the completed report, and tightens the post-loop cancel check in the
+  backward-compatible `downloads::scan` entry. The desktop binds Downloads to
+  an explicit `CleanScanStage::Downloads` slot field rather than inferring
+  stage from `target.scope == Scope::Global`, sharing the same coalesced
+  overwriting slot and read-only live preview workbench as Project, Global,
+  and All. Active scan progress motion (`#58`) remains pending follow-up work. Redraw on applied changes, not on duplicate
   observations. A new scan owns a new progress slot.
 - Command and InspectOnly targets remain visible as review-only. Exclude them
   from recommended recycle capacity and every selection path, including row,

@@ -248,13 +248,20 @@ pub fn scan_preview_from_plan(plan: &CleanupPlan) -> Result<ScanPreviewSnapshot>
 /// Validates every raw preview before an adapter may coalesce its projection.
 /// This checks presentation identities without constructing a second target set.
 pub fn validate_scan_preview_plan(plan: &CleanupPlan) -> Result<()> {
-    let mut ids = HashSet::with_capacity(plan.targets.len());
-    for target in &plan.targets {
-        if target.id.as_str().trim().is_empty() {
+    validate_preview_target_ids(plan.targets.iter().map(|target| &target.id))
+}
+
+pub(super) fn validate_preview_target_ids<'a>(
+    ids: impl IntoIterator<Item = &'a TargetId>,
+) -> Result<()> {
+    let ids = ids.into_iter();
+    let mut seen = HashSet::with_capacity(ids.size_hint().0);
+    for id in ids {
+        if id.as_str().trim().is_empty() {
             bail!("scan preview target id must not be empty");
         }
-        if !ids.insert(&target.id) {
-            bail!("duplicate scan preview target id {}", target.id.as_str());
+        if !seen.insert(id) {
+            bail!("duplicate scan preview target id {}", id.as_str());
         }
     }
     Ok(())

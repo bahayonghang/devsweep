@@ -56,20 +56,29 @@ pub struct CleanScanStageEntry {
     pub status: CleanScanStageStatus,
 }
 
-/// Coalesced observation slot. Phase updates (`partial: None`) and the latest
-/// validated `ScanPreviewSnapshot` merge separately so a phase transition never
-/// clears accumulated observations.
+/// Coalesced observation slot. Phase/stage updates (`partial: None` or
+/// Downloads stage-only ticks) and the latest validated `ScanPreviewSnapshot`
+/// merge separately so a stage transition never clears accumulated observations.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CleanScanProgress {
     phase: Option<ScanPhase>,
+    stage: Option<CleanScanStage>,
     found: usize,
     preview: Option<Arc<ScanPreviewSnapshot>>,
     preview_seq: u64,
 }
 
+fn stage_from_phase(phase: ScanPhase) -> CleanScanStage {
+    match phase {
+        ScanPhase::Projects => CleanScanStage::Projects,
+        ScanPhase::Global => CleanScanStage::Global,
+    }
+}
+
 impl PartialEq for CleanScanProgress {
     fn eq(&self, other: &Self) -> bool {
         self.phase == other.phase
+            && self.stage == other.stage
             && self.found == other.found
             && self.preview_seq == other.preview_seq
             && self.preview.as_ref().map(Arc::as_ptr) == other.preview.as_ref().map(Arc::as_ptr)
@@ -82,6 +91,7 @@ impl CleanScanProgress {
     #[cfg(test)]
     fn observe(&mut self, phase: ScanPhase, count: Option<usize>) {
         self.phase = Some(phase);
+        self.stage = Some(stage_from_phase(phase));
         if let Some(count) = count {
             self.found = self.found.max(count);
         }
@@ -89,18 +99,41 @@ impl CleanScanProgress {
 
     pub(crate) fn observe_phase(&mut self, phase: ScanPhase) {
         self.phase = Some(phase);
+        self.stage = Some(stage_from_phase(phase));
     }
 
     pub(crate) fn observe_snapshot(&mut self, phase: ScanPhase, snapshot: ScanPreviewSnapshot) {
         self.phase = Some(phase);
+        self.stage = Some(stage_from_phase(phase));
+        self.found = self.found.max(snapshot.targets.len());
+        self.preview = Some(Arc::new(snapshot));
+        self.preview_seq = self.preview_seq.saturating_add(1);
+    }
+
+    pub(crate) fn observe_downloads_stage(&mut self) {
+        self.phase = None;
+        self.stage = Some(CleanScanStage::Downloads);
+    }
+
+    pub(crate) fn observe_downloads_snapshot(&mut self, snapshot: ScanPreviewSnapshot) {
+        self.phase = None;
+        self.stage = Some(CleanScanStage::Downloads);
         self.found = self.found.max(snapshot.targets.len());
         self.preview = Some(Arc::new(snapshot));
         self.preview_seq = self.preview_seq.saturating_add(1);
     }
 
     pub(crate) fn merge_from(&mut self, incoming: &Self) {
-        if let Some(phase) = incoming.phase {
+        if let Some(stage) = incoming.stage {
+            self.stage = Some(stage);
+            self.phase = match stage {
+                CleanScanStage::Projects => Some(ScanPhase::Projects),
+                CleanScanStage::Global => Some(ScanPhase::Global),
+                CleanScanStage::Downloads => None,
+            };
+        } else if let Some(phase) = incoming.phase {
             self.phase = Some(phase);
+            self.stage = Some(stage_from_phase(phase));
         }
         self.found = self.found.max(incoming.found);
         if incoming.preview.is_some()
@@ -114,6 +147,11 @@ impl CleanScanProgress {
     #[cfg(test)]
     pub(crate) fn phase(&self) -> Option<ScanPhase> {
         self.phase
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stage(&self) -> Option<CleanScanStage> {
+        self.stage
     }
 
     #[cfg(test)]
@@ -1272,15 +1310,20 @@ impl CleanWorkbench {
         if self.scan_cancel_requested {
             return copy::clean_scan_canceling(locale).to_string();
         }
-        let stage = match self.progress.phase {
-            Some(ScanPhase::Projects) => copy::clean_scope_project(locale),
-            Some(ScanPhase::Global) => copy::clean_scope_global(locale),
-            None if self.effective_scope.unwrap_or(self.selected_scope)
-                == CleanScope::Downloads =>
-            {
-                copy::pick(locale, "Downloads", "下载目录")
-            }
-            None => copy::pick(locale, "Starting scan", "正在启动扫描"),
+        let stage = match self.progress.stage {
+            Some(CleanScanStage::Projects) => copy::clean_scope_project(locale),
+            Some(CleanScanStage::Global) => copy::clean_scope_global(locale),
+            Some(CleanScanStage::Downloads) => copy::clean_scan_stage_name(locale, "downloads"),
+            None => match self.progress.phase {
+                Some(ScanPhase::Projects) => copy::clean_scope_project(locale),
+                Some(ScanPhase::Global) => copy::clean_scope_global(locale),
+                None if self.effective_scope.unwrap_or(self.selected_scope)
+                    == CleanScope::Downloads =>
+                {
+                    copy::clean_scan_stage_name(locale, "downloads")
+                }
+                None => copy::pick(locale, "Starting scan", "正在启动扫描"),
+            },
         };
         copy::clean_phase_scanning(locale, stage, self.found_so_far())
     }
@@ -1446,7 +1489,8 @@ impl CleanWorkbench {
         if merged == self.progress {
             return self.flush_pending_progress_at(now);
         }
-        let phase_changed = merged.phase != self.progress.phase;
+        let phase_changed =
+            merged.phase != self.progress.phase || merged.stage != self.progress.stage;
         let first_target = (self.progress.found == 0 && merged.found > 0)
             || (self.progress.preview.is_none() && merged.preview.is_some());
         let window_elapsed = self
@@ -1511,6 +1555,7 @@ impl CleanWorkbench {
         self.execution = None;
         self.progress = CleanScanProgress {
             phase: None,
+            stage: None,
             found: self.rows.len(),
             preview: None,
             preview_seq: 0,
@@ -2341,8 +2386,19 @@ fn scanning_fixture_snapshot() -> ScanPreviewSnapshot {
     }
 }
 
-pub fn scan_download_rows(cancel: &FlagCancelObserver) -> CleanScanPayload {
-    scan_payload_from_run(devsweep_core::scan::downloads::scan(Some(cancel)))
+/// Runs a Downloads worker scan using the shared read-only preview progress slot.
+pub(crate) fn scan_download_rows_with_progress(
+    cancel: &FlagCancelObserver,
+    on_progress: &mut dyn FnMut(CleanScanProgress),
+) -> CleanScanPayload {
+    let mut latest = CleanScanProgress::default();
+    latest.observe_downloads_stage();
+    on_progress(latest.clone());
+    let run = devsweep_core::scan::downloads::scan_with_progress(Some(cancel), &mut |snapshot| {
+        latest.observe_downloads_snapshot(snapshot);
+        on_progress(latest.clone());
+    });
+    scan_payload_from_run(run)
 }
 
 fn scan_payload_from_run(run: anyhow::Result<ScanReportRunOutcome>) -> CleanScanPayload {

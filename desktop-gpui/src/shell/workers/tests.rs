@@ -1491,3 +1491,143 @@ fn clean_scan_clears_stale_banners_preserves_phase_only_preview_and_isolates_slo
         .unwrap();
     let _ = flush(&mut session);
 }
+
+#[test]
+fn downloads_scan_shares_clean_progress_slot_and_keeps_downloads_stage() {
+    use crate::clean_workbench::{
+        CleanScanStage, CleanScanStageEntry, CleanScanStageStatus, CleanScope,
+    };
+    use devsweep_core::model::{
+        Ecosystem, Evidence, RiskLevel, ScanPreviewDisposition, ScanPreviewSnapshot,
+        ScanPreviewTarget, ScanPreviewTotals, Scope, TargetId, TargetKind,
+    };
+
+    let mut session = Session::unbacked();
+    let (send, started) = hold(&mut session);
+    session.clean_choose_scope(CleanScope::Downloads);
+    assert!(session.clean_start_selected_scope());
+    let (task, _cancel) = started.recv().unwrap();
+
+    let slot = session.clean_progress_slot_for_test();
+    slot.lock().unwrap().observe_downloads_stage();
+    assert!(session.drain_mail().applied >= 1);
+    assert_eq!(
+        session.clean_workbench().scan_stages(),
+        vec![CleanScanStageEntry {
+            stage: CleanScanStage::Downloads,
+            status: CleanScanStageStatus::Active,
+        }]
+    );
+    assert!(session.clean_workbench().live_preview().is_none());
+    assert!(
+        session
+            .clean_workbench()
+            .scan_progress_label(Locale::En)
+            .contains("Downloads")
+    );
+    assert!(
+        !session
+            .clean_workbench()
+            .scan_progress_label(Locale::En)
+            .contains("Global")
+    );
+    assert!(
+        session
+            .clean_workbench()
+            .scan_progress_label(Locale::ZhCn)
+            .contains("下载目录")
+    );
+    assert!(
+        !session
+            .clean_workbench()
+            .scan_progress_label(Locale::ZhCn)
+            .contains("全局")
+    );
+
+    let snap = ScanPreviewSnapshot {
+        totals: ScanPreviewTotals {
+            target_count: 1,
+            verified_bytes: 4096,
+            partial_lower_bound_bytes: 0,
+            unknown_target_count: 0,
+        },
+        targets: vec![ScanPreviewTarget {
+            id: TargetId::new("dl-slot-1"),
+            scope: Scope::Global,
+            ecosystem: Ecosystem::Generic,
+            kind: TargetKind::InstallerPackage,
+            path: Some(std::path::PathBuf::from("C:/fixtures/downloads/old.msi")),
+            estimated_bytes: 4096,
+            size_complete: true,
+            sizing_warnings: Vec::new(),
+            last_modified: None,
+            risk: RiskLevel::High,
+            disposition: ScanPreviewDisposition::Candidate,
+            evidence: vec![Evidence::RuleMatched {
+                rule_id: "windows.downloads.old_msi".into(),
+            }],
+        }],
+    };
+    slot.lock().unwrap().observe_downloads_snapshot(snap);
+    assert!(session.drain_mail().applied >= 1);
+    assert_eq!(session.clean_workbench().found_so_far(), 1);
+    assert_eq!(
+        session
+            .clean_workbench()
+            .live_preview()
+            .expect("downloads live preview")
+            .total_count,
+        1
+    );
+    assert!(
+        session
+            .clean_workbench()
+            .scan_progress_label(Locale::En)
+            .contains("Downloads")
+    );
+    assert!(
+        !session
+            .clean_workbench()
+            .scan_progress_label(Locale::En)
+            .contains("Global")
+    );
+    assert!(
+        session
+            .clean_workbench()
+            .scan_progress_label(Locale::ZhCn)
+            .contains("下载目录")
+    );
+    assert!(
+        !session
+            .clean_workbench()
+            .scan_progress_label(Locale::ZhCn)
+            .contains("全局")
+    );
+    assert!(session.clean_workbench().rows().is_empty());
+    assert_eq!(session.clean_workbench().selected_count(), 0);
+    assert!(session.clean_workbench().preview().is_none());
+
+    assert!(session.clean_request_cancel());
+    assert!(session.clean_workbench().scan_cancel_requested());
+    assert!(
+        session
+            .clean_workbench()
+            .scan_progress_label(Locale::En)
+            .contains("Cancellation requested")
+    );
+
+    send.send(JobResult::Clean(MailEvent::CleanScan {
+        id: task.generation,
+        payload: CleanScanPayload {
+            rows: Vec::new(),
+            plan: None,
+            outcome: crate::clean_workbench::CleanScanOutcome::Canceled,
+            detail: None,
+        },
+    }))
+    .unwrap();
+    let _ = flush(&mut session);
+    assert_eq!(session.clean_workbench().phase(), CleanPhase::Failed);
+    assert_eq!(session.clean_outcome(), Some(CleanOutcomeNotice::Canceled));
+    assert!(session.clean_workbench().live_preview().is_none());
+}
