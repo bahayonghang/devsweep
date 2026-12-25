@@ -87,6 +87,7 @@ pub struct CleanLivePreview {
     pub unresolved: Option<CleanCapacity>,
     pub project_groups: Vec<CleanPreviewProjectGroup>,
     pub global_groups: Vec<CleanPreviewGlobalGroup>,
+    pub ecosystem_counts: Vec<(Ecosystem, usize)>,
 }
 
 fn preview_rule_id(target: &ScanPreviewTarget) -> &str {
@@ -100,6 +101,10 @@ fn preview_rule_id(target: &ScanPreviewTarget) -> &str {
         .unwrap_or("")
 }
 
+fn preview_project_key(root: &Path) -> String {
+    devsweep_core::filesystem::project_root_key(root).unwrap_or_else(|_| root.display().to_string())
+}
+
 fn preview_global_group_id(item: &CleanPreviewItem) -> String {
     if item.inspect_only {
         "review-only".to_string()
@@ -109,7 +114,7 @@ fn preview_global_group_id(item: &CleanPreviewItem) -> String {
     {
         item.rule_id.clone()
     } else {
-        format!("{:?}:{:?}", item.ecosystem, item.kind)
+        format!("{:?}-{:?}", item.ecosystem, item.kind).to_ascii_lowercase()
     }
 }
 
@@ -163,7 +168,7 @@ impl CleanLivePreview {
         let mut owned: HashMap<String, Option<CleanCapacity>> = HashMap::new();
         for target in targets {
             if let Scope::Project { root } = &target.scope {
-                owned.entry(root.display().to_string()).or_insert(None);
+                owned.entry(preview_project_key(root)).or_insert(None);
             }
         }
         let mut shared = None;
@@ -186,7 +191,7 @@ impl CleanLivePreview {
                 |footprint| {
                     let subtotal = match footprint.attribution {
                         FootprintAttribution::Owned => {
-                            let key = footprint.owner_roots[0].display().to_string();
+                            let key = preview_project_key(&footprint.owner_roots[0]);
                             owned.entry(key).or_insert(None)
                         }
                         FootprintAttribution::Shared => &mut shared,
@@ -206,17 +211,18 @@ impl CleanLivePreview {
             indices: Vec<usize>,
             items: Vec<CleanPreviewItem>,
         }
-        let mut project_buckets: HashMap<String, Vec<CleanPreviewItem>> = HashMap::new();
+        let mut project_buckets: HashMap<String, (String, Vec<CleanPreviewItem>)> = HashMap::new();
         let mut global_buckets: HashMap<String, GlobalPreviewBucket> = HashMap::new();
         for (i, target) in targets.iter().enumerate() {
+            let item_scope = match &target.scope {
+                Scope::Global => CleanRowScope::Global,
+                Scope::Project { root } => CleanRowScope::Project {
+                    root: root.display().to_string(),
+                },
+            };
             let item = CleanPreviewItem {
                 id: target.id.as_str().to_string(),
-                scope: match &target.scope {
-                    Scope::Global => CleanRowScope::Global,
-                    Scope::Project { root } => CleanRowScope::Project {
-                        root: root.display().to_string(),
-                    },
-                },
+                scope: item_scope,
                 ecosystem: target.ecosystem.clone(),
                 kind: target.kind.clone(),
                 path: target.path.as_ref().map(|path| path.display().to_string()),
@@ -231,11 +237,16 @@ impl CleanLivePreview {
                     .find_map(Evidence::project_occupancy)
                     .cloned(),
             };
-            match &item.scope {
-                CleanRowScope::Project { root } => {
-                    project_buckets.entry(root.clone()).or_default().push(item);
+            match &target.scope {
+                Scope::Project { root } => {
+                    let key = preview_project_key(root);
+                    project_buckets
+                        .entry(key)
+                        .or_insert_with(|| (root.display().to_string(), Vec::new()))
+                        .1
+                        .push(item);
                 }
-                CleanRowScope::Global => {
+                Scope::Global => {
                     let key = preview_global_group_id(&item);
                     let entry = global_buckets
                         .entry(key)
@@ -254,8 +265,8 @@ impl CleanLivePreview {
 
         let mut project_groups: Vec<CleanPreviewProjectGroup> = project_buckets
             .into_iter()
-            .map(|(root, mut items)| {
-                let exclusive = owned.get(&root).copied().flatten();
+            .map(|(key, (root, mut items))| {
+                let exclusive = owned.get(&key).copied().flatten();
                 let total_count = items.len();
                 items.sort_by(|left, right| {
                     right
@@ -356,6 +367,30 @@ impl CleanLivePreview {
             kept_globals.push(group);
         }
 
+        let mut ecosystem_counts = Vec::<(Ecosystem, usize)>::new();
+        for target in targets {
+            if let Some((_, count)) = ecosystem_counts
+                .iter_mut()
+                .find(|(eco, _)| eco == &target.ecosystem)
+            {
+                *count += 1;
+            } else {
+                ecosystem_counts.push((target.ecosystem.clone(), 1));
+            }
+        }
+        let eco_order = |eco: &Ecosystem| match eco {
+            Ecosystem::Rust => 0u8,
+            Ecosystem::Node => 1,
+            Ecosystem::Python => 2,
+            Ecosystem::Docker => 3,
+            Ecosystem::Generic => 4,
+        };
+        ecosystem_counts.sort_by(|(left_eco, left_n), (right_eco, right_n)| {
+            right_n
+                .cmp(left_n)
+                .then_with(|| eco_order(left_eco).cmp(&eco_order(right_eco)))
+        });
+
         Self {
             total_count,
             shown_count,
@@ -367,6 +402,7 @@ impl CleanLivePreview {
             unresolved,
             project_groups: kept_projects,
             global_groups: kept_globals,
+            ecosystem_counts,
         }
     }
 
@@ -409,8 +445,13 @@ impl CleanLivePreview {
             (
                 copy::clean_capacity(locale, partial, true),
                 match locale {
-                    Locale::En => format!("{unknown} unknown"),
-                    Locale::ZhCn => format!("{unknown} 项未知"),
+                    Locale::En => format!(
+                        "{} partial lower bound · {unknown} unknown",
+                        self.partial_count
+                    ),
+                    Locale::ZhCn => {
+                        format!("{} 项下界估计 · {unknown} 项未知", self.partial_count)
+                    }
                 },
             )
         } else if partial > 0 {
@@ -788,6 +829,8 @@ mod scan_preview_tests {
         let mut stale = CleanScanProgress::default();
         stale.observe_phase(ScanPhase::Projects);
         slot.merge_from(&stale);
+        assert_eq!(slot.phase(), Some(ScanPhase::Global));
+        assert_eq!(slot.stage(), Some(CleanScanStage::Global));
         assert_eq!(
             slot.preview()
                 .expect("stale merge keeps snapshot")
@@ -796,6 +839,12 @@ mod scan_preview_tests {
             3
         );
         assert_eq!(slot.found(), 3);
+
+        let mut wrong_stage = CleanScanProgress::default();
+        wrong_stage.observe_downloads_stage();
+        slot.merge_from(&wrong_stage);
+        assert_eq!(slot.phase(), Some(ScanPhase::Global));
+        assert_eq!(slot.stage(), Some(CleanScanStage::Global));
     }
 
     #[test]
@@ -975,6 +1024,66 @@ mod scan_preview_tests {
                 .0
                 .contains("2")
         );
+
+        let mixed = CleanLivePreview::from_snapshot(&snapshot(vec![
+            preview_target(
+                "p-1",
+                Scope::Project { root: root.clone() },
+                Some(&root.join("partial").to_string_lossy()),
+                "rust.target",
+                (Ecosystem::Rust, TargetKind::BuildArtifacts),
+                (4096, false),
+            ),
+            preview_target(
+                "u-3",
+                Scope::Project { root: root.clone() },
+                Some(&root.join("unknown").to_string_lossy()),
+                "python.pytest_cache",
+                (Ecosystem::Python, TargetKind::TestCache),
+                (0, false),
+            ),
+        ]));
+        let (mixed_val, mixed_detail) = mixed.partial_unknown_metric(Locale::En);
+        assert!(mixed_val.contains("4.0 KiB"));
+        assert!(mixed_detail.contains("1 partial lower bound"));
+        assert!(mixed_detail.contains("1 unknown"));
+        let (_, mixed_detail_zh) = mixed.partial_unknown_metric(Locale::ZhCn);
+        assert!(mixed_detail_zh.contains("1 项下界估计"));
+        assert!(mixed_detail_zh.contains("1 项未知"));
+    }
+
+    #[test]
+    fn preview_merges_equivalent_project_root_spellings_keeping_first() {
+        let first = base_root("Mixed/App");
+        let second = if cfg!(windows) {
+            PathBuf::from(r"C:\review-work\mixed\app\")
+        } else {
+            PathBuf::from("/review-work//Mixed/App/")
+        };
+        let live = CleanLivePreview::from_snapshot(&snapshot(vec![
+            preview_target(
+                "t-1",
+                Scope::Project {
+                    root: first.clone(),
+                },
+                Some(&first.join(".pytest_cache").to_string_lossy()),
+                "python.pytest_cache",
+                (Ecosystem::Python, TargetKind::TestCache),
+                (1024, true),
+            ),
+            preview_target(
+                "t-2",
+                Scope::Project { root: second },
+                Some(&first.join("target").to_string_lossy()),
+                "rust.target",
+                (Ecosystem::Rust, TargetKind::BuildArtifacts),
+                (2048, true),
+            ),
+        ]));
+        assert_eq!(live.project_groups.len(), 1);
+        assert_eq!(live.project_groups[0].root, first.display().to_string());
+        assert_eq!(live.project_groups[0].total_count, 2);
+        assert_eq!(live.project_groups[0].exclusive.unwrap().bytes, 3072);
     }
 
     #[test]
@@ -1153,5 +1262,50 @@ mod scan_preview_tests {
         assert!(wb.start_validation(1).is_none());
         assert!(wb.begin_execute().is_none());
         assert!(wb.preview().is_none());
+    }
+
+    #[test]
+    fn ecosystem_counts_cover_all_targets_and_scroll_anchor_preserves_reader_position() {
+        let root = base_root("eco");
+        let mut targets = Vec::new();
+        for i in 0..7 {
+            targets.push(preview_target(
+                &format!("py-{i}"),
+                Scope::Project { root: root.clone() },
+                Some(&root.join(format!("p-{i}")).to_string_lossy()),
+                "python.pytest_cache",
+                (Ecosystem::Python, TargetKind::TestCache),
+                (1024, true),
+            ));
+        }
+        targets.push(preview_target(
+            "rs-0",
+            Scope::Project { root: root.clone() },
+            Some(&root.join("target").to_string_lossy()),
+            "rust.target",
+            (Ecosystem::Rust, TargetKind::BuildArtifacts),
+            (2048, true),
+        ));
+        let preview = CleanLivePreview::from_snapshot(&snapshot(targets));
+        assert_eq!(preview.shown_count, PREVIEW_MAX_PER_GROUP);
+        assert_eq!(preview.total_count, 8);
+        assert_eq!(
+            preview.ecosystem_counts,
+            vec![(Ecosystem::Python, 7), (Ecosystem::Rust, 1)]
+        );
+
+        let mut anchor = ScanScrollAnchor::default();
+        assert!(anchor.pinned_to_top());
+        assert!(anchor.on_snapshot());
+
+        anchor.observe_offset(-120.0);
+        assert!(!anchor.pinned_to_top());
+        assert!(!anchor.on_snapshot());
+        assert_eq!(anchor.offset_y(), -120.0);
+
+        anchor.back_to_top();
+        assert!(anchor.pinned_to_top());
+        assert_eq!(anchor.offset_y(), 0.0);
+        assert!(anchor.on_snapshot());
     }
 }

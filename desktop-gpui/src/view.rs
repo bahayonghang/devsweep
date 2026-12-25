@@ -255,6 +255,7 @@ pub struct ShellView {
     analyze_expiry: Option<(std::time::Instant, gpui::Task<()>)>,
     paging: paging::Paging,
     support: page_support::Support,
+    was_clean_scanning: bool,
 }
 
 /// Route a resolved mode action to the session.
@@ -2974,6 +2975,7 @@ pub fn run(session: Session) {
                             analyze_expiry: None,
                             paging: Default::default(),
                             support: page_support::Support::new(cx),
+                            was_clean_scanning: false,
                         });
                         let closing_view = view.downgrade();
                         window.on_window_should_close(cx, move |window, cx| {
@@ -4519,7 +4521,34 @@ mod tests {
                 assert!(status.contains(phase) && status.contains('3'), "{status}");
                 assert!(!status.contains('%'));
                 assert!(session.clean_workbench().rows().is_empty());
+                assert!(
+                    session
+                        .clean_workbench()
+                        .live_preview()
+                        .unwrap()
+                        .project_groups
+                        .iter()
+                        .flat_map(|g| &g.items)
+                        .any(|item| item
+                            .path
+                            .as_deref()
+                            .is_some_and(|p| p.contains("workspaceworkspace")))
+                );
             }
+            assert!(session.install_clean_review_fixture(&format!("{locale}:scanning-empty")));
+            let empty_status = clean_phase_line(&session).unwrap();
+            assert!(empty_status.contains(projects) && empty_status.contains('0'));
+            assert!(session.clean_workbench().live_preview().is_none());
+            assert!(session.clean_workbench().rows().is_empty());
+
+            assert!(session.install_clean_review_fixture(&format!("{locale}:scanning-canceling")));
+            let cancel_status = clean_phase_line(&session).unwrap();
+            assert!(session.clean_workbench().scan_cancel_requested());
+            assert!(
+                cancel_status.contains(copy::clean_scan_canceling(session.locale())),
+                "{cancel_status}"
+            );
+            assert!(session.clean_workbench().rows().is_empty());
         }
     }
 

@@ -5005,6 +5005,14 @@ impl Session {
         true
     }
 
+    pub fn clean_observe_scan_scroll(&mut self, offset_y: f32) {
+        self.clean.observe_scan_scroll(offset_y);
+    }
+
+    pub fn clean_scan_back_to_top(&mut self) {
+        self.clean.scan_back_to_top();
+    }
+
     /// Space toggles the focused row. Without a cursor the first visible row
     /// becomes the cursor. Inspect-only, protected, ignored, and sensitive
     /// rows never enter the selection.

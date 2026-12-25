@@ -36,7 +36,7 @@ impl ShellView {
     pub(super) fn clean_page(
         &mut self,
         t: &Theme,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         if self.session.clean_ai().open() {
@@ -139,9 +139,55 @@ impl ShellView {
                 },
             )));
         }
+        let is_scanning = phase == CleanPhase::Scanning;
+        if self.was_clean_scanning != is_scanning {
+            self.paging.page.set_offset(gpui::point(px(0.), px(0.)));
+            if !is_scanning && window.focused(cx).is_none() {
+                window.focus(&self.focus_handle, cx);
+            }
+        }
+        self.was_clean_scanning = is_scanning;
+        if phase == CleanPhase::Scanning {
+            self.session
+                .clean_observe_scan_scroll(f32::from(self.paging.page.offset().y));
+            let has_preview = self
+                .session
+                .clean_workbench()
+                .live_preview()
+                .is_some_and(|preview| preview.total_count > 0);
+            if has_preview {
+                let pinned = self.session.clean_workbench().scan_scroll().pinned_to_top();
+                actions.push(ui::any(
+                    ui::button(
+                        t,
+                        "clean-preview-back-to-top",
+                        copy::clean_scan_back_to_top(locale),
+                        if pinned {
+                            ButtonKind::Ghost
+                        } else {
+                            ButtonKind::Secondary
+                        },
+                    )
+                    .accessibility_id("clean-preview-back-to-top")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.session.clean_scan_back_to_top();
+                        this.paging.page.set_offset(gpui::point(px(0.), px(0.)));
+                        cx.notify();
+                    }))
+                    .on_a11y_action(
+                        gpui::AccessibleAction::Click,
+                        on_view_a11y(cx, |this, cx| {
+                            this.session.clean_scan_back_to_top();
+                            this.paging.page.set_offset(gpui::point(px(0.), px(0.)));
+                            cx.notify();
+                        }),
+                    ),
+                ));
+            }
+        }
         let figure = None;
         let status = clean_phase_line(&self.session).map(|status| {
-            if self.session.clean_workbench().global_omitted() {
+            if phase != CleanPhase::Scanning && self.session.clean_workbench().global_omitted() {
                 format!("{status} · {}", copy::clean_global_omitted(locale))
             } else {
                 status
@@ -159,7 +205,7 @@ impl ShellView {
             CleanPhase::Landing => unreachable!("setup has its own scroll frame"),
             CleanPhase::Scanning => {
                 let animated = self.clean_scan_motion_allowed(window);
-                self.clean_scanning_view(t, animated, cx)
+                self.clean_scanning_view(t, wide, animated, cx)
             }
             CleanPhase::Cleaning => self.clean_progress(t, cx),
             CleanPhase::Found if self.session.clean_workbench().reviewing() => {
@@ -652,6 +698,7 @@ impl ShellView {
     fn clean_scanning_view(
         &self,
         t: &Theme,
+        wide: bool,
         animated: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -742,7 +789,7 @@ impl ShellView {
                 ButtonKind::Disabled,
             )
             .accessibility_id("clean-cancel-scanning")
-            .aria_label(title.clone())
+            .aria_label(copy::clean_scan_canceling_action(locale))
         } else {
             ui::icon_button(
                 t,
@@ -900,10 +947,17 @@ impl ShellView {
                                 )),
                         );
                     row = match entry.stage {
-                        CleanScanStage::Projects => row.children(roots.iter().map(|root| {
-                            ui::muted(t, review::readable(&ui::display_path_text(root)))
-                                .text_size(ui::TYPE_META)
-                        })),
+                        CleanScanStage::Projects => {
+                            row.children(roots.iter().enumerate().map(|(index, root)| {
+                                let path_text = ui::display_path_text(root);
+                                ui::muted(t, review::readable(&path_text))
+                                    .id(ElementId::Name(SharedString::from(format!(
+                                        "clean-scan-root-{index}"
+                                    ))))
+                                    .aria_label(path_text)
+                                    .text_size(ui::TYPE_META)
+                            }))
+                        }
                         CleanScanStage::Global => row.child(
                             ui::muted(t, copy::clean_scope_detail(locale, "global"))
                                 .text_size(ui::TYPE_META),
@@ -917,25 +971,6 @@ impl ShellView {
                 }));
             preview_card = preview_card.child(checklist);
         } else if let Some(preview) = live {
-            let stage_strip = div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(ui::SPACE_1)
-                .children(stages.iter().map(|entry| {
-                    let s_key = stage_key(entry.stage);
-                    let st_key = status_key(entry.status);
-                    ui::badge(
-                        t,
-                        format!(
-                            "{} · {}",
-                            copy::clean_scan_stage_name(locale, s_key),
-                            copy::clean_scan_stage_status(locale, st_key)
-                        ),
-                        status_tone(entry.status),
-                    )
-                }));
-            preview_card = preview_card.child(stage_strip);
             if let Some(shared) = preview.shared {
                 preview_card = preview_card.child(ui::muted(
                     t,
@@ -1052,13 +1087,12 @@ impl ShellView {
 
             let mut list = div()
                 .id("clean-preview-list")
-                .role(gpui::Role::List)
-                .aria_label(copy::clean_scan_preview_banner(locale))
                 .flex()
                 .flex_col()
                 .gap(ui::SPACE_3);
-            for group in &preview.project_groups {
+            for (group_index, group) in preview.project_groups.iter().enumerate() {
                 let header_label = preview.project_exclusive_label(group.exclusive, locale);
+                let path_text = ui::display_path_text(&group.root);
                 list = list.child(
                     div()
                         .flex()
@@ -1073,14 +1107,16 @@ impl ShellView {
                                 .gap(ui::SPACE_1)
                                 .child(
                                     div()
+                                        .id(ElementId::Name(SharedString::from(format!(
+                                            "clean-preview-project-header-{group_index}"
+                                        ))))
                                         .flex_1()
                                         .min_w(rems(10.0))
                                         .text_size(ui::TYPE_BODY)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(t.ink))
-                                        .child(review::readable(&ui::display_path_text(
-                                            &group.root,
-                                        ))),
+                                        .aria_label(path_text.clone())
+                                        .child(review::readable(&path_text)),
                                 )
                                 .child(
                                     ui::muted(t, header_label)
@@ -1088,11 +1124,23 @@ impl ShellView {
                                         .font_features(ui::tabular_numerals()),
                                 ),
                         )
-                        .children(group.items.iter().map(preview_row)),
+                        .child(
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "clean-preview-project-list-{group_index}"
+                                ))))
+                                .role(gpui::Role::List)
+                                .aria_label(path_text)
+                                .flex()
+                                .flex_col()
+                                .gap(ui::SPACE_1)
+                                .children(group.items.iter().map(preview_row)),
+                        ),
                 );
             }
             for group in &preview.global_groups {
                 let header_label = group.capacity.label(locale);
+                let group_title = group.title(locale);
                 list = list.child(
                     div()
                         .flex()
@@ -1112,7 +1160,7 @@ impl ShellView {
                                         .text_size(ui::TYPE_BODY)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(t.ink))
-                                        .child(group.title(locale)),
+                                        .child(group_title.clone()),
                                 )
                                 .child(
                                     ui::muted(t, header_label)
@@ -1120,10 +1168,95 @@ impl ShellView {
                                         .font_features(ui::tabular_numerals()),
                                 ),
                         )
-                        .children(group.items.iter().map(preview_row)),
+                        .child(
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "clean-preview-global-list-{}",
+                                    group.id
+                                ))))
+                                .role(gpui::Role::List)
+                                .aria_label(group_title)
+                                .flex()
+                                .flex_col()
+                                .gap(ui::SPACE_1)
+                                .children(group.items.iter().map(preview_row)),
+                        ),
                 );
             }
-            preview_card = preview_card.child(list);
+            let summary_well = div()
+                .id("clean-scan-summary")
+                .accessibility_id("clean-scan-summary")
+                .role(gpui::Role::Region)
+                .aria_label(copy::clean_scan_summary_heading(locale))
+                .when(wide, |d| d.w(rems(16.0)).flex_shrink_0())
+                .when(!wide, |d| d.w_full())
+                .p(ui::SPACE_2)
+                .rounded(ui::RADIUS_WELL)
+                .bg(t.well.color())
+                .when(t.high_contrast, |d| d.border_1().border_color(rgb(t.ink)))
+                .flex()
+                .flex_col()
+                .gap(ui::SPACE_1)
+                .child(ui::eyebrow(t, copy::clean_scan_summary_heading(locale)))
+                .children(stages.iter().map(|entry| {
+                    let s_key = stage_key(entry.stage);
+                    let st_key = status_key(entry.status);
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(ui::SPACE_1)
+                        .child(
+                            div()
+                                .text_size(ui::TYPE_META)
+                                .text_color(rgb(t.ink))
+                                .child(copy::clean_scan_stage_name(locale, s_key)),
+                        )
+                        .child(ui::badge(
+                            t,
+                            copy::clean_scan_stage_status(locale, st_key),
+                            status_tone(entry.status),
+                        ))
+                }))
+                .child(ui::eyebrow(t, copy::clean_scan_ecosystems_heading(locale)))
+                .children(preview.ecosystem_counts.iter().map(|(ecosystem, count)| {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(ui::SPACE_1)
+                        .child(
+                            div()
+                                .text_size(ui::TYPE_META)
+                                .text_color(rgb(t.ink))
+                                .child(copy::clean_ecosystem_name(locale, ecosystem)),
+                        )
+                        .child(
+                            ui::muted(t, count.to_string())
+                                .text_size(ui::TYPE_META)
+                                .font_features(ui::tabular_numerals()),
+                        )
+                }));
+            let content = if wide {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(ui::SPACE_3)
+                    .child(list.flex_1().min_w_0())
+                    .child(summary_well)
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(ui::SPACE_3)
+                    .child(list)
+                    .child(summary_well)
+            };
+            preview_card = preview_card.child(content);
             if preview.overflow_count > 0 {
                 preview_card = preview_card.child(ui::muted(
                     t,

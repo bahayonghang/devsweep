@@ -56,6 +56,54 @@ pub struct CleanScanStageEntry {
     pub status: CleanScanStageStatus,
 }
 
+/// Pure scroll-anchor state for the read-only live preview list. New snapshots
+/// follow the top only while the reader remains at top; manual scrolling keeps
+/// the reading offset intact until the user activates Back to top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScanScrollAnchor {
+    pinned_to_top: bool,
+    offset_y: f32,
+}
+
+impl Default for ScanScrollAnchor {
+    fn default() -> Self {
+        Self {
+            pinned_to_top: true,
+            offset_y: 0.0,
+        }
+    }
+}
+
+impl ScanScrollAnchor {
+    pub fn pinned_to_top(self) -> bool {
+        self.pinned_to_top
+    }
+
+    #[cfg(test)]
+    pub fn offset_y(self) -> f32 {
+        self.offset_y
+    }
+
+    pub fn observe_offset(&mut self, offset_y: f32) {
+        self.offset_y = offset_y;
+        if offset_y >= -2.0 {
+            self.pinned_to_top = true;
+        } else if offset_y < -4.0 {
+            self.pinned_to_top = false;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn on_snapshot(&self) -> bool {
+        self.pinned_to_top
+    }
+
+    pub fn back_to_top(&mut self) {
+        self.offset_y = 0.0;
+        self.pinned_to_top = true;
+    }
+}
+
 /// Coalesced observation slot. Phase/stage updates (`partial: None` or
 /// Downloads stage-only ticks) and the latest validated `ScanPreviewSnapshot`
 /// merge separately so a stage transition never clears accumulated observations.
@@ -73,6 +121,19 @@ fn stage_from_phase(phase: ScanPhase) -> CleanScanStage {
         ScanPhase::Projects => CleanScanStage::Projects,
         ScanPhase::Global => CleanScanStage::Global,
     }
+}
+
+fn can_advance_stage(current: Option<CleanScanStage>, incoming: CleanScanStage) -> bool {
+    matches!(
+        (current, incoming),
+        (None, _)
+            | (
+                Some(CleanScanStage::Projects),
+                CleanScanStage::Projects | CleanScanStage::Global
+            )
+            | (Some(CleanScanStage::Global), CleanScanStage::Global)
+            | (Some(CleanScanStage::Downloads), CleanScanStage::Downloads)
+    )
 }
 
 impl PartialEq for CleanScanProgress {
@@ -124,16 +185,17 @@ impl CleanScanProgress {
     }
 
     pub(crate) fn merge_from(&mut self, incoming: &Self) {
-        if let Some(stage) = incoming.stage {
+        if let Some(stage) = incoming
+            .stage
+            .or_else(|| incoming.phase.map(stage_from_phase))
+            && can_advance_stage(self.stage, stage)
+        {
             self.stage = Some(stage);
             self.phase = match stage {
                 CleanScanStage::Projects => Some(ScanPhase::Projects),
                 CleanScanStage::Global => Some(ScanPhase::Global),
                 CleanScanStage::Downloads => None,
             };
-        } else if let Some(phase) = incoming.phase {
-            self.phase = Some(phase);
-            self.stage = Some(stage_from_phase(phase));
         }
         self.found = self.found.max(incoming.found);
         if incoming.preview.is_some()
@@ -802,6 +864,7 @@ pub struct CleanWorkbench {
     pending_progress: Option<CleanScanProgress>,
     last_preview_applied: Option<std::time::Instant>,
     scan_cancel_requested: bool,
+    scan_scroll: ScanScrollAnchor,
     preview: Option<CleanPreview>,
     notice: Option<CleanOutcomeNotice>,
     failure_detail: Option<String>,
@@ -849,6 +912,7 @@ impl CleanWorkbench {
             pending_progress: None,
             last_preview_applied: None,
             scan_cancel_requested: false,
+            scan_scroll: ScanScrollAnchor::default(),
             preview: None,
             notice: None,
             failure_detail: None,
@@ -1250,6 +1314,20 @@ impl CleanWorkbench {
         self.scan_cancel_requested
     }
 
+    pub fn scan_scroll(&self) -> ScanScrollAnchor {
+        self.scan_scroll
+    }
+
+    pub fn observe_scan_scroll(&mut self, offset_y: f32) {
+        if self.phase == CleanPhase::Scanning {
+            self.scan_scroll.observe_offset(offset_y);
+        }
+    }
+
+    pub fn scan_back_to_top(&mut self) {
+        self.scan_scroll.back_to_top();
+    }
+
     pub fn mark_scan_cancel_requested(&mut self) -> bool {
         if self.phase != CleanPhase::Scanning {
             return false;
@@ -1359,6 +1437,22 @@ impl CleanWorkbench {
         self.rebuild_groups();
     }
 
+    fn reset_scan_progress(&mut self, found: usize) {
+        self.progress = CleanScanProgress {
+            phase: None,
+            stage: None,
+            found,
+            preview: None,
+            preview_seq: 0,
+        };
+        self.live_preview = None;
+        self.applied_preview_seq = 0;
+        self.pending_progress = None;
+        self.last_preview_applied = None;
+        self.scan_cancel_requested = false;
+        self.scan_scroll = ScanScrollAnchor::default();
+    }
+
     /// Returns to scope configuration and drops the review projection.
     pub fn reset_to_landing(&mut self) {
         self.phase = CleanPhase::Landing;
@@ -1372,12 +1466,7 @@ impl CleanWorkbench {
         self.set_notice(None);
         self.failure_detail = None;
         self.execution = None;
-        self.progress = CleanScanProgress::default();
-        self.live_preview = None;
-        self.applied_preview_seq = 0;
-        self.pending_progress = None;
-        self.last_preview_applied = None;
-        self.scan_cancel_requested = false;
+        self.reset_scan_progress(0);
     }
 
     pub fn failure_detail(&self) -> Option<&str> {
@@ -1456,12 +1545,7 @@ impl CleanWorkbench {
         self.set_notice(None);
         self.failure_detail = None;
         self.execution = None;
-        self.progress = CleanScanProgress::default();
-        self.live_preview = None;
-        self.applied_preview_seq = 0;
-        self.pending_progress = None;
-        self.last_preview_applied = None;
-        self.scan_cancel_requested = false;
+        self.reset_scan_progress(0);
         self.last_scope = Some(scope);
         self.reviewing = false;
         self.effective_scope = Some(scope);
@@ -1553,18 +1637,7 @@ impl CleanWorkbench {
         self.set_rows(rows);
         self.retire_preview();
         self.execution = None;
-        self.progress = CleanScanProgress {
-            phase: None,
-            stage: None,
-            found: self.rows.len(),
-            preview: None,
-            preview_seq: 0,
-        };
-        self.live_preview = None;
-        self.applied_preview_seq = 0;
-        self.pending_progress = None;
-        self.last_preview_applied = None;
-        self.scan_cancel_requested = false;
+        self.reset_scan_progress(self.rows.len());
         let has_rows = !self.rows.is_empty();
         match outcome {
             CleanScanOutcome::Completed if has_rows => {
@@ -1786,12 +1859,7 @@ impl CleanWorkbench {
         self.phase = CleanPhase::Failed;
         self.retire_preview();
         self.execution = None;
-        self.live_preview = None;
-        self.applied_preview_seq = 0;
-        self.pending_progress = None;
-        self.last_preview_applied = None;
-        self.scan_cancel_requested = false;
-        self.progress = CleanScanProgress::default();
+        self.reset_scan_progress(0);
         self.failure_detail = Some(detail.to_owned());
         self.set_notice(Some(notice));
     }
@@ -1987,7 +2055,9 @@ impl CleanWorkbench {
             state,
             "landing"
                 | "scanning"
+                | "scanning-empty"
                 | "scanning-global"
+                | "scanning-canceling"
                 | "scanned"
                 | "review"
                 | "occupancy"
@@ -2058,102 +2128,114 @@ impl CleanWorkbench {
             },
             detail: None,
         });
-        self.last_scope = Some(CleanScope::Project);
-        self.effective_scope = Some(CleanScope::Project);
-        if matches!(state, "scanning" | "scanning-global") {
+        if matches!(
+            state,
+            "scanning" | "scanning-empty" | "scanning-global" | "scanning-canceling"
+        ) {
             self.on_scan_started(if state == "scanning-global" {
                 CleanScope::All
             } else {
                 CleanScope::Project
             });
             let mut progress = CleanScanProgress::default();
-            progress.observe_snapshot(ScanPhase::Projects, scanning_fixture_snapshot());
-            if state == "scanning-global" {
-                progress.observe_phase(ScanPhase::Global);
+            if state == "scanning-empty" {
+                progress.observe_phase(ScanPhase::Projects);
+            } else {
+                progress.observe_snapshot(ScanPhase::Projects, scanning_fixture_snapshot());
+                if state == "scanning-global" {
+                    progress.observe_phase(ScanPhase::Global);
+                }
             }
             let _ = self.on_scan_progress_at(progress, std::time::Instant::now());
-        } else if matches!(state, "pages" | "inherited" | "occupancy") {
-            if state == "inherited" {
-                self.set_protected_paths(vec!["C:/review-fixture/project-0".into()]);
+            if state == "scanning-canceling" {
+                let _ = self.mark_scan_cancel_requested();
             }
-            self.begin_review();
-        } else if matches!(state, "review" | "previewed") {
-            self.toggle_selected("fixture-0");
-        } else if matches!(
-            state,
-            "complete" | "late-stop" | "mixed" | "canceled" | "audit-failed" | "results-pages"
-        ) {
-            let outcomes = self.rows.len() - 1;
-            let mut report = ExecutionReport {
-                dry_run: false,
-                selected: outcomes,
-                attempted: outcomes,
-                succeeded: 0,
-                failed: 0,
-                skipped: 0,
-                failures: Vec::new(),
-                outcomes: Vec::new(),
-                notes: Vec::new(),
-                estimated_recoverable: Default::default(),
-                confirmation_digest: ConfirmationDigest::new("00".repeat(32)),
-                audit_log: None,
-            };
-            for index in 0..outcomes as u64 {
-                let target_id = TargetId::new(format!("fixture-{index}"));
-                let status = if state == "audit-failed" && index == 0 {
-                    OutcomeStatus::Failed {
+        } else {
+            self.last_scope = Some(CleanScope::Project);
+            self.effective_scope = Some(CleanScope::Project);
+            if matches!(state, "pages" | "inherited" | "occupancy") {
+                if state == "inherited" {
+                    self.set_protected_paths(vec!["C:/review-fixture/project-0".into()]);
+                }
+                self.begin_review();
+            } else if matches!(state, "review" | "previewed") {
+                self.toggle_selected("fixture-0");
+            } else if matches!(
+                state,
+                "complete" | "late-stop" | "mixed" | "canceled" | "audit-failed" | "results-pages"
+            ) {
+                let outcomes = self.rows.len() - 1;
+                let mut report = ExecutionReport {
+                    dry_run: false,
+                    selected: outcomes,
+                    attempted: outcomes,
+                    succeeded: 0,
+                    failed: 0,
+                    skipped: 0,
+                    failures: Vec::new(),
+                    outcomes: Vec::new(),
+                    notes: Vec::new(),
+                    estimated_recoverable: Default::default(),
+                    confirmation_digest: ConfirmationDigest::new("00".repeat(32)),
+                    audit_log: None,
+                };
+                for index in 0..outcomes as u64 {
+                    let target_id = TargetId::new(format!("fixture-{index}"));
+                    let status = if state == "audit-failed" && index == 0 {
+                        OutcomeStatus::Failed {
                         message:
                             "fixture: audit terminal persistence failed; physical result unknown"
                                 .to_string(),
                     }
-                } else if state == "canceled" {
-                    OutcomeStatus::canceled_before_start()
-                } else if state == "audit-failed" {
-                    OutcomeStatus::Skipped {
-                        reason: "execution halted after audit persistence failure".to_string(),
-                    }
-                } else if state == "mixed" && index == 1 {
-                    OutcomeStatus::Failed {
-                        message: "fixture: simulated access denied".to_string(),
-                    }
-                } else if state == "mixed" && index == 2 {
-                    OutcomeStatus::Skipped {
-                        reason: "fixture: simulated safety skip".to_string(),
-                    }
-                } else {
-                    OutcomeStatus::Succeeded
-                };
-                match &status {
-                    OutcomeStatus::Succeeded => report.succeeded += 1,
-                    OutcomeStatus::Failed { message } => {
-                        report.failed += 1;
-                        report
-                            .failures
-                            .push(devsweep_core::execution::ActionFailure {
-                                target_id: target_id.clone(),
-                                message: message.clone(),
-                            });
-                    }
-                    OutcomeStatus::Skipped { .. } => report.skipped += 1,
-                }
-                report.outcomes.push(TargetOutcome {
-                    target_id,
-                    action: ActionKind::MoveToTrash,
-                    status,
-                    estimated_recoverable: if index == 2 {
-                        CapacityEstimate::Unknown
-                    } else {
-                        CapacityEstimate::Verified {
-                            bytes: 4096 * (index + 1),
+                    } else if state == "canceled" {
+                        OutcomeStatus::canceled_before_start()
+                    } else if state == "audit-failed" {
+                        OutcomeStatus::Skipped {
+                            reason: "execution halted after audit persistence failure".to_string(),
                         }
-                    },
+                    } else if state == "mixed" && index == 1 {
+                        OutcomeStatus::Failed {
+                            message: "fixture: simulated access denied".to_string(),
+                        }
+                    } else if state == "mixed" && index == 2 {
+                        OutcomeStatus::Skipped {
+                            reason: "fixture: simulated safety skip".to_string(),
+                        }
+                    } else {
+                        OutcomeStatus::Succeeded
+                    };
+                    match &status {
+                        OutcomeStatus::Succeeded => report.succeeded += 1,
+                        OutcomeStatus::Failed { message } => {
+                            report.failed += 1;
+                            report
+                                .failures
+                                .push(devsweep_core::execution::ActionFailure {
+                                    target_id: target_id.clone(),
+                                    message: message.clone(),
+                                });
+                        }
+                        OutcomeStatus::Skipped { .. } => report.skipped += 1,
+                    }
+                    report.outcomes.push(TargetOutcome {
+                        target_id,
+                        action: ActionKind::MoveToTrash,
+                        status,
+                        estimated_recoverable: if index == 2 {
+                            CapacityEstimate::Unknown
+                        } else {
+                            CapacityEstimate::Verified {
+                                bytes: 4096 * (index + 1),
+                            }
+                        },
+                    });
+                }
+                self.on_execute_result(CleanExecutePayload {
+                    report: Some(report),
+                    failure: None,
+                    canceled: matches!(state, "canceled" | "late-stop"),
                 });
             }
-            self.on_execute_result(CleanExecutePayload {
-                report: Some(report),
-                failure: None,
-                canceled: matches!(state, "canceled" | "late-stop"),
-            });
         }
         true
     }
@@ -2327,7 +2409,9 @@ fn scanning_fixture_snapshot() -> ScanPreviewSnapshot {
             },
             ecosystem: Ecosystem::Python,
             kind: TargetKind::TestCache,
-            path: Some(PathBuf::from("C:/review-fixture/alpha/.pytest_cache")),
+            path: Some(PathBuf::from(
+                "C:/review-fixture/项目开发/workspaceworkspaceworkspaceworkspaceworkspaceworkspaceworkspace/alpha/.pytest_cache",
+            )),
             estimated_bytes: 24 << 20,
             size_complete: true,
             sizing_warnings: Vec::new(),
@@ -4023,7 +4107,9 @@ mod tests {
             "results-pages",
             "landing",
             "scanning",
+            "scanning-empty",
             "scanning-global",
+            "scanning-canceling",
             "scanned",
             "review",
             "inherited",

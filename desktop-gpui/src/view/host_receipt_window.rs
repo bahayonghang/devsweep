@@ -255,6 +255,7 @@ fn run_receipt(session: Session, surface: ReceiptSurface) {
                     analyze_expiry: None,
                     paging: Default::default(),
                     support: page_support::Support::new(cx),
+                    was_clean_scanning: false,
                 });
                 cx.new(|cx| {
                     cx.observe(&shell, |_, _, cx| cx.notify()).detach();

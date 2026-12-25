@@ -564,6 +564,32 @@ pub fn clean_scan_stage_status(locale: Locale, status: &str) -> &'static str {
     }
 }
 
+pub fn clean_scan_back_to_top(locale: Locale) -> &'static str {
+    pick(locale, "Back to top", "回到顶部")
+}
+
+pub fn clean_scan_summary_heading(locale: Locale) -> &'static str {
+    pick(locale, "Stage & ecosystems", "阶段与生态分布")
+}
+
+pub fn clean_scan_ecosystems_heading(locale: Locale) -> &'static str {
+    pick(locale, "Ecosystems", "生态分布")
+}
+
+pub fn clean_ecosystem_name(
+    locale: Locale,
+    ecosystem: &devsweep_core::model::Ecosystem,
+) -> &'static str {
+    use devsweep_core::model::Ecosystem;
+    match ecosystem {
+        Ecosystem::Rust => "Rust",
+        Ecosystem::Node => "Node.js",
+        Ecosystem::Python => "Python",
+        Ecosystem::Docker => "Docker",
+        Ecosystem::Generic => pick(locale, "General", "通用"),
+    }
+}
+
 pub fn clean_phase_found(locale: Locale, count: usize) -> String {
     match locale {
         Locale::En => format!("Scan finished. {count} targets found."),
