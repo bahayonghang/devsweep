@@ -11,12 +11,16 @@
 //! Spacing and type use rems, and the shell sets the window rem size from the
 //! stored text scale, so the whole layout scales together.
 
-use std::sync::{Arc, LazyLock};
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use gpui::{
-    AnyElement, BoxShadow, Div, ElementId, FontWeight, Image, ImageFormat, ObjectFit, Pixels, Rems,
-    Rgba, SharedString, Stateful, Svg, div, img, linear_color_stop, linear_gradient, point,
-    prelude::*, px, relative, rems, rgb, rgba, svg,
+    Animation, AnimationExt, AnyElement, BoxShadow, Div, ElementId, FontWeight, Image, ImageFormat,
+    ObjectFit, Pixels, Rems, Rgba, SharedString, Stateful, Svg, div, ease_in_out, img,
+    linear_color_stop, linear_gradient, point, prelude::*, pulsating_between, px, relative, rems,
+    rgb, rgba, svg,
 };
 
 use crate::preferences::DesktopTheme;
@@ -891,6 +895,15 @@ pub fn legend_key(t: &Theme, color: u32, label: impl Into<SharedString>) -> Div 
         .child(label.into())
 }
 
+/// Active Clean scan progress motion parameters. Static fallbacks never mount
+/// an `AnimationElement`, so no frame is requested when motion is gated off.
+const SCAN_DOT_PULSE_MS: u64 = 1600;
+const SCAN_DOT_HALO_MIN_ALPHA: f32 = 0.14;
+const SCAN_DOT_HALO_MAX_ALPHA: f32 = 0.48;
+const SCAN_BAR_SWEEP_MS: u64 = 1600;
+const SCAN_BAR_SWEEP_WIDTH: f32 = 0.34;
+const SCAN_BAR_STATIC_SEGMENTS: usize = 12;
+
 /// A filled status dot.
 #[must_use]
 pub fn dot(color: u32) -> Div {
@@ -899,6 +912,123 @@ pub fn dot(color: u32) -> Div {
         .flex_shrink_0()
         .rounded_full()
         .bg(rgb(color))
+}
+
+/// Indeterminate phase indicator dot for active scans.
+///
+/// The core dot stays opaque at full `accent` contrast on every frame. When
+/// `animated && !t.high_contrast`, a subtle halo ring breathes inside a fixed
+/// `SPACE_3` box so toggling motion never shifts layout. Otherwise a distinct
+/// static element is returned without mounting any animation frame scheduler.
+#[must_use]
+pub fn scan_phase_dot(t: &Theme, accent: u32, animated: bool) -> AnyElement {
+    if animated && !t.high_contrast {
+        return div()
+            .id("scan-phase-dot-animated")
+            .relative()
+            .size(SPACE_3)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_full()
+                    .bg(rgb(accent))
+                    .with_animation(
+                        "scan-phase-dot-halo",
+                        Animation::new(Duration::from_millis(SCAN_DOT_PULSE_MS))
+                            .repeat()
+                            .with_easing(pulsating_between(
+                                SCAN_DOT_HALO_MIN_ALPHA,
+                                SCAN_DOT_HALO_MAX_ALPHA,
+                            )),
+                        |el, alpha| el.opacity(alpha),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .size(SPACE_1)
+                    .rounded_full()
+                    .bg(rgb(accent)),
+            )
+            .into_any_element();
+    }
+    div()
+        .id("scan-phase-dot-static")
+        .relative()
+        .size(SPACE_3)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .when(t.high_contrast, |d| d.border_1().border_color(rgb(t.ink)))
+        .child(div().size(SPACE_1).rounded_full().bg(rgb(accent)))
+        .into_any_element()
+}
+
+/// Indeterminate horizontal progress bar for active scans.
+///
+/// Never renders a percentage or ETA. When `animated && !t.high_contrast`, a
+/// capsule sweeps smoothly across the track. Otherwise a symmetrical static
+/// alternating track is returned with a distinct element ID and zero animation
+/// frame requests.
+#[must_use]
+pub fn scan_progress_bar(t: &Theme, accent: u32, animated: bool) -> AnyElement {
+    if animated && !t.high_contrast {
+        return div()
+            .id("scan-progress-bar-animated")
+            .relative()
+            .w_full()
+            .h(SPACE_1)
+            .rounded_full()
+            .bg(t.control_fill.color())
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .h_full()
+                    .w(relative(SCAN_BAR_SWEEP_WIDTH))
+                    .rounded_full()
+                    .bg(rgb(accent))
+                    .with_animation(
+                        "scan-progress-bar-sweep",
+                        Animation::new(Duration::from_millis(SCAN_BAR_SWEEP_MS))
+                            .repeat()
+                            .with_easing(ease_in_out),
+                        |el, delta| {
+                            el.left(relative(
+                                -SCAN_BAR_SWEEP_WIDTH + delta * (1.0 + SCAN_BAR_SWEEP_WIDTH),
+                            ))
+                        },
+                    ),
+            )
+            .into_any_element();
+    }
+    div()
+        .id("scan-progress-bar-static")
+        .w_full()
+        .h(SPACE_1)
+        .rounded_full()
+        .bg(t.control_fill.color())
+        .when(t.high_contrast, |d| d.border_1().border_color(rgb(t.ink)))
+        .overflow_hidden()
+        .flex()
+        .flex_row()
+        .gap(rems(0.25))
+        .children((0..SCAN_BAR_STATIC_SEGMENTS).map(|index| {
+            div()
+                .h_full()
+                .flex_1()
+                .rounded_full()
+                .when(index % 2 == 0, |seg| seg.bg(rgb(accent)))
+        }))
+        .into_any_element()
 }
 
 /// Rounded square holding an icon, on the wash of its tone.
@@ -1665,5 +1795,47 @@ mod tests {
         assert_eq!(bytes(512), "512 B");
         assert_eq!(bytes(1536), "1.5 KB");
         assert_eq!(bytes(13_800_000_000), "12.9 GB");
+    }
+
+    #[test]
+    fn scan_motion_primitives_meet_contrast_in_all_themes() {
+        const {
+            assert!(SCAN_BAR_STATIC_SEGMENTS >= 4 && SCAN_BAR_STATIC_SEGMENTS.is_multiple_of(2));
+            assert!(SCAN_DOT_HALO_MIN_ALPHA > 0.0);
+            assert!(SCAN_DOT_HALO_MIN_ALPHA < SCAN_DOT_HALO_MAX_ALPHA);
+            assert!(SCAN_DOT_HALO_MAX_ALPHA < 1.0);
+        }
+        for (name, t) in [
+            ("light", LIGHT),
+            ("dark", DARK),
+            ("light-solid", LIGHT.with_solid_paper()),
+            ("dark-solid", DARK.with_solid_paper()),
+            ("high-contrast", HIGH_CONTRAST),
+        ] {
+            let papers = papers(&t);
+            for (accent_name, accent) in [("input", t.input), ("warning", t.warning)] {
+                let on_paper = worst(&papers, |_| accent);
+                assert!(
+                    on_paper >= 4.5,
+                    "{name} {accent_name} dot on paper: {on_paper:.2} < 4.5"
+                );
+                let tracks: Vec<u32> = papers.iter().map(|&p| over(t.control_fill, p)).collect();
+                let on_track = worst(&tracks, |_| accent);
+                assert!(
+                    on_track >= 3.0,
+                    "{name} {accent_name} bar on track: {on_track:.2} < 3.0"
+                );
+            }
+            if t.high_contrast {
+                assert_eq!(t.sheet.alpha, 1.0);
+                assert_eq!(t.control_fill.alpha, 1.0);
+                assert!(contrast(t.ink, t.control_fill.rgb) >= 3.0);
+                assert!(contrast(t.ink, t.sheet.rgb) >= 3.0);
+            }
+            let _ = scan_phase_dot(&t, t.input, false);
+            let _ = scan_phase_dot(&t, t.input, true);
+            let _ = scan_progress_bar(&t, t.input, false);
+            let _ = scan_progress_bar(&t, t.input, true);
+        }
     }
 }

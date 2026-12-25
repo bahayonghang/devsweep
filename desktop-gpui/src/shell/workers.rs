@@ -411,7 +411,7 @@ impl Session {
     }
 
     fn poll_workers(&mut self, now: Instant) -> Poll {
-        let mut applied = usize::from(self.sync_clean_progress());
+        let mut applied = usize::from(self.sync_clean_progress_at(now));
         applied += usize::from(self.sync_software_progress());
         applied += usize::from(self.expire_analyze_review(now));
         for index in (0..self.workers.running.len()).rev() {

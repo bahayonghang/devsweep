@@ -593,8 +593,11 @@ native caption targets are optical or system geometry, not text spacing.
 - Clean lays its papers directly on the field. The other pages still sit in one
   paper that fills the window below the top bar; they have not been reworked.
 - Press feedback is one fill step. GPUI elements do not scale, so the press
-  scale does not apply. The application has no animation, so reduced motion
-  changes nothing.
+  scale does not apply. Decorative animations remain permanently disabled;
+  active Clean scan progress motion respects Reduced Motion, Windows
+  `SPI_GETCLIENTAREAANIMATION` (conservative static fallback on failure) and
+  Windows high contrast, switching to static feedback while static pages remain
+  unchanged.
 
 ### Product extensions
 
@@ -757,6 +760,49 @@ product keeps one named weight per role.
   focus in the opaque popup. Put the latest readings first, let values wrap
   and keep the actions reachable independently of the scrolling details.
   Neither surface animates between observations.
+
+### Clean scanning preview
+
+- While Clean is scanning, show two papers directly on the field (`SPACE_3`
+  apart, never nested, no blur): a top status paper and a bottom read-only
+  discovery paper. Use wells inside each paper with inner gaps strictly smaller
+  than container padding on the 4px (`0.25rem`) rem grid.
+- Single focal budget: the top paper carries the active phase, cancel /
+  canceling-waiting control and a three-column `tabular-nums` metric strip
+  (discovered target count, verified capacity, partial lower-bound and unknown
+  count). The bottom paper stays low-chroma and neutral.
+- Metric context: label every figure with its scope and confidence. With zero
+  targets or no complete measurement, render a placeholder (`—`) instead of a
+  fabricated `0 B`, and never show a guessed percentage or ETA.
+- Effective scope drives both the zero-target stage checklist (full root paths,
+  global or Downloads description) and the phase line. Unconfirmed All lists
+  projects only and surfaces the global-omitted notice.
+- Dedicated wrapping read-only preview row: once observations arrive, render
+  cumulative **Scan Preview** items grouped by full project root (ranked by
+  exclusive `FootprintIndex` measurement, with shared and unattributed totals
+  listed once per preview and no-exclusive projects never shown as verified
+  `0 B`) or by category. Wrap long unspaced paths naturally, apply a soft item
+  cap with an overflow count note, and label the area read-only until the scan
+  finishes. Never reuse truncating two-line rows, review checkboxes, selection
+  totals, preview digests, action footers or “recommended / reclaimable” copy.
+- Keep decorative animations permanently disabled (`decorative_deadline`).
+  Active Clean scan progress motion uses shared primitives
+  (`ui::scan_phase_dot` and `ui::scan_progress_bar`) synchronized with Windows
+  `SPI_GETCLIENTAREAANIMATION` on `WM_SETTINGCHANGE` (conservative static
+  fallback when the query fails or on non-Windows hosts). Motion frames are
+  requested only when Clean is actively scanning, the Clean page (outside AI
+  tools) is visible, the main window is foreground-visible and not minimized,
+  high contrast is off, and effective motion is enabled (`DesktopMotion::System`
+  with system animation enabled). Any single false condition immediately mounts
+  the static variant with a distinct element ID and zero animation frame
+  requests while live preview keeps updating. Wide windows (`>= 60rem`) place a
+  read-only stage and ecosystem summary well beside the preview list; narrow
+  windows stack them in one column. While scanning has items, a fixed
+  `Back to top` control stays above the scroll viewport and new snapshots keep
+  manual scroll offsets until invoked; leaving scanning resets scroll and
+  restores shell focus when unfocused. All four Clean scopes share the live
+  read-only preview pipeline, including Downloads incremental previews.
+  Preserve all four material regimes (light, dark, solid paper, high contrast).
 
 ### Clean report and receipts
 

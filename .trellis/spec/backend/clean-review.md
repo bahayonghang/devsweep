@@ -53,8 +53,52 @@ preview snapshot; view code only projects that state.
   folder and file identities, both times, MSI content and occupancy. Apply
   ordinary root and user protections to the move.
 - Publish the current scan phase even without a partial snapshot. Keep the
-  highest cumulative discovery count for that scan. Redraw on either change,
-  not on duplicate observations. A new scan owns a new progress slot.
+  highest cumulative discovery count for that scan. Project cumulative partial
+  plans only through `devsweep_core::scan::scan_preview_from_plan` (ADR-0001
+  observation DTO without intent, action, or default selection); an invalid
+  preview identity fails the scan rather than hiding malformed input. Inside
+  the generation-scoped overwriting progress slot, merge `phase` and the latest
+  valid `ScanPreviewSnapshot` separately so a `partial: None` phase transition
+  never clears accumulated observations. Coalesce high-frequency preview
+  snapshots in the UI (~200 ms with trailing flush), flushing phase changes,
+  first target arrival, cancellation waiting and terminals immediately.
+  Rebuild `FootprintIndex` exclusive project attribution, shared/unattributed
+  totals and soft-capped display groups only on coalesced preview updates;
+  keep the scanning pane strictly read-only with no checkboxes, selection,
+  preview digest or action footer. Drive the stage checklist from the
+  effective scan scope (unconfirmed All lists projects only with the global
+  omission notice). Starting a new scan clears stale `Review::StaleScanRoots` /
+  `StaleProtection` flags immediately; requesting cancel marks a distinct
+  canceling-waiting state and disables duplicate cancel clicks. Downloads
+  incremental preview (`devsweep_core::scan::downloads::scan_with_progress`)
+  projects verified MSI observations directly into read-only
+  `ScanPreviewSnapshot` DTOs (reusing shared ID validation and
+  `ScanPreviewTotals` without constructing a `CleanupPlan` or exposing
+  `intent`, `action`, `selected_by_default`, or `reversible`), checks
+  cooperative cancellation at traversal start, before each publication, right
+  after the progress callback returns, and after loop exit before constructing
+  the completed report, and tightens the post-loop cancel check in the
+  backward-compatible `downloads::scan` entry. The desktop binds Downloads to
+  an explicit `CleanScanStage::Downloads` slot field rather than inferring
+  stage from `target.scope == Scope::Global`, sharing the same coalesced
+  overwriting slot and read-only live preview workbench as Project, Global,
+  and All. Active scan progress motion (`ui::scan_phase_dot` and
+  `ui::scan_progress_bar`) is gated by `shell::active_scan_motion_allowed` and
+  synced with `SPI_GETCLIENTAREAANIMATION` (see
+  [Desktop Runtime](./desktop-runtime.md)). While scanning has preview items,
+  wide viewports show a read-only stage and ecosystem distribution summary
+  beside the list and narrow viewports stack them in one column (replacing the
+  duplicate stage strip while items are visible, keeping inner gaps strictly
+  smaller than padding, and placing each group's rows in its own `Role::List`
+  with unbroken project root `aria_label`s). `merge_from` ignores stale stage
+  regressions, project preview groups normalize keys through
+  `devsweep_core::filesystem::project_root_key` while keeping the first
+  spelling, and `clean-cancel-scanning` exposes the canceling label while
+  disabled. Manual scroll offsets are preserved across incoming snapshots via
+  `ScanScrollAnchor` with a fixed `Back to top` action above the scroll area,
+  and entering or leaving scanning resets scroll (restoring focus when leaving
+  unfocused). Redraw on applied changes, not on duplicate observations. A new
+  scan owns a new progress slot.
 - Command and InspectOnly targets remain visible as review-only. Exclude them
   from recommended recycle capacity and every selection path, including row,
   group, recommended selection, saved preview and execution. Preserve their
@@ -100,13 +144,25 @@ preview snapshot; view code only projects that state.
   semantics to these Toggle controls or make the focused node its own active
   descendant. Verify Mixed as native UIA Indeterminate, not only a painted dash.
 - `DEVSWEEP_CLEAN_REVIEW_FIXTURE` is an optional explicit native review hook.
-  Its closed value is `<en|zh>:<empty|landing|session|missing|long|scanning|scanning-global|scanned|review|occupancy|inherited|pages|previewed|complete|late-stop|mixed|canceled|audit-failed|results-pages>`,
+  Its closed value is `<en|zh>:<empty|landing|session|missing|long|scanning|scanning-empty|scanning-global|scanning-canceling|scanned|review|occupancy|inherited|pages|previewed|complete|late-stop|mixed|canceled|audit-failed|results-pages>`,
   optionally followed by `:100`, `:110` or `:125` for text scale. `landing`
   has one saved path, `empty` none, `session` a temporary path, `missing`
   an unavailable path, and `long` two paths including a long Unicode name.
   These scenes never probe their synthetic paths or offer home suggestions.
-  `scanning-global` enters global discovery without a new snapshot after
-  observing three project targets.
+  `scanning-empty` enters active project discovery with zero targets (showing
+  the effective-scope checklist and `—` placeholders, never `0 B`). `scanning`
+  populates three synthetic read-only preview observations including one long
+  unspaced Unicode path. `scanning-global` enters global discovery without a
+  new snapshot after observing those three project targets. `scanning-canceling`
+  marks cancellation requested on the same read-only preview scene and disables
+  duplicate cancel clicks. On the 2026-12-25 Windows 125% DPI (`120`) host run,
+  native UIA reported `checkboxes=0` across all scanning scenes (`zh:scanning`,
+  `en:scanning`, `zh:scanning-empty`, `zh:scanning-global`, `zh:scanning-canceling`),
+  and Release ETW `Microsoft-Windows-DXGI` (`zh:scanned:100`, 5s warm-up + 60s
+  foreground idle window after 4 pre-window `Present` events) recorded 0
+  `Present` events; 150% DPI, OS animations ON (`SPI_GETCLIENTAREAANIMATION=1`),
+  dark mode screenshots, mid-scroll narrow long-path wrapping, in-window Tab
+  traversal, and minimize-to-restore idle ETW were not measured on that host.
   `occupancy` shows 400 MiB shared by two projects. Project `b` has a 10 MiB
   incomplete parent with a 100 MiB child, so it ranks above project `a`
   (50 MiB). Only the two test caches are selectable, totaling 150 MiB.

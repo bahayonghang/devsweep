@@ -487,6 +487,109 @@ pub fn clean_phase_scanning(locale: Locale, phase: &str, found: usize) -> String
     }
 }
 
+pub fn clean_scan_canceling(locale: Locale) -> &'static str {
+    pick(
+        locale,
+        "Cancellation requested · waiting for a safe boundary",
+        "已请求取消，等待安全边界",
+    )
+}
+
+pub fn clean_scan_canceling_action(locale: Locale) -> &'static str {
+    pick(locale, "Canceling…", "正在取消…")
+}
+
+pub fn clean_scan_preview_banner(locale: Locale) -> &'static str {
+    pick(
+        locale,
+        "Live preview while scanning · read-only, selectable after scan finishes",
+        "扫描中实时预览 · 只读，扫描完成后可选择",
+    )
+}
+
+pub fn clean_scan_metric_found(locale: Locale) -> &'static str {
+    pick(locale, "Targets found", "已发现目标")
+}
+
+pub fn clean_scan_metric_verified(locale: Locale) -> &'static str {
+    pick(locale, "Verified capacity", "已核实容量")
+}
+
+pub fn clean_scan_metric_partial_unknown(locale: Locale) -> &'static str {
+    pick(locale, "Partial / unknown", "部分下界与未知")
+}
+
+pub fn clean_scan_scope_heading(locale: Locale) -> &'static str {
+    pick(locale, "Effective scan scope", "本轮生效扫描范围")
+}
+
+pub fn clean_scan_shared_preview(locale: Locale) -> &'static str {
+    pick(locale, "Shared across preview", "本次预览共享容量")
+}
+
+pub fn clean_scan_unattributed_preview(locale: Locale) -> &'static str {
+    pick(locale, "Unattributed in preview", "本次预览归属不明")
+}
+
+pub fn clean_scan_overflow_note(
+    locale: Locale,
+    shown: usize,
+    total: usize,
+    remaining: usize,
+) -> String {
+    match locale {
+        Locale::En => format!(
+            "Showing {shown} of {total} · {remaining} more will be available after scan finishes"
+        ),
+        Locale::ZhCn => {
+            format!("当前展示 {shown} / {total} 项 · 其余 {remaining} 项将在扫描完成后完整审阅")
+        }
+    }
+}
+
+pub fn clean_scan_stage_name(locale: Locale, stage: &str) -> &'static str {
+    match stage {
+        "projects" => clean_scope_project(locale),
+        "global" => clean_scope_global(locale),
+        _ => pick(locale, "Downloads", "下载目录"),
+    }
+}
+
+pub fn clean_scan_stage_status(locale: Locale, status: &str) -> &'static str {
+    match status {
+        "completed" => pick(locale, "Done", "已完成"),
+        "active" => pick(locale, "Scanning", "扫描中"),
+        "canceling" => pick(locale, "Waiting to stop", "等待停止"),
+        _ => pick(locale, "Pending", "待扫描"),
+    }
+}
+
+pub fn clean_scan_back_to_top(locale: Locale) -> &'static str {
+    pick(locale, "Back to top", "回到顶部")
+}
+
+pub fn clean_scan_summary_heading(locale: Locale) -> &'static str {
+    pick(locale, "Stage & ecosystems", "阶段与生态分布")
+}
+
+pub fn clean_scan_ecosystems_heading(locale: Locale) -> &'static str {
+    pick(locale, "Ecosystems", "生态分布")
+}
+
+pub fn clean_ecosystem_name(
+    locale: Locale,
+    ecosystem: &devsweep_core::model::Ecosystem,
+) -> &'static str {
+    use devsweep_core::model::Ecosystem;
+    match ecosystem {
+        Ecosystem::Rust => "Rust",
+        Ecosystem::Node => "Node.js",
+        Ecosystem::Python => "Python",
+        Ecosystem::Docker => "Docker",
+        Ecosystem::Generic => pick(locale, "General", "通用"),
+    }
+}
+
 pub fn clean_phase_found(locale: Locale, count: usize) -> String {
     match locale {
         Locale::En => format!("Scan finished. {count} targets found."),

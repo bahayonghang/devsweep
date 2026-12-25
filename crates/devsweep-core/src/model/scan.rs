@@ -357,6 +357,17 @@ impl ScanPreviewSnapshot {
             totals: ScanPreviewTotals::from_cleanup_plan(plan),
         }
     }
+
+    /// Constructs a display-only snapshot from already-verified observations.
+    pub(crate) fn from_targets(targets: Vec<ScanPreviewTarget>) -> Self {
+        let totals = ScanPreviewTotals::from_sizes(
+            targets.len(),
+            targets
+                .iter()
+                .map(|target| (target.estimated_bytes, target.size_complete)),
+        );
+        Self { targets, totals }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -438,9 +449,21 @@ pub struct ScanPreviewTotals {
 
 impl ScanPreviewTotals {
     fn from_cleanup_plan(plan: &CleanupPlan) -> Self {
-        let capacity = ScanTotals::from_cleanup_plan(plan);
+        Self::from_sizes(
+            plan.targets.len(),
+            plan.targets
+                .iter()
+                .map(|target| (target.estimated_bytes, target.size_complete)),
+        )
+    }
+
+    pub(crate) fn from_sizes(
+        target_count: usize,
+        sizes: impl IntoIterator<Item = (u64, bool)>,
+    ) -> Self {
+        let capacity = ScanTotals::from_sizes(sizes);
         Self {
-            target_count: u64::try_from(plan.targets.len()).unwrap_or(u64::MAX),
+            target_count: u64::try_from(target_count).unwrap_or(u64::MAX),
             verified_bytes: capacity.verified_bytes,
             partial_lower_bound_bytes: capacity.partial_lower_bound_bytes,
             unknown_target_count: capacity.unknown_target_count,

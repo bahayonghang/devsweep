@@ -21,7 +21,8 @@ use gpui_platform::application;
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SystemParametersInfoW,
 };
 
 use crate::{
@@ -91,6 +92,38 @@ fn windows_high_contrast_on() -> bool {
     queried.is_ok() && contrast.dwFlags.contains(HCF_HIGHCONTRASTON)
 }
 
+/// Conservative static fallback: failed or unsupported OS queries disable
+/// active scan animations instead of risking unwanted motion.
+fn client_area_animation_from_query(queried: Option<bool>) -> bool {
+    queried.unwrap_or(false)
+}
+
+fn system_client_area_animation() -> bool {
+    #[cfg(windows)]
+    {
+        windows_client_area_animation_on()
+    }
+    #[cfg(not(windows))]
+    {
+        client_area_animation_from_query(None)
+    }
+}
+
+#[cfg(windows)]
+fn windows_client_area_animation_on() -> bool {
+    let mut enabled: i32 = 0;
+    // SPI_GETCLIENTAREAANIMATION only. Do not mutate system settings or pass update flags.
+    let queried = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut enabled).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default(),
+        )
+    };
+    client_area_animation_from_query(queried.ok().map(|()| enabled != 0))
+}
+
 /// System preferences that pick the colour group and the paper opacity. The
 /// window itself is always opaque: the application paints the field, and no
 /// system backdrop is requested (`desktop-gpui/DESIGN.md`, "Window").
@@ -101,11 +134,14 @@ struct WindowMaterial {
     system_dark: bool,
     /// Windows "Transparency effects" is off: paper is painted opaque.
     reduce_transparency: bool,
+    /// Windows `SPI_GETCLIENTAREAANIMATION`; defaults to `false` (conservative fallback).
+    client_area_animation: bool,
 }
 
 impl WindowMaterial {
     fn read_preferences(&mut self) {
         self.high_contrast = system_high_contrast();
+        self.client_area_animation = system_client_area_animation();
         #[cfg(windows)]
         {
             // A failed query keeps the translucent paper: the field under it
@@ -219,6 +255,7 @@ pub struct ShellView {
     analyze_expiry: Option<(std::time::Instant, gpui::Task<()>)>,
     paging: paging::Paging,
     support: page_support::Support,
+    was_clean_scanning: bool,
 }
 
 /// Route a resolved mode action to the session.
@@ -1435,6 +1472,27 @@ impl ShellView {
                 .into_any_element()
         })
         .collect()
+    }
+
+    /// Evaluates the full active Clean scan motion gate for the current frame.
+    fn clean_scan_motion_allowed(&self, window: &Window) -> bool {
+        let shell = self.session.shell();
+        #[cfg(windows)]
+        let window_visible = crate::tray::main_visible(window);
+        #[cfg(not(windows))]
+        let window_visible = true;
+        crate::shell::active_scan_motion_allowed(crate::shell::ScanMotionInput {
+            scanning: self.session.clean_workbench().phase() == CleanPhase::Scanning,
+            clean_page_visible: shell.surface() == Surface::Mode
+                && shell.mode() == Mode::Clean
+                && !self.session.clean_ai().open(),
+            window_visible,
+            window_minimized: false,
+            window_active: window.is_window_active(),
+            high_contrast: self.material.high_contrast,
+            motion: self.session.motion(),
+            system_animation_enabled: self.material.client_area_animation,
+        })
     }
 
     /// The page body for the active surface.
@@ -2917,6 +2975,7 @@ pub fn run(session: Session) {
                             analyze_expiry: None,
                             paging: Default::default(),
                             support: page_support::Support::new(cx),
+                            was_clean_scanning: false,
                         });
                         let closing_view = view.downgrade();
                         window.on_window_should_close(cx, move |window, cx| {
@@ -2940,6 +2999,16 @@ pub fn run(session: Session) {
                             cx.observe_window_appearance(window, |this, _, cx| {
                                 this.material.read_preferences();
                                 cx.notify();
+                            })
+                            .detach();
+                            cx.observe_window_activation(window, |this, _, cx| {
+                                if this.session.clean_workbench().phase() == CleanPhase::Scanning
+                                    && this.session.shell().surface() == Surface::Mode
+                                    && this.session.shell().mode() == Mode::Clean
+                                    && !this.session.clean_ai().open()
+                                {
+                                    cx.notify();
+                                }
                             })
                             .detach();
                             cx.on_focus_lost(window, |this, window, cx| {
@@ -3014,6 +3083,7 @@ mod tests {
     #[test]
     fn system_preferences_pick_the_paper_opacity_and_the_contrast_palette() {
         let mut material = WindowMaterial::default();
+        assert!(!material.client_area_animation);
         assert_eq!(material.theme(DesktopTheme::Light), ui::LIGHT);
         assert!(material.theme(DesktopTheme::Light).sheet.alpha < 1.0);
         material.reduce_transparency = true;
@@ -3023,6 +3093,13 @@ mod tests {
         assert_eq!(solid.field_start, ui::DARK.field_start);
         material.high_contrast = true;
         assert_eq!(material.theme(DesktopTheme::Light), ui::HIGH_CONTRAST);
+    }
+
+    #[test]
+    fn client_area_animation_query_falls_back_statically_on_failure() {
+        assert!(!client_area_animation_from_query(None));
+        assert!(!client_area_animation_from_query(Some(false)));
+        assert!(client_area_animation_from_query(Some(true)));
     }
 
     /// The window is opaque and no platform backdrop is requested: the field
@@ -4444,7 +4521,34 @@ mod tests {
                 assert!(status.contains(phase) && status.contains('3'), "{status}");
                 assert!(!status.contains('%'));
                 assert!(session.clean_workbench().rows().is_empty());
+                assert!(
+                    session
+                        .clean_workbench()
+                        .live_preview()
+                        .unwrap()
+                        .project_groups
+                        .iter()
+                        .flat_map(|g| &g.items)
+                        .any(|item| item
+                            .path
+                            .as_deref()
+                            .is_some_and(|p| p.contains("workspaceworkspace")))
+                );
             }
+            assert!(session.install_clean_review_fixture(&format!("{locale}:scanning-empty")));
+            let empty_status = clean_phase_line(&session).unwrap();
+            assert!(empty_status.contains(projects) && empty_status.contains('0'));
+            assert!(session.clean_workbench().live_preview().is_none());
+            assert!(session.clean_workbench().rows().is_empty());
+
+            assert!(session.install_clean_review_fixture(&format!("{locale}:scanning-canceling")));
+            let cancel_status = clean_phase_line(&session).unwrap();
+            assert!(session.clean_workbench().scan_cancel_requested());
+            assert!(
+                cancel_status.contains(copy::clean_scan_canceling(session.locale())),
+                "{cancel_status}"
+            );
+            assert!(session.clean_workbench().rows().is_empty());
         }
     }
 
