@@ -157,7 +157,10 @@ impl ShellView {
         page = page.children(self.clean_context_banners(t, cx));
         let body = match phase {
             CleanPhase::Landing => unreachable!("setup has its own scroll frame"),
-            CleanPhase::Scanning => self.clean_scanning_view(t, cx),
+            CleanPhase::Scanning => {
+                let animated = self.clean_scan_motion_allowed(window);
+                self.clean_scanning_view(t, animated, cx)
+            }
             CleanPhase::Cleaning => self.clean_progress(t, cx),
             CleanPhase::Found if self.session.clean_workbench().reviewing() => {
                 self.clean_rows_card(t, row_height, wide, cx)
@@ -646,7 +649,12 @@ impl ShellView {
             .into_any_element()
     }
 
-    fn clean_scanning_view(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn clean_scanning_view(
+        &self,
+        t: &Theme,
+        animated: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         use crate::clean_workbench::{CleanScanStage, CleanScanStageStatus};
         use devsweep_core::model::RiskLevel;
 
@@ -773,7 +781,7 @@ impl ShellView {
                             .min_w(rems(12.0))
                             .items_center()
                             .gap(ui::SPACE_1)
-                            .child(ui::dot(accent))
+                            .child(ui::scan_phase_dot(t, accent, animated))
                             .child(
                                 div()
                                     .flex_1()
@@ -787,6 +795,7 @@ impl ShellView {
                     )
                     .child(cancel_button),
             )
+            .child(ui::scan_progress_bar(t, accent, animated))
             .when(workbench.global_omitted(), |card| {
                 card.child(ui::banner(
                     t,
