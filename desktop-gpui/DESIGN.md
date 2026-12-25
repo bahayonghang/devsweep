@@ -795,9 +795,14 @@ product keeps one named weight per role.
   high contrast is off, and effective motion is enabled (`DesktopMotion::System`
   with system animation enabled). Any single false condition immediately mounts
   the static variant with a distinct element ID and zero animation frame
-  requests while live preview keeps updating. Downloads incremental preview
-  remains tracked separately (`#59`). Preserve all four material regimes (light,
-  dark, solid paper, high contrast).
+  requests while live preview keeps updating. Wide windows (`>= 60rem`) place a
+  read-only stage and ecosystem summary well beside the preview list; narrow
+  windows stack them in one column. While scanning has items, a fixed
+  `Back to top` control stays above the scroll viewport and new snapshots keep
+  manual scroll offsets until invoked; leaving scanning resets scroll and
+  restores shell focus when unfocused. All four Clean scopes share the live
+  read-only preview pipeline, including Downloads incremental previews.
+  Preserve all four material regimes (light, dark, solid paper, high contrast).
 
 ### Clean report and receipts
 

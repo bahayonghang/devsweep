@@ -280,7 +280,12 @@ immediately mounts the static element variant under a distinct `ElementId` with
 zero animation frame requests and without blocking live preview updates.
 `observe_window_activation` calls `cx.notify()` only while Clean is actively
 scanning on its visible page, leaving idle and other pages untouched.
-Downloads incremental preview remains tracked separately (`#59`).
+All four Clean scopes (including Downloads incremental preview) share the
+coalesced read-only preview pipeline. On the 2026-12-25 Windows `120` DPI
+(`125%`) host run, `SPI_GETCLIENTAREAANIMATION` was `0`, so active scanning
+rendered the static fallback bar in native screenshots; Release ETW
+`Microsoft-Windows-DXGI` (`zh:scanned:100`, 5s warm-up + 60s foreground idle
+after 4 pre-window `Present` events) recorded `0` `Present` events.
 
 On transparent interactive surfaces draw keyboard focus with an inset ring.
 A zero-blur outer shadow paints through an unfilled tab and can obscure its
