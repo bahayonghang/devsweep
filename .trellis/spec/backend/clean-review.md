@@ -155,14 +155,7 @@ preview snapshot; view code only projects that state.
   unspaced Unicode path. `scanning-global` enters global discovery without a
   new snapshot after observing those three project targets. `scanning-canceling`
   marks cancellation requested on the same read-only preview scene and disables
-  duplicate cancel clicks. On the 2026-12-25 Windows 125% DPI (`120`) host run,
-  native UIA reported `checkboxes=0` across all scanning scenes (`zh:scanning`,
-  `en:scanning`, `zh:scanning-empty`, `zh:scanning-global`, `zh:scanning-canceling`),
-  and Release ETW `Microsoft-Windows-DXGI` (`zh:scanned:100`, 5s warm-up + 60s
-  foreground idle window after 4 pre-window `Present` events) recorded 0
-  `Present` events; 150% DPI, OS animations ON (`SPI_GETCLIENTAREAANIMATION=1`),
-  dark mode screenshots, mid-scroll narrow long-path wrapping, in-window Tab
-  traversal, and minimize-to-restore idle ETW were not measured on that host.
+  duplicate cancel clicks.
   `occupancy` shows 400 MiB shared by two projects. Project `b` has a 10 MiB
   incomplete parent with a 100 MiB child, so it ranks above project `a`
   (50 MiB). Only the two test caches are selectable, totaling 150 MiB.
@@ -176,6 +169,28 @@ preview snapshot; view code only projects that state.
   plan, never creates a usable digest, and disables scans, execution and navigation
   into host-reading modes, History or AI surfaces. Synthetic results are labeled
   and never persisted as audit. The previewed fixture is not a valid live preview.
+- On the 2026-12-25 Windows native review run (`125%` DPI `120`, plus `150%` DPI
+  `144` on the `scanning` scenes), native UIA verified populated AccessKit
+  subtrees (`22`–`29` nodes), `checkboxes=0`, zero `\u{200b}` leaks in
+  accessible names, and zero horizontal overflow across `en`/`zh` `scanning`,
+  `scanning-empty`, `scanning-global`, and `scanning-canceling` (including
+  disabled `clean-cancel-scanning` labelled `Canceling…` / `正在取消…`).
+  Screenshots verified before-vs-after improvements against baseline `7be01bdd`
+  (`en`/`zh` `scanning` and `scanning-global`; `scanning-empty` and
+  `scanning-canceling` have no standalone state in `7be01bdd` and were compared
+  against its `scanning` flow), covering light and dark themes, `1240x820` and
+  `720x560` windows, `100%/110%/125%` text scales, and mid-scroll narrow
+  `720x560` at `125%` text scale 3-line wrapping of the long unspaced Unicode
+  path at both `125%` and `150%` DPI. Real in-window `Tab`/`Shift+Tab`/`Enter`/
+  `Space` traversal on `zh:scanning` (`1240x820` and `720x560` at `125%` text
+  scale) reached `clean-preview-back-to-top` and `clean-cancel-scanning`, and
+  both UIA Invoke (`125%` and `150%` DPI) and focused `Enter`/`Space` reset
+  scroll to top with zero selection or execution on unfocused shell
+  `Space`/`Enter`. See [Desktop Runtime](./desktop-runtime.md) for the matching
+  material, `SPI_GETCLIENTAREAANIMATION`, and Release DXGI ETW idle records and
+  remaining unmeasured host items (including `150%` DPI captures for
+  `scanning-empty`/`scanning-global`/`scanning-canceling`, `en` keyboard runs,
+  and live `SPI_GETCLIENTAREAANIMATION=1` motion verification).
 - The separate ignored Windows test `native_project_clean_receipt` accepts
   `DEVSWEEP_CLEAN_RECEIPT=en:light:100:review:0` (language `en|zh`, theme
   `light|dark`, scale `100|110|125`, state `overview|review|hold`, expected

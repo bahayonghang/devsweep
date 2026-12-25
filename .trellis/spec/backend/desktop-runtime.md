@@ -281,11 +281,30 @@ zero animation frame requests and without blocking live preview updates.
 `observe_window_activation` calls `cx.notify()` only while Clean is actively
 scanning on its visible page, leaving idle and other pages untouched.
 All four Clean scopes (including Downloads incremental preview) share the
-coalesced read-only preview pipeline. On the 2026-12-25 Windows `120` DPI
-(`125%`) host run, `SPI_GETCLIENTAREAANIMATION` was `0`, so active scanning
-rendered the static fallback bar in native screenshots; Release ETW
-`Microsoft-Windows-DXGI` (`zh:scanned:100`, 5s warm-up + 60s foreground idle
-after 4 pre-window `Present` events) recorded `0` `Present` events.
+coalesced read-only preview pipeline. On the 2026-12-25 Windows dual-monitor
+run (`120` DPI / `125%` and `144` DPI / `150%`), host
+`SPI_GETCLIENTAREAANIMATION` was `0`, so active scanning rendered the static
+fallback bar across native screenshots (light, dark, and debug
+`DEVSWEEP_PREVIEW_MATERIAL=solid|high-contrast` without mutating Windows OS
+settings). On Release `DEVSWEEP_CLEAN_REVIEW_FIXTURE` ETW
+`Microsoft-Windows-DXGI` runs (`5s` warm-up + `60s` window after confirming
+pre-window `Present` events on the target PID), true foreground unobstructed
+idle (`start_foreground_match=true`, `end_foreground_match=true`) recorded `0`
+`Present` events on `zh:scanned:100` (`125%` DPI, `pre=2`); visible
+non-minimized non-foreground runs on the secondary/interactive desktop also
+recorded `0` `Present` events on `zh:canceled:100` (execution-canceled fixture,
+`150%` DPI, `pre=15`), `zh:scanned:100` after switching to the Clean review
+sub-view (`125%` DPI, `pre=3`), and `zh:scanned:100` after minimize-to-restore
+(`150%` DPI, `pre=129`), while interactive-desktop attempts with pointer/focus
+disturbance were excluded. Active-scan motion gating across all eight vetoes
+is verified by headless unit tests (`active_scan_motion_allowed`), whereas the
+following remain unmeasured natively on this host: live animated sweep/pulse
+rendering under `SPI_GETCLIENTAREAANIMATION=1`, live Settings `System` vs
+`Reduced` motion switching, real OS transparency-off and Windows Contrast Theme
+in Release builds, true active-foreground Release ETW idle for post-scan-cancel
+(`CleanPhase::Failed`), top-level tab switches, and minimize-to-restore, and
+live ETW active-animation stop-frame transitions on minimize, hide to tray,
+unfocus, and tab switch.
 
 On transparent interactive surfaces draw keyboard focus with an inset ring.
 A zero-blur outer shadow paints through an unfilled tab and can obscure its
