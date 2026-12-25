@@ -281,34 +281,61 @@ zero animation frame requests and without blocking live preview updates.
 `observe_window_activation` calls `cx.notify()` only while Clean is actively
 scanning on its visible page, leaving idle and other pages untouched.
 All four Clean scopes (including Downloads incremental preview) share the
-coalesced read-only preview pipeline. On the 2026-12-25 Windows dual-monitor
-run (`120` DPI / `125%` and `144` DPI / `150%`), host
-`SPI_GETCLIENTAREAANIMATION` was `0`, so active scanning rendered the static
-fallback bar across native screenshots (light, dark, and debug
-`DEVSWEEP_PREVIEW_MATERIAL=solid|high-contrast` without mutating Windows OS
-settings). On Release `DEVSWEEP_CLEAN_REVIEW_FIXTURE` ETW
-`Microsoft-Windows-DXGI` runs (`5s` warm-up + `60s` window after confirming
-pre-window `Present` events on the target PID), true foreground unobstructed
-idle (`start_foreground_match=true`, `end_foreground_match=true`) recorded `0`
-`Present` events on `zh:scanned:100` (`125%` DPI, `pre=2`); visible
-non-minimized non-foreground runs on the secondary/interactive desktop also
-recorded `0` `Present` events on `zh:canceled:100` (execution-canceled fixture,
-`150%` DPI, `pre=15`), `zh:scanned:100` after switching to the Clean review
-sub-view (`125%` DPI, `pre=3`), and `zh:scanned:100` after minimize-to-restore
-(`150%` DPI, `pre=129`), while interactive-desktop attempts with pointer/focus
-disturbance were excluded. Active-scan motion gating across all eight vetoes
-is verified by headless unit tests (`active_scan_motion_allowed`), whereas the
-following remain unmeasured natively on this host: live animated sweep/pulse
-rendering under `SPI_GETCLIENTAREAANIMATION=1`, live Settings `System` vs
-`Reduced` motion switching, real OS transparency-off and Windows Contrast Theme
-in Release builds, true active-foreground Release ETW idle for post-scan-cancel
-(`CleanPhase::Failed`), top-level tab switches, and minimize-to-restore, and
-live ETW active-animation stop-frame transitions on minimize, hide to tray,
-unfocus, and tab switch.
+coalesced read-only preview pipeline, and headless unit tests cover all eight
+`active_scan_motion_allowed` veto branches.
 
 On transparent interactive surfaces draw keyboard focus with an inset ring.
 A zero-blur outer shadow paints through an unfilled tab and can obscure its
 icon. Verify with one tab selected and another focused in the native window.
+
+On the 2026-12-25 Windows Release native verification (`125%` DPI `120` on the
+primary monitor, using synthetic fixtures and isolated local appdata with every
+temporarily toggled OS setting restored to host baseline after each run):
+
+- **Real OS materials**: `EnableTransparency=0` on `zh:scanning:100` rendered
+  opaque dark and light surfaces (`29` UIA nodes, `checkboxes=0`). Windows High
+  Contrast (`SPI_SETHIGHCONTRAST`, `zh:scanning:100` and
+  `zh:scanning-canceling:100`, `29` UIA nodes, `checkboxes=0`) overrode the
+  saved theme and independently vetoed active scan animation under
+  `SPI_GETCLIENTAREAANIMATION=1` (`0` DXGI `Present` events over `8s`, static
+  6-segment bar; separate target-PID hit probe confirmed `2` pre-window
+  `Present` events).
+- **Live scan motion and Settings toggle**: Under `SPI_GETCLIENTAREAANIMATION=1`,
+  active foreground scanning (`DEVSWEEP_CLEAN_REVIEW_FIXTURE=zh:scanning:100`)
+  rendered the sweeping capsule progress bar and breathing phase-dot halo
+  (`1026` `Present` events over `3s`, pixel diffs confined to the progress/dot
+  band, zero layout shift). Toggling `SPI_SETCLIENTAREAANIMATION` (`1 -> 0 -> 1`)
+  dropped frames immediately upon `WM_SETTINGCHANGE` delivery to the window
+  (`867` over `2.5s` -> `0` over `6s` -> `867` over `2.5s`; OS-wide
+  `SPIF_SENDCHANGE` broadcast showed ~`5–6s` desktop broadcast lag before
+  dropping to `0/s` across consecutive seconds and rendering the static
+  6-segment bar). Isolated Release Settings screenshots verified the bilingual
+  `Motion` (`System` / `Reduced`) copy, and live interactive Settings clicks
+  (`settings-motion-reduced` -> `settings-save` -> `settings-motion-system` ->
+  `settings-save`, verifying persisted `"motion"` `"reduced"` / `"system"`)
+  under `SPI_GETCLIENTAREAANIMATION=1` dropped active-scan `Present` events
+  `2175` (`2s`) -> `0` (`3s`, scan still active) -> `2058` (`2s`).
+- **True-foreground Release DXGI ETW idle budget (`5s` warm-up + `60s`
+  unobstructed foreground window under host baseline
+  `SPI_GETCLIENTAREAANIMATION=0`, after confirming pre-window `Present` events
+  on the target PID, `start_foreground_match=true`, `end_foreground_match=true`,
+  `visible=true`, `minimized=false`)**: recorded `0` `Present` events (`<= 1`
+  budget) across scan finished (`DEVSWEEP_CLEAN_REVIEW_FIXTURE=zh:scanned:100`,
+  `pre=2`, `warmup=1`), scan canceled (`CleanPhase::Failed` via an isolated
+  synthetic project scan canceled mid-flight, settled canceled screen confirmed
+  by screenshot, `pre=4`, `warmup=1`), top-level tab switch (`Clean -> Optimize`
+  in an isolated session, `pre=3`, `warmup=1`), and minimize-to-restore
+  (`DEVSWEEP_CLEAN_REVIEW_FIXTURE=zh:scanned:100`, `pre=4`, `warmup=1`, `0`
+  focus drops and `0` pointer moves).
+- **Active-animation stop-frame ETW under `SPI_GETCLIENTAREAANIMATION=1`
+  (Release build, separated from foreground idle)**: verified immediate
+  frame-request cessation across minimize (`998` over `3s` -> `0` over `12s`,
+  `IsIconic=true`), hide to tray (`CloseBehavior::StayInTray` during an active
+  isolated scan, `1751` over `2.5s` -> `0` over `10s`, `IsWindowVisible=false`,
+  process alive), top-level tab switch (`Clean -> Optimize` during an active
+  isolated scan, `2682` over `2.5s` -> `0` over `10s`, foreground), and unfocus
+  (`Shell_TrayWnd` focused with pointer parked outside the window, `867` over
+  `2.5s` -> `0` over `10s`, resuming `870` over `2.5s` on refocus).
 
 ## Optimize batch review
 
