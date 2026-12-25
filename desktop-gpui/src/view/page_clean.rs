@@ -157,7 +157,8 @@ impl ShellView {
         page = page.children(self.clean_context_banners(t, cx));
         let body = match phase {
             CleanPhase::Landing => unreachable!("setup has its own scroll frame"),
-            CleanPhase::Scanning | CleanPhase::Cleaning => self.clean_progress(t, cx),
+            CleanPhase::Scanning => self.clean_scanning_view(t, cx),
+            CleanPhase::Cleaning => self.clean_progress(t, cx),
             CleanPhase::Found if self.session.clean_workbench().reviewing() => {
                 self.clean_rows_card(t, row_height, wide, cx)
             }
@@ -642,6 +643,497 @@ impl ShellView {
                         ),
                     ),
             )
+            .into_any_element()
+    }
+
+    fn clean_scanning_view(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use crate::clean_workbench::{CleanScanStage, CleanScanStageStatus};
+        use devsweep_core::model::RiskLevel;
+
+        let locale = self.session.locale();
+        let workbench = self.session.clean_workbench();
+        let canceling = workbench.scan_cancel_requested();
+        let title = workbench.scan_progress_label(locale);
+        let live = workbench.live_preview();
+        let found = workbench.found_so_far();
+        let has_items = live.is_some_and(|preview| preview.total_count > 0);
+        let stages = workbench.scan_stages();
+        let active_stage_label = stages
+            .iter()
+            .find(|entry| {
+                matches!(
+                    entry.status,
+                    CleanScanStageStatus::Active | CleanScanStageStatus::Canceling
+                )
+            })
+            .map(|entry| {
+                let key = match entry.stage {
+                    CleanScanStage::Projects => "projects",
+                    CleanScanStage::Global => "global",
+                    CleanScanStage::Downloads => "downloads",
+                };
+                copy::clean_scan_stage_name(locale, key)
+            })
+            .unwrap_or_else(|| copy::clean_scope_project(locale));
+
+        let (verified_val, verified_detail) = match live {
+            Some(preview) => preview.verified_metric(locale),
+            None => (
+                "—".to_string(),
+                copy::pick(locale, "Awaiting discoveries", "等待发现目标").to_string(),
+            ),
+        };
+        let (partial_val, partial_detail) = match live {
+            Some(preview) => preview.partial_unknown_metric(locale),
+            None => (
+                "—".to_string(),
+                copy::pick(locale, "Awaiting discoveries", "等待发现目标").to_string(),
+            ),
+        };
+        let found_val = found.to_string();
+        let found_detail = if found == 0 {
+            copy::pick(locale, "Awaiting discoveries", "等待发现目标")
+        } else {
+            active_stage_label
+        };
+
+        let metric_well = |id: &'static str, label: &'static str, value: String, detail: String| {
+            let accessible = format!("{label}: {value} · {detail}");
+            div()
+                .id(id)
+                .accessibility_id(id)
+                .role(gpui::Role::Status)
+                .aria_label(accessible)
+                .flex_1()
+                .min_w(rems(9.5))
+                .p(ui::SPACE_2)
+                .rounded(ui::RADIUS_WELL)
+                .bg(t.well.color())
+                .when(t.high_contrast, |d| d.border_1().border_color(rgb(t.ink)))
+                .flex()
+                .flex_col()
+                .gap(ui::SPACE_1)
+                .child(ui::eyebrow(t, label))
+                .child(
+                    div()
+                        .text_size(ui::TYPE_TITLE)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_features(ui::tabular_numerals())
+                        .text_color(rgb(t.ink))
+                        .child(value),
+                )
+                .child(ui::muted(t, detail).text_size(ui::TYPE_META))
+        };
+
+        let cancel_button = if canceling {
+            ui::icon_button(
+                t,
+                "clean-cancel-scanning",
+                "stop",
+                copy::clean_scan_canceling_action(locale),
+                ButtonKind::Disabled,
+            )
+            .accessibility_id("clean-cancel-scanning")
+            .aria_label(title.clone())
+        } else {
+            ui::icon_button(
+                t,
+                "clean-cancel-scanning",
+                "stop",
+                copy::clean_cancel_action(locale),
+                ButtonKind::Secondary,
+            )
+            .accessibility_id("clean-cancel-scanning")
+            .on_click(cx.listener(|this, _, _, cx| this.clean_cancel(cx)))
+            .on_a11y_action(
+                gpui::AccessibleAction::Click,
+                on_view_a11y(cx, |this, cx| this.clean_cancel(cx)),
+            )
+        };
+
+        let accent = if canceling { t.warning } else { t.input };
+        let status_card = ui::paper(t)
+            .id("clean-progress")
+            .role(gpui::Role::Status)
+            .aria_label(SharedString::from(title.clone()))
+            .gap(ui::SPACE_3)
+            .p(ui::SPACE_4)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(ui::SPACE_2)
+                    .child(ui::icon_tile(t, "search", accent))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w(rems(12.0))
+                            .items_center()
+                            .gap(ui::SPACE_1)
+                            .child(ui::dot(accent))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(ui::TYPE_TITLE)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_features(ui::tabular_numerals())
+                                    .text_color(rgb(t.ink))
+                                    .child(title),
+                            ),
+                    )
+                    .child(cancel_button),
+            )
+            .when(workbench.global_omitted(), |card| {
+                card.child(ui::banner(
+                    t,
+                    Tone::Warning,
+                    copy::clean_global_omitted(locale),
+                ))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(ui::SPACE_2)
+                    .child(metric_well(
+                        "clean-scan-metric-found",
+                        copy::clean_scan_metric_found(locale),
+                        found_val,
+                        found_detail.to_string(),
+                    ))
+                    .child(metric_well(
+                        "clean-scan-metric-verified",
+                        copy::clean_scan_metric_verified(locale),
+                        verified_val,
+                        verified_detail,
+                    ))
+                    .child(metric_well(
+                        "clean-scan-metric-partial",
+                        copy::clean_scan_metric_partial_unknown(locale),
+                        partial_val,
+                        partial_detail,
+                    )),
+            );
+
+        let stage_key = |stage: CleanScanStage| match stage {
+            CleanScanStage::Projects => "projects",
+            CleanScanStage::Global => "global",
+            CleanScanStage::Downloads => "downloads",
+        };
+        let status_key = |status: CleanScanStageStatus| match status {
+            CleanScanStageStatus::Pending => "pending",
+            CleanScanStageStatus::Active => "active",
+            CleanScanStageStatus::Completed => "completed",
+            CleanScanStageStatus::Canceling => "canceling",
+        };
+        let status_tone = |status: CleanScanStageStatus| match status {
+            CleanScanStageStatus::Completed => Tone::Success,
+            CleanScanStageStatus::Active => Tone::Accent,
+            CleanScanStageStatus::Canceling => Tone::Warning,
+            CleanScanStageStatus::Pending => Tone::Neutral,
+        };
+
+        let mut preview_card = ui::paper(t)
+            .id("clean-live-preview")
+            .accessibility_id("clean-live-preview")
+            .role(gpui::Role::Region)
+            .aria_label(copy::clean_scan_preview_banner(locale))
+            .gap(ui::SPACE_3)
+            .p(ui::SPACE_4)
+            .child(ui::banner(
+                t,
+                Tone::Info,
+                copy::clean_scan_preview_banner(locale),
+            ));
+
+        if !has_items {
+            let roots = self.session.shell().scan_roots();
+            let checklist = div()
+                .flex()
+                .flex_col()
+                .gap(ui::SPACE_2)
+                .child(ui::card_header(t, copy::clean_scan_scope_heading(locale)))
+                .children(stages.iter().map(|entry| {
+                    let s_key = stage_key(entry.stage);
+                    let st_key = status_key(entry.status);
+                    let mut row = div()
+                        .flex()
+                        .flex_col()
+                        .gap(ui::SPACE_1)
+                        .p(ui::SPACE_2)
+                        .rounded(ui::RADIUS_WELL)
+                        .bg(t.well.color())
+                        .when(t.high_contrast, |d| d.border_1().border_color(rgb(t.ink)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(ui::SPACE_1)
+                                .child(
+                                    div()
+                                        .text_size(ui::TYPE_BODY)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(t.ink))
+                                        .child(copy::clean_scan_stage_name(locale, s_key)),
+                                )
+                                .child(ui::badge(
+                                    t,
+                                    copy::clean_scan_stage_status(locale, st_key),
+                                    status_tone(entry.status),
+                                )),
+                        );
+                    row = match entry.stage {
+                        CleanScanStage::Projects => row.children(roots.iter().map(|root| {
+                            ui::muted(t, review::readable(&ui::display_path_text(root)))
+                                .text_size(ui::TYPE_META)
+                        })),
+                        CleanScanStage::Global => row.child(
+                            ui::muted(t, copy::clean_scope_detail(locale, "global"))
+                                .text_size(ui::TYPE_META),
+                        ),
+                        CleanScanStage::Downloads => row.child(
+                            ui::muted(t, copy::clean_scope_detail(locale, "downloads"))
+                                .text_size(ui::TYPE_META),
+                        ),
+                    };
+                    row
+                }));
+            preview_card = preview_card.child(checklist);
+        } else if let Some(preview) = live {
+            let stage_strip = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(ui::SPACE_1)
+                .children(stages.iter().map(|entry| {
+                    let s_key = stage_key(entry.stage);
+                    let st_key = status_key(entry.status);
+                    ui::badge(
+                        t,
+                        format!(
+                            "{} · {}",
+                            copy::clean_scan_stage_name(locale, s_key),
+                            copy::clean_scan_stage_status(locale, st_key)
+                        ),
+                        status_tone(entry.status),
+                    )
+                }));
+            preview_card = preview_card.child(stage_strip);
+            if let Some(shared) = preview.shared {
+                preview_card = preview_card.child(ui::muted(
+                    t,
+                    format!(
+                        "{} · {}",
+                        copy::clean_scan_shared_preview(locale),
+                        shared.label(locale)
+                    ),
+                ));
+            }
+            if let Some(unresolved) = preview.unresolved {
+                preview_card = preview_card.child(ui::muted(
+                    t,
+                    format!(
+                        "{} · {}",
+                        copy::clean_scan_unattributed_preview(locale),
+                        unresolved.label(locale)
+                    ),
+                ));
+            }
+
+            let preview_row = |item: &crate::clean_workbench::CleanPreviewItem| {
+                let raw_path = item.path.as_deref().unwrap_or(item.rule_id.as_str());
+                let path_text = ui::display_path_text(raw_path);
+                let size_text = copy::clean_capacity(locale, item.bytes, !item.size_complete);
+                let risk_label = match item.risk {
+                    RiskLevel::Low => copy::pick(locale, "Low risk", "低风险"),
+                    RiskLevel::Medium => copy::pick(locale, "Medium risk", "中风险"),
+                    RiskLevel::High => copy::pick(locale, "High risk", "高风险"),
+                    RiskLevel::Dangerous => copy::pick(locale, "Dangerous", "危险"),
+                };
+                let accessible = format!(
+                    "{path_text} · {size_text} · {} · {} · {risk_label}{}",
+                    item.rule_id,
+                    item.confidence(locale),
+                    if item.inspect_only {
+                        format!(" · {}", copy::clean_row_inspect_only(locale))
+                    } else {
+                        String::new()
+                    }
+                );
+                let occupancy = item.occupancy_label(locale);
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "clean-preview-row-{}",
+                        item.id
+                    ))))
+                    .accessibility_id(SharedString::from(format!("clean-preview-row-{}", item.id)))
+                    .role(gpui::Role::ListItem)
+                    .aria_label(accessible)
+                    .flex()
+                    .flex_col()
+                    .gap(ui::SPACE_1)
+                    .p(ui::SPACE_2)
+                    .rounded(ui::RADIUS_ITEM)
+                    .bg(t.well.color())
+                    .when(t.high_contrast, |d| d.border_1().border_color(rgb(t.ink)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .justify_between()
+                            .items_start()
+                            .gap(ui::SPACE_1)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(rems(10.0))
+                                    .text_size(ui::TYPE_BODY)
+                                    .text_color(rgb(t.ink))
+                                    .child(review::readable(&path_text)),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(ui::TYPE_BODY)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_features(ui::tabular_numerals())
+                                    .text_color(rgb(t.ink))
+                                    .child(size_text),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(ui::SPACE_1)
+                            .child(
+                                ui::muted(
+                                    t,
+                                    format!(
+                                        "{} · {} · {risk_label}",
+                                        item.rule_id,
+                                        item.confidence(locale)
+                                    ),
+                                )
+                                .text_size(ui::TYPE_META),
+                            )
+                            .when(item.inspect_only, |meta| {
+                                meta.child(ui::badge(
+                                    t,
+                                    copy::clean_row_inspect_only(locale),
+                                    Tone::Neutral,
+                                ))
+                            })
+                            .when_some(occupancy, |meta, note| {
+                                meta.child(ui::badge(t, note, Tone::Warning))
+                            }),
+                    )
+            };
+
+            let mut list = div()
+                .id("clean-preview-list")
+                .role(gpui::Role::List)
+                .aria_label(copy::clean_scan_preview_banner(locale))
+                .flex()
+                .flex_col()
+                .gap(ui::SPACE_3);
+            for group in &preview.project_groups {
+                let header_label = preview.project_exclusive_label(group.exclusive, locale);
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(ui::SPACE_1)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .justify_between()
+                                .gap(ui::SPACE_1)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(rems(10.0))
+                                        .text_size(ui::TYPE_BODY)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(t.ink))
+                                        .child(review::readable(&ui::display_path_text(
+                                            &group.root,
+                                        ))),
+                                )
+                                .child(
+                                    ui::muted(t, header_label)
+                                        .text_size(ui::TYPE_META)
+                                        .font_features(ui::tabular_numerals()),
+                                ),
+                        )
+                        .children(group.items.iter().map(preview_row)),
+                );
+            }
+            for group in &preview.global_groups {
+                let header_label = group.capacity.label(locale);
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(ui::SPACE_1)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .justify_between()
+                                .gap(ui::SPACE_1)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(rems(10.0))
+                                        .text_size(ui::TYPE_BODY)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(t.ink))
+                                        .child(group.title(locale)),
+                                )
+                                .child(
+                                    ui::muted(t, header_label)
+                                        .text_size(ui::TYPE_META)
+                                        .font_features(ui::tabular_numerals()),
+                                ),
+                        )
+                        .children(group.items.iter().map(preview_row)),
+                );
+            }
+            preview_card = preview_card.child(list);
+            if preview.overflow_count > 0 {
+                preview_card = preview_card.child(ui::muted(
+                    t,
+                    copy::clean_scan_overflow_note(
+                        locale,
+                        preview.shown_count,
+                        preview.total_count,
+                        preview.overflow_count,
+                    ),
+                ));
+            }
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(ui::SPACE_3)
+            .child(status_card)
+            .child(preview_card)
             .into_any_element()
     }
 

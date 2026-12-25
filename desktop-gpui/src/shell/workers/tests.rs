@@ -1363,3 +1363,131 @@ fn native_terminal_inventory_retry() {
     }));
     crate::view::run(session);
 }
+
+#[test]
+fn clean_scan_clears_stale_banners_preserves_phase_only_preview_and_isolates_slots() {
+    use devsweep_core::model::{
+        Ecosystem, Evidence, RiskLevel, ScanPreviewDisposition, ScanPreviewSnapshot,
+        ScanPreviewTarget, ScanPreviewTotals, Scope, TargetId, TargetKind,
+    };
+
+    let mut session = Session::unbacked();
+    let root = std::env::temp_dir().join("devsweep-t57-slot");
+    session.set_scan_roots(vec![root.display().to_string()]);
+    assert_eq!(session.shell().review(Mode::Clean), Review::StaleScanRoots);
+
+    let (_send, started) = hold(&mut session);
+    assert!(session.request_project_rows());
+    assert_eq!(session.shell().review(Mode::Clean), Review::Valid);
+    let (task_a, _cancel) = started.recv().unwrap();
+
+    // Populate slot with 1 project snapshot then two phase-only Global updates.
+    let targets: Vec<ScanPreviewTarget> = (0..3)
+        .map(|i| ScanPreviewTarget {
+            id: TargetId::new(format!("slot-{i}")),
+            scope: Scope::Project { root: root.clone() },
+            ecosystem: Ecosystem::Python,
+            kind: TargetKind::TestCache,
+            path: Some(root.join(format!("p-{i}/.pytest_cache"))),
+            estimated_bytes: 1024 * (i as u64 + 1),
+            size_complete: true,
+            sizing_warnings: Vec::new(),
+            last_modified: None,
+            risk: RiskLevel::Low,
+            disposition: ScanPreviewDisposition::Candidate,
+            evidence: vec![Evidence::RuleMatched {
+                rule_id: "python.pytest_cache".into(),
+            }],
+        })
+        .collect();
+    let snap = ScanPreviewSnapshot {
+        totals: ScanPreviewTotals {
+            target_count: targets.len() as u64,
+            verified_bytes: 6144,
+            partial_lower_bound_bytes: 0,
+            unknown_target_count: 0,
+        },
+        targets,
+    };
+    let old_slot = session.clean_progress_slot_for_test();
+    {
+        let mut guard = old_slot.lock().unwrap();
+        guard.observe_snapshot(devsweep_core::scan::ScanPhase::Projects, snap.clone());
+        guard.observe_phase(devsweep_core::scan::ScanPhase::Global);
+        guard.observe_phase(devsweep_core::scan::ScanPhase::Global);
+    }
+    assert!(session.drain_mail().applied >= 1);
+    assert_eq!(session.clean_workbench().found_so_far(), 3);
+    assert_eq!(
+        session
+            .clean_workbench()
+            .live_preview()
+            .expect("snapshot kept across partial:None")
+            .total_count,
+        3
+    );
+    assert!(
+        session
+            .clean_workbench()
+            .scan_progress_label(Locale::En)
+            .contains("Global")
+    );
+
+    // Cancel marks explicit canceling-waiting state without creating a report.
+    assert!(session.clean_request_cancel());
+    assert!(session.clean_workbench().scan_cancel_requested());
+    assert!(
+        session
+            .clean_workbench()
+            .scan_progress_label(Locale::En)
+            .contains("Cancellation requested")
+    );
+    assert!(session.clean_workbench().rows().is_empty());
+
+    // Finish scan A as canceled, start scan B after changing protections, and
+    // verify stale protection banner clears and old_slot cannot leak into B.
+    _send
+        .send(JobResult::Clean(MailEvent::CleanScan {
+            id: task_a.generation,
+            payload: CleanScanPayload {
+                rows: Vec::new(),
+                plan: None,
+                outcome: crate::clean_workbench::CleanScanOutcome::Canceled,
+                detail: None,
+            },
+        }))
+        .unwrap();
+    let _ = flush(&mut session);
+    assert_eq!(session.clean_workbench().phase(), CleanPhase::Failed);
+    assert_eq!(session.clean_outcome(), Some(CleanOutcomeNotice::Canceled));
+    assert!(session.clean_workbench().live_preview().is_none());
+
+    session.set_protections(vec![root.display().to_string()]);
+    assert_eq!(session.shell().review(Mode::Clean), Review::StaleProtection);
+    let (send_b, started_b) = hold(&mut session);
+    assert!(session.request_project_rows());
+    assert_eq!(session.shell().review(Mode::Clean), Review::Valid);
+    let (task_b, _cancel_b) = started_b.recv().unwrap();
+
+    // Late write into scan A's slot must not affect scan B.
+    old_slot
+        .lock()
+        .unwrap()
+        .observe_snapshot(devsweep_core::scan::ScanPhase::Global, snap);
+    let _ = session.drain_mail();
+    assert_eq!(session.clean_workbench().found_so_far(), 0);
+    assert!(session.clean_workbench().live_preview().is_none());
+
+    send_b
+        .send(JobResult::Clean(MailEvent::CleanScan {
+            id: task_b.generation,
+            payload: CleanScanPayload {
+                rows: Vec::new(),
+                plan: None,
+                outcome: crate::clean_workbench::CleanScanOutcome::Canceled,
+                detail: None,
+            },
+        }))
+        .unwrap();
+    let _ = flush(&mut session);
+}

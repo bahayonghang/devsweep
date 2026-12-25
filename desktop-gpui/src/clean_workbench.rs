@@ -11,7 +11,8 @@ use std::{collections::BTreeSet, collections::HashMap, path::Path, path::PathBuf
 
 mod projection;
 use projection::Footprints;
-pub(crate) use projection::Overview;
+pub use projection::{CleanLivePreview, CleanPreviewItem};
+pub(crate) use projection::{Overview, SCAN_PREVIEW_COALESCE};
 use std::cell::OnceCell;
 
 use devsweep_core::{
@@ -20,12 +21,12 @@ use devsweep_core::{
         ExecutionRequest, Executor, OutcomeStatus, TargetOutcome,
     },
     model::{
-        CleanupIntent, Ecosystem, ScanReport, Scope, TargetId, TargetKind, UntrustedPlan,
-        UntrustedTarget,
+        CleanupIntent, Ecosystem, ScanPreviewSnapshot, ScanReport, Scope, TargetId, TargetKind,
+        UntrustedPlan, UntrustedTarget,
     },
     plan::validate_plan,
     process::{CancelObserver as _, FlagCancelObserver},
-    scan::{ScanOptions, ScanPhase, ScanReportRunOutcome, Sweeper},
+    scan::{ScanOptions, ScanPhase, ScanReportRunOutcome, Sweeper, scan_preview_from_plan},
 };
 
 use crate::{
@@ -33,19 +34,101 @@ use crate::{
     shell::CleanOutcomeNotice,
 };
 
-/// Coalesced observation only. Core may publish a phase without a snapshot.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Effective stage entry derived from the accepted scan scope, never the tab label alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanScanStage {
+    Projects,
+    Global,
+    Downloads,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanScanStageStatus {
+    Pending,
+    Active,
+    Completed,
+    Canceling,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CleanScanStageEntry {
+    pub stage: CleanScanStage,
+    pub status: CleanScanStageStatus,
+}
+
+/// Coalesced observation slot. Phase updates (`partial: None`) and the latest
+/// validated `ScanPreviewSnapshot` merge separately so a phase transition never
+/// clears accumulated observations.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct CleanScanProgress {
     phase: Option<ScanPhase>,
     found: usize,
+    preview: Option<Arc<ScanPreviewSnapshot>>,
+    preview_seq: u64,
 }
 
+impl PartialEq for CleanScanProgress {
+    fn eq(&self, other: &Self) -> bool {
+        self.phase == other.phase
+            && self.found == other.found
+            && self.preview_seq == other.preview_seq
+            && self.preview.as_ref().map(Arc::as_ptr) == other.preview.as_ref().map(Arc::as_ptr)
+    }
+}
+
+impl Eq for CleanScanProgress {}
+
 impl CleanScanProgress {
+    #[cfg(test)]
     fn observe(&mut self, phase: ScanPhase, count: Option<usize>) {
         self.phase = Some(phase);
         if let Some(count) = count {
             self.found = self.found.max(count);
         }
+    }
+
+    pub(crate) fn observe_phase(&mut self, phase: ScanPhase) {
+        self.phase = Some(phase);
+    }
+
+    pub(crate) fn observe_snapshot(&mut self, phase: ScanPhase, snapshot: ScanPreviewSnapshot) {
+        self.phase = Some(phase);
+        self.found = self.found.max(snapshot.targets.len());
+        self.preview = Some(Arc::new(snapshot));
+        self.preview_seq = self.preview_seq.saturating_add(1);
+    }
+
+    pub(crate) fn merge_from(&mut self, incoming: &Self) {
+        if let Some(phase) = incoming.phase {
+            self.phase = Some(phase);
+        }
+        self.found = self.found.max(incoming.found);
+        if incoming.preview.is_some()
+            && (self.preview.is_none() || incoming.preview_seq > self.preview_seq)
+        {
+            self.preview = incoming.preview.clone();
+            self.preview_seq = incoming.preview_seq;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn phase(&self) -> Option<ScanPhase> {
+        self.phase
+    }
+
+    #[cfg(test)]
+    pub(crate) fn found(&self) -> usize {
+        self.found
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview(&self) -> Option<&ScanPreviewSnapshot> {
+        self.preview.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_seq(&self) -> u64 {
+        self.preview_seq
     }
 }
 
@@ -676,6 +759,11 @@ pub struct CleanWorkbench {
     moving_digest: Option<String>,
     sort: CleanSort,
     progress: CleanScanProgress,
+    live_preview: Option<CleanLivePreview>,
+    applied_preview_seq: u64,
+    pending_progress: Option<CleanScanProgress>,
+    last_preview_applied: Option<std::time::Instant>,
+    scan_cancel_requested: bool,
     preview: Option<CleanPreview>,
     notice: Option<CleanOutcomeNotice>,
     failure_detail: Option<String>,
@@ -718,6 +806,11 @@ impl CleanWorkbench {
             moving_digest: None,
             sort: CleanSort::ReportOrder,
             progress: CleanScanProgress::default(),
+            live_preview: None,
+            applied_preview_seq: 0,
+            pending_progress: None,
+            last_preview_applied: None,
+            scan_cancel_requested: false,
             preview: None,
             notice: None,
             failure_detail: None,
@@ -1111,11 +1204,80 @@ impl CleanWorkbench {
         self.progress.found
     }
 
+    pub fn live_preview(&self) -> Option<&CleanLivePreview> {
+        self.live_preview.as_ref()
+    }
+
+    pub fn scan_cancel_requested(&self) -> bool {
+        self.scan_cancel_requested
+    }
+
+    pub fn mark_scan_cancel_requested(&mut self) -> bool {
+        if self.phase != CleanPhase::Scanning {
+            return false;
+        }
+        let changed = !self.scan_cancel_requested;
+        self.scan_cancel_requested = true;
+        if let Some(pending) = self.pending_progress.take() {
+            let _ = self.apply_progress(pending, std::time::Instant::now());
+        }
+        changed
+    }
+
+    pub fn scan_stages(&self) -> Vec<CleanScanStageEntry> {
+        let active_status = if self.scan_cancel_requested {
+            CleanScanStageStatus::Canceling
+        } else {
+            CleanScanStageStatus::Active
+        };
+        match self.effective_scope.unwrap_or(self.selected_scope) {
+            CleanScope::Project => vec![CleanScanStageEntry {
+                stage: CleanScanStage::Projects,
+                status: active_status,
+            }],
+            CleanScope::Global => vec![CleanScanStageEntry {
+                stage: CleanScanStage::Global,
+                status: active_status,
+            }],
+            CleanScope::Downloads => vec![CleanScanStageEntry {
+                stage: CleanScanStage::Downloads,
+                status: active_status,
+            }],
+            CleanScope::All => match self.progress.phase {
+                Some(ScanPhase::Global) => vec![
+                    CleanScanStageEntry {
+                        stage: CleanScanStage::Projects,
+                        status: CleanScanStageStatus::Completed,
+                    },
+                    CleanScanStageEntry {
+                        stage: CleanScanStage::Global,
+                        status: active_status,
+                    },
+                ],
+                _ => vec![
+                    CleanScanStageEntry {
+                        stage: CleanScanStage::Projects,
+                        status: active_status,
+                    },
+                    CleanScanStageEntry {
+                        stage: CleanScanStage::Global,
+                        status: CleanScanStageStatus::Pending,
+                    },
+                ],
+            },
+        }
+    }
+
     pub fn scan_progress_label(&self, locale: Locale) -> String {
+        if self.scan_cancel_requested {
+            return copy::clean_scan_canceling(locale).to_string();
+        }
         let stage = match self.progress.phase {
             Some(ScanPhase::Projects) => copy::clean_scope_project(locale),
             Some(ScanPhase::Global) => copy::clean_scope_global(locale),
-            None if self.selected_scope == CleanScope::Downloads => {
+            None if self.effective_scope.unwrap_or(self.selected_scope)
+                == CleanScope::Downloads =>
+            {
                 copy::pick(locale, "Downloads", "下载目录")
             }
             None => copy::pick(locale, "Starting scan", "正在启动扫描"),
@@ -1168,6 +1330,11 @@ impl CleanWorkbench {
         self.failure_detail = None;
         self.execution = None;
         self.progress = CleanScanProgress::default();
+        self.live_preview = None;
+        self.applied_preview_seq = 0;
+        self.pending_progress = None;
+        self.last_preview_applied = None;
+        self.scan_cancel_requested = false;
     }
 
     pub fn failure_detail(&self) -> Option<&str> {
@@ -1247,14 +1414,81 @@ impl CleanWorkbench {
         self.failure_detail = None;
         self.execution = None;
         self.progress = CleanScanProgress::default();
+        self.live_preview = None;
+        self.applied_preview_seq = 0;
+        self.pending_progress = None;
+        self.last_preview_applied = None;
+        self.scan_cancel_requested = false;
         self.last_scope = Some(scope);
         self.reviewing = false;
         self.effective_scope = Some(scope);
     }
 
+    #[cfg(test)]
     pub(crate) fn on_scan_progress(&mut self, latest: CleanScanProgress) -> bool {
-        if self.phase != CleanPhase::Scanning || self.progress == latest {
+        self.on_scan_progress_at(latest, std::time::Instant::now())
+    }
+
+    pub(crate) fn on_scan_progress_at(
+        &mut self,
+        latest: CleanScanProgress,
+        now: std::time::Instant,
+    ) -> bool {
+        if self.phase != CleanPhase::Scanning {
             return false;
+        }
+        let mut merged = self
+            .pending_progress
+            .as_ref()
+            .unwrap_or(&self.progress)
+            .clone();
+        merged.merge_from(&latest);
+        if merged == self.progress {
+            return self.flush_pending_progress_at(now);
+        }
+        let phase_changed = merged.phase != self.progress.phase;
+        let first_target = (self.progress.found == 0 && merged.found > 0)
+            || (self.progress.preview.is_none() && merged.preview.is_some());
+        let window_elapsed = self
+            .last_preview_applied
+            .is_none_or(|last| now.saturating_duration_since(last) >= SCAN_PREVIEW_COALESCE);
+        if phase_changed || first_target || self.scan_cancel_requested || window_elapsed {
+            self.pending_progress = None;
+            return self.apply_progress(merged, now);
+        }
+        self.pending_progress = Some(merged);
+        false
+    }
+
+    pub(crate) fn flush_pending_progress_at(&mut self, now: std::time::Instant) -> bool {
+        if self.phase != CleanPhase::Scanning {
+            self.pending_progress = None;
+            return false;
+        }
+        let elapsed = self
+            .last_preview_applied
+            .is_none_or(|last| now.saturating_duration_since(last) >= SCAN_PREVIEW_COALESCE);
+        if !self.scan_cancel_requested && !elapsed {
+            return false;
+        }
+        let Some(pending) = self.pending_progress.take() else {
+            return false;
+        };
+        self.apply_progress(pending, now)
+    }
+
+    fn apply_progress(&mut self, latest: CleanScanProgress, now: std::time::Instant) -> bool {
+        if self.progress == latest {
+            return false;
+        }
+        let snapshot_changed = latest.preview.is_some()
+            && (self.live_preview.is_none() || latest.preview_seq != self.applied_preview_seq);
+        if snapshot_changed && let Some(snapshot) = latest.preview.as_deref() {
+            self.live_preview = Some(CleanLivePreview::from_snapshot(snapshot));
+            self.applied_preview_seq = latest.preview_seq;
+            self.last_preview_applied = Some(now);
+        } else if latest.found > self.progress.found {
+            self.last_preview_applied = Some(now);
         }
         self.progress = latest;
         true
@@ -1278,7 +1512,14 @@ impl CleanWorkbench {
         self.progress = CleanScanProgress {
             phase: None,
             found: self.rows.len(),
+            preview: None,
+            preview_seq: 0,
         };
+        self.live_preview = None;
+        self.applied_preview_seq = 0;
+        self.pending_progress = None;
+        self.last_preview_applied = None;
+        self.scan_cancel_requested = false;
         let has_rows = !self.rows.is_empty();
         match outcome {
             CleanScanOutcome::Completed if has_rows => {
@@ -1500,6 +1741,12 @@ impl CleanWorkbench {
         self.phase = CleanPhase::Failed;
         self.retire_preview();
         self.execution = None;
+        self.live_preview = None;
+        self.applied_preview_seq = 0;
+        self.pending_progress = None;
+        self.last_preview_applied = None;
+        self.scan_cancel_requested = false;
+        self.progress = CleanScanProgress::default();
         self.failure_detail = Some(detail.to_owned());
         self.set_notice(Some(notice));
     }
@@ -1775,11 +2022,11 @@ impl CleanWorkbench {
                 CleanScope::Project
             });
             let mut progress = CleanScanProgress::default();
-            progress.observe(ScanPhase::Projects, Some(3));
+            progress.observe_snapshot(ScanPhase::Projects, scanning_fixture_snapshot());
             if state == "scanning-global" {
-                progress.observe(ScanPhase::Global, None);
+                progress.observe_phase(ScanPhase::Global);
             }
-            self.on_scan_progress(progress);
+            let _ = self.on_scan_progress_at(progress, std::time::Instant::now());
         } else if matches!(state, "pages" | "inherited" | "occupancy") {
             if state == "inherited" {
                 self.set_protected_paths(vec!["C:/review-fixture/project-0".into()]);
@@ -1986,18 +2233,112 @@ pub(crate) fn scan_clean_rows(
     on_progress: &mut dyn FnMut(CleanScanProgress),
 ) -> CleanScanPayload {
     let mut latest = CleanScanProgress::default();
+    let mut preview_error: Option<String> = None;
     let run = Sweeper::default().full_scan_report_run_with_cancel(
         options,
         &mut |progress| {
-            latest.observe(
-                progress.phase,
-                progress.partial.as_ref().map(|plan| plan.targets.len()),
-            );
-            on_progress(latest);
+            if preview_error.is_some() {
+                return;
+            }
+            match progress.partial.as_ref() {
+                Some(plan) => match scan_preview_from_plan(plan) {
+                    Ok(snapshot) => {
+                        latest.observe_snapshot(progress.phase, snapshot);
+                        on_progress(latest.clone());
+                    }
+                    Err(error) => {
+                        preview_error = Some(bounded_detail(&error.to_string()));
+                        cancel.request_cancel();
+                    }
+                },
+                None => {
+                    latest.observe_phase(progress.phase);
+                    on_progress(latest.clone());
+                }
+            }
         },
         Some(cancel),
     );
+    if let Some(detail) = preview_error {
+        return CleanScanPayload {
+            rows: Vec::new(),
+            plan: None,
+            outcome: CleanScanOutcome::Failed,
+            detail: Some(detail),
+        };
+    }
     scan_payload_from_run(run)
+}
+
+fn scanning_fixture_snapshot() -> ScanPreviewSnapshot {
+    use devsweep_core::model::{
+        Evidence, RiskLevel, ScanPreviewDisposition, ScanPreviewTarget, ScanPreviewTotals,
+    };
+    let targets = vec![
+        ScanPreviewTarget {
+            id: TargetId::new("scan-fixture-0"),
+            scope: Scope::Project {
+                root: PathBuf::from("C:/review-fixture/alpha"),
+            },
+            ecosystem: Ecosystem::Python,
+            kind: TargetKind::TestCache,
+            path: Some(PathBuf::from("C:/review-fixture/alpha/.pytest_cache")),
+            estimated_bytes: 24 << 20,
+            size_complete: true,
+            sizing_warnings: Vec::new(),
+            last_modified: None,
+            risk: RiskLevel::Low,
+            disposition: ScanPreviewDisposition::Candidate,
+            evidence: vec![Evidence::RuleMatched {
+                rule_id: "python.pytest_cache".to_string(),
+            }],
+        },
+        ScanPreviewTarget {
+            id: TargetId::new("scan-fixture-1"),
+            scope: Scope::Project {
+                root: PathBuf::from("C:/review-fixture/beta"),
+            },
+            ecosystem: Ecosystem::Rust,
+            kind: TargetKind::BuildArtifacts,
+            path: Some(PathBuf::from("C:/review-fixture/beta/target")),
+            estimated_bytes: 64 << 20,
+            size_complete: false,
+            sizing_warnings: Vec::new(),
+            last_modified: None,
+            risk: RiskLevel::Low,
+            disposition: ScanPreviewDisposition::Candidate,
+            evidence: vec![Evidence::RuleMatched {
+                rule_id: "rust.target".to_string(),
+            }],
+        },
+        ScanPreviewTarget {
+            id: TargetId::new("scan-fixture-2"),
+            scope: Scope::Project {
+                root: PathBuf::from("C:/review-fixture/alpha"),
+            },
+            ecosystem: Ecosystem::Node,
+            kind: TargetKind::DependencyDirectory,
+            path: Some(PathBuf::from("C:/review-fixture/alpha/node_modules")),
+            estimated_bytes: 18 << 20,
+            size_complete: true,
+            sizing_warnings: Vec::new(),
+            last_modified: None,
+            risk: RiskLevel::Medium,
+            disposition: ScanPreviewDisposition::InspectOnly,
+            evidence: vec![Evidence::RuleMatched {
+                rule_id: "node.node_modules".to_string(),
+            }],
+        },
+    ];
+    ScanPreviewSnapshot {
+        totals: ScanPreviewTotals {
+            target_count: 3,
+            verified_bytes: 42 << 20,
+            partial_lower_bound_bytes: 64 << 20,
+            unknown_target_count: 0,
+        },
+        targets,
+    }
 }
 
 pub fn scan_download_rows(cancel: &FlagCancelObserver) -> CleanScanPayload {
@@ -2235,17 +2576,17 @@ mod tests {
         let mut workbench = CleanWorkbench::new();
         let mut latest = CleanScanProgress::default();
         latest.observe(ScanPhase::Projects, Some(5));
-        assert!(!workbench.on_scan_progress(latest));
+        assert!(!workbench.on_scan_progress(latest.clone()));
         assert_eq!(workbench.found_so_far(), 0);
         workbench.on_scan_started(CleanScope::All);
         assert!(workbench.rows().is_empty());
         assert!(workbench.start_validation(1).is_none());
         assert_eq!(workbench.phase(), CleanPhase::Scanning);
-        assert!(workbench.on_scan_progress(latest));
+        assert!(workbench.on_scan_progress(latest.clone()));
         latest.observe(ScanPhase::Projects, Some(2));
-        assert!(!workbench.on_scan_progress(latest));
+        assert!(!workbench.on_scan_progress(latest.clone()));
         latest.observe(ScanPhase::Global, None);
-        assert!(workbench.on_scan_progress(latest));
+        assert!(workbench.on_scan_progress(latest.clone()));
         assert_eq!(workbench.found_so_far(), 5);
         assert!(workbench.scan_progress_label(Locale::En).contains("Global"));
         workbench.on_scan_result(CleanScanPayload {

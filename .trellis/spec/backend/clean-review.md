@@ -53,8 +53,26 @@ preview snapshot; view code only projects that state.
   folder and file identities, both times, MSI content and occupancy. Apply
   ordinary root and user protections to the move.
 - Publish the current scan phase even without a partial snapshot. Keep the
-  highest cumulative discovery count for that scan. Redraw on either change,
-  not on duplicate observations. A new scan owns a new progress slot.
+  highest cumulative discovery count for that scan. Project cumulative partial
+  plans only through `devsweep_core::scan::scan_preview_from_plan` (ADR-0001
+  observation DTO without intent, action, or default selection); an invalid
+  preview identity fails the scan rather than hiding malformed input. Inside
+  the generation-scoped overwriting progress slot, merge `phase` and the latest
+  valid `ScanPreviewSnapshot` separately so a `partial: None` phase transition
+  never clears accumulated observations. Coalesce high-frequency preview
+  snapshots in the UI (~200 ms with trailing flush), flushing phase changes,
+  first target arrival, cancellation waiting and terminals immediately.
+  Rebuild `FootprintIndex` exclusive project attribution, shared/unattributed
+  totals and soft-capped display groups only on coalesced preview updates;
+  keep the scanning pane strictly read-only with no checkboxes, selection,
+  preview digest or action footer. Drive the stage checklist from the
+  effective scan scope (unconfirmed All lists projects only with the global
+  omission notice). Starting a new scan clears stale `Review::StaleScanRoots` /
+  `StaleProtection` flags immediately; requesting cancel marks a distinct
+  canceling-waiting state and disables duplicate cancel clicks. Active scan
+  progress motion (`#58`) and Downloads incremental preview (`#59`) remain
+  pending follow-up work. Redraw on applied changes, not on duplicate
+  observations. A new scan owns a new progress slot.
 - Command and InspectOnly targets remain visible as review-only. Exclude them
   from recommended recycle capacity and every selection path, including row,
   group, recommended selection, saved preview and execution. Preserve their

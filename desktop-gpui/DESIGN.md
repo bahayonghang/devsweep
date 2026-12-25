@@ -758,6 +758,37 @@ product keeps one named weight per role.
   and keep the actions reachable independently of the scrolling details.
   Neither surface animates between observations.
 
+### Clean scanning preview
+
+- While Clean is scanning, show two papers directly on the field (`SPACE_3`
+  apart, never nested, no blur): a top status paper and a bottom read-only
+  discovery paper. Use wells inside each paper with inner gaps strictly smaller
+  than container padding on the 4px (`0.25rem`) rem grid.
+- Single focal budget: the top paper carries the active phase, cancel /
+  canceling-waiting control and a three-column `tabular-nums` metric strip
+  (discovered target count, verified capacity, partial lower-bound and unknown
+  count). The bottom paper stays low-chroma and neutral.
+- Metric context: label every figure with its scope and confidence. With zero
+  targets or no complete measurement, render a placeholder (`—`) instead of a
+  fabricated `0 B`, and never show a guessed percentage or ETA.
+- Effective scope drives both the zero-target stage checklist (full root paths,
+  global or Downloads description) and the phase line. Unconfirmed All lists
+  projects only and surfaces the global-omitted notice.
+- Dedicated wrapping read-only preview row: once observations arrive, render
+  cumulative **Scan Preview** items grouped by full project root (ranked by
+  exclusive `FootprintIndex` measurement, with shared and unattributed totals
+  listed once per preview and no-exclusive projects never shown as verified
+  `0 B`) or by category. Wrap long unspaced paths naturally, apply a soft item
+  cap with an overflow count note, and label the area read-only until the scan
+  finishes. Never reuse truncating two-line rows, review checkboxes, selection
+  totals, preview digests, action footers or “recommended / reclaimable” copy.
+- Keep decorative animations permanently disabled (`decorative_deadline`).
+  Active scan progress motion (indeterminate sweep bar + phase pulse dot) and
+  Windows animation-setting synchronization are specified for follow-up work
+  (`#58`) and are not yet active; Downloads incremental preview is tracked
+  separately (`#59`). Preserve all four material regimes (light, dark, solid
+  paper, high contrast).
+
 ### Clean report and receipts
 
 - Group project artifacts under the complete project root. Keep category

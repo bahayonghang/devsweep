@@ -1076,6 +1076,10 @@ impl ShellState {
         self.protections = paths;
     }
 
+    pub(crate) fn clear_clean_review_stale(&mut self) {
+        self.memories[Mode::Clean.index()].review = Review::Valid;
+    }
+
     pub fn begin_operation(&mut self, class: OperationClass) -> u64 {
         // A live mutating operation is single-flight. Do not replace or cancel it.
         if let Some(operation) = &self.operation
@@ -1404,7 +1408,7 @@ pub struct Session {
     clean_cancel: Option<Arc<FlagCancelObserver>>,
     /// Out-of-band scan progress. Progress never occupies the mailbox, so the
     /// only event a woken drain can observe is a terminal payload.
-    clean_progress: Option<Arc<Mutex<CleanScanProgress>>>,
+    clean_progress: Option<(u64, Arc<Mutex<CleanScanProgress>>)>,
     protection: protection::Protection,
     history_job: Option<u64>,
     /// When true (the running window), slow read-only work is queued as
@@ -4964,6 +4968,9 @@ impl Session {
             return false;
         };
         cancel.request_cancel();
+        if self.clean.phase() == CleanPhase::Scanning {
+            self.clean.mark_scan_cancel_requested();
+        }
         true
     }
 
@@ -5632,6 +5639,7 @@ impl Session {
             return false;
         };
         let id = self.shell.begin_operation(OperationClass::ReadOnly);
+        self.shell.clear_clean_review_stale();
         self.clean.on_scan_started(scope);
         self.clean.filter("");
         self.shell.set_row_query(Mode::Clean, "");
@@ -5643,7 +5651,7 @@ impl Session {
             });
         self.refresh_clean_row_ids();
         let progress = Arc::new(Mutex::new(CleanScanProgress::default()));
-        self.clean_progress = Some(Arc::clone(&progress));
+        self.clean_progress = Some((id, Arc::clone(&progress)));
         self.start_mail(Kind::CleanScan, id, move |cancel| {
             if scope == CleanScope::Downloads {
                 return MailEvent::CleanScan {
@@ -5652,7 +5660,7 @@ impl Session {
                 };
             }
             let payload = scan_clean_rows(&options, &cancel, &mut |latest| {
-                *progress.lock().unwrap() = latest;
+                progress.lock().unwrap().merge_from(&latest);
             });
             MailEvent::CleanScan { id, payload }
         })
@@ -5748,13 +5756,26 @@ impl Session {
         self.shell.set_row_ids(Mode::Clean, ids);
     }
 
-    /// Each launch owns a distinct slot. A phase change alone needs a redraw.
-    fn sync_clean_progress(&mut self) -> bool {
-        let Some(progress) = self.clean_progress.as_ref() else {
-            return false;
+    /// Each launch owns a distinct generation-tagged slot. Phase changes and
+    /// snapshots merge separately; trailing coalesced snapshots flush at `now`.
+    fn sync_clean_progress_at(&mut self, now: std::time::Instant) -> bool {
+        let Some((slot_id, progress)) = self.clean_progress.as_ref() else {
+            return self.clean.flush_pending_progress_at(now);
         };
-        let latest = *progress.lock().unwrap();
-        self.clean.on_scan_progress(latest)
+        if self.shell.operation_id() != Some(*slot_id) {
+            return false;
+        }
+        let latest = progress.lock().unwrap().clone();
+        self.clean.on_scan_progress_at(latest, now)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clean_progress_slot_for_test(&self) -> Arc<Mutex<CleanScanProgress>> {
+        self.clean_progress
+            .as_ref()
+            .expect("active clean scan progress slot")
+            .1
+            .clone()
     }
 
     fn finish_clean(&mut self, id: u64) {
