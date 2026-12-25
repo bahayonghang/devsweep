@@ -1243,6 +1243,37 @@ impl ShellState {
     }
 }
 
+/// Inputs to the active Clean scan progress motion gate.
+///
+/// Separate from [`ShellState::decorative_deadline`], which remains permanently
+/// disabled across all pages and states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanMotionInput {
+    pub scanning: bool,
+    pub clean_page_visible: bool,
+    pub window_visible: bool,
+    pub window_minimized: bool,
+    pub window_active: bool,
+    pub high_contrast: bool,
+    pub motion: DesktopMotion,
+    pub system_animation_enabled: bool,
+}
+
+/// Returns `true` only when active Clean scan progress motion may request
+/// animation frames. Any single false condition stops frame scheduling and
+/// falls back to static progress feedback while live preview keeps updating.
+#[must_use]
+pub fn active_scan_motion_allowed(input: ScanMotionInput) -> bool {
+    input.scanning
+        && input.clean_page_visible
+        && input.window_visible
+        && !input.window_minimized
+        && input.window_active
+        && !input.high_contrast
+        && input.motion == DesktopMotion::System
+        && input.system_animation_enabled
+}
+
 impl Default for ShellState {
     fn default() -> Self {
         Self::new()
@@ -7432,6 +7463,170 @@ mod tests {
         assert!(shell.decorative_rejections() >= 4);
         let poll = shell.drain_mailbox(&SharedMailbox::new());
         assert!(!poll.decorative_frame);
+    }
+
+    #[test]
+    fn active_scan_motion_truth_table_requires_all_conditions() {
+        let allowed = ScanMotionInput {
+            scanning: true,
+            clean_page_visible: true,
+            window_visible: true,
+            window_minimized: false,
+            window_active: true,
+            high_contrast: false,
+            motion: DesktopMotion::System,
+            system_animation_enabled: true,
+        };
+        assert!(active_scan_motion_allowed(allowed));
+
+        // Each single veto immediately disables progress motion frames.
+        for veto in [
+            ScanMotionInput {
+                scanning: false,
+                ..allowed
+            },
+            ScanMotionInput {
+                clean_page_visible: false,
+                ..allowed
+            },
+            ScanMotionInput {
+                window_visible: false,
+                ..allowed
+            },
+            ScanMotionInput {
+                window_minimized: true,
+                ..allowed
+            },
+            ScanMotionInput {
+                window_active: false,
+                ..allowed
+            },
+            ScanMotionInput {
+                high_contrast: true,
+                ..allowed
+            },
+            ScanMotionInput {
+                motion: DesktopMotion::Reduced,
+                ..allowed
+            },
+            ScanMotionInput {
+                system_animation_enabled: false,
+                ..allowed
+            },
+        ] {
+            assert!(!active_scan_motion_allowed(veto), "{veto:?}");
+        }
+
+        // High contrast vetoes even when user & OS animation are both on.
+        assert!(!active_scan_motion_allowed(ScanMotionInput {
+            high_contrast: true,
+            motion: DesktopMotion::System,
+            system_animation_enabled: true,
+            ..allowed
+        }));
+
+        // Decorative frames stay disabled even when active scan motion is allowed.
+        let mut shell = ShellState::new();
+        let _id = shell.begin_operation(OperationClass::ReadOnly);
+        assert!(shell.decorative_deadline().is_none());
+        assert!(!shell.request_decorative_frame());
+        assert_eq!(shell.decorative_frames_scheduled(), 0);
+    }
+
+    #[test]
+    fn active_scan_motion_mid_scan_toggles_stop_frames_without_blocking_live_preview() {
+        use crate::clean_workbench::{CleanScanOutcome, CleanScanPayload};
+        use devsweep_core::model::{
+            Ecosystem, Evidence, RiskLevel, ScanPreviewDisposition, ScanPreviewSnapshot,
+            ScanPreviewTarget, ScanPreviewTotals, Scope, TargetId, TargetKind,
+        };
+        use devsweep_core::scan::ScanPhase;
+        use std::time::{Duration, Instant};
+
+        let mut wb = CleanWorkbench::new();
+        wb.on_scan_started(CleanScope::Project);
+        let t0 = Instant::now();
+        let make_snapshot = |id: &str, bytes: u64| ScanPreviewSnapshot {
+            targets: vec![ScanPreviewTarget {
+                id: TargetId::new(id),
+                scope: Scope::Project {
+                    root: PathBuf::from("C:/review-work/proj"),
+                },
+                ecosystem: Ecosystem::Python,
+                kind: TargetKind::TestCache,
+                path: Some(PathBuf::from(format!("C:/review-work/proj/{id}"))),
+                estimated_bytes: bytes,
+                size_complete: true,
+                sizing_warnings: Vec::new(),
+                last_modified: None,
+                risk: RiskLevel::Low,
+                disposition: ScanPreviewDisposition::Candidate,
+                evidence: vec![Evidence::RuleMatched {
+                    rule_id: "python.pytest_cache".to_owned(),
+                }],
+            }],
+            totals: ScanPreviewTotals {
+                target_count: 1,
+                verified_bytes: bytes,
+                ..Default::default()
+            },
+        };
+
+        let mut gate = ScanMotionInput {
+            scanning: wb.phase() == CleanPhase::Scanning,
+            clean_page_visible: true,
+            window_visible: true,
+            window_minimized: false,
+            window_active: true,
+            high_contrast: false,
+            motion: DesktopMotion::System,
+            system_animation_enabled: true,
+        };
+        assert!(active_scan_motion_allowed(gate));
+
+        // Initial discovery arrives while motion is allowed.
+        let mut slot = CleanScanProgress::default();
+        slot.observe_snapshot(ScanPhase::Projects, make_snapshot("cache-1", 1024));
+        assert!(wb.on_scan_progress_at(slot.clone(), t0));
+        assert_eq!(wb.live_preview().unwrap().total_count, 1);
+
+        // Dynamic high-contrast switch mid-scan stops animation frames immediately,
+        // while live preview updates continue to be applied.
+        gate.high_contrast = true;
+        assert!(!active_scan_motion_allowed(gate));
+        slot.observe_snapshot(ScanPhase::Projects, make_snapshot("cache-2", 2048));
+        assert!(wb.on_scan_progress_at(slot.clone(), t0 + Duration::from_millis(250)));
+        assert_eq!(
+            wb.live_preview().unwrap().totals.bytes,
+            2048,
+            "high contrast must not block live preview updates"
+        );
+        assert_eq!(wb.live_preview().unwrap().totals.incomplete, 0);
+
+        // Restoring contrast resumes motion until OS disables animations.
+        gate.high_contrast = false;
+        assert!(active_scan_motion_allowed(gate));
+        gate.system_animation_enabled = false;
+        assert!(!active_scan_motion_allowed(gate));
+        slot.observe_snapshot(ScanPhase::Projects, make_snapshot("cache-3", 4096));
+        assert!(wb.on_scan_progress_at(slot, t0 + Duration::from_millis(500)));
+        assert_eq!(
+            wb.live_preview().unwrap().totals.bytes,
+            4096,
+            "disabled OS animation must not block live preview updates"
+        );
+        assert_eq!(wb.live_preview().unwrap().totals.incomplete, 0);
+
+        // Finishing or canceling stops motion even if OS animation turns back on.
+        gate.system_animation_enabled = true;
+        wb.on_scan_result(CleanScanPayload {
+            rows: Vec::new(),
+            plan: None,
+            outcome: CleanScanOutcome::Canceled,
+            detail: None,
+        });
+        gate.scanning = wb.phase() == CleanPhase::Scanning;
+        assert!(!active_scan_motion_allowed(gate));
     }
 
     #[test]

@@ -247,10 +247,11 @@ no outline) and `ui::overlay` (the opaque paper colour, heavier shadow).
 | --- | --- |
 | Normal | The saved colour group, translucent paper. |
 | Windows "Transparency effects" off (`UISettings::AdvancedEffectsEnabled` false) | The same group with `Theme::with_solid_paper()`. A failed query keeps the translucent paper. |
-| Windows contrast theme | `ui::HIGH_CONTRAST`: opaque surfaces, 1px borders. It wins over the saved theme. |
+| Windows contrast theme | `ui::HIGH_CONTRAST`: opaque surfaces, 1px borders. It wins over the saved theme and independently vetoes active scan progress motion. |
+| Windows client-area animations off (`SPI_GETCLIENTAREAANIMATION` false), query failure, or non-Windows host | `WindowMaterial.client_area_animation` stays `false` (conservative static fallback). Active Clean scan progress renders static primitives with no animation frame requests while live preview keeps updating. |
 
 Debug builds read `DEVSWEEP_PREVIEW_MATERIAL=solid|high-contrast` to show the
-last two rows without changing a Windows setting. Release builds do not.
+contrast/opacity rows without changing a Windows setting. Release builds do not.
 
 `DesktopTheme::System` follows the Windows app mode. `ShellView` reads
 `Window::appearance()` on render into `WindowMaterial.system_dark` and passes
@@ -262,9 +263,24 @@ draft. First launch stays dark. Switching the Windows app mode with the app
 open is a manual check: tests cover the resolution for both modes, not the
 OS notification.
 
-Refresh system preferences on appearance notifications, including
+Refresh system preferences (`SPI_GETHIGHCONTRAST`, `SPI_GETCLIENTAREAANIMATION`,
+and `AdvancedEffectsEnabled`) on appearance notifications, including
 `WM_SETTINGCHANGE` with an unchanged light/dark palette. Do not poll Windows
 settings on every frame.
+
+Decorative frames remain permanently disabled (`ShellState::decorative_deadline`
+always returns `None`). Active Clean scan progress motion (`ui::scan_phase_dot`
+and `ui::scan_progress_bar`) is gated separately by
+`shell::active_scan_motion_allowed(ScanMotionInput)`: frames are requested only
+when Clean is in `CleanPhase::Scanning`, the Clean page (outside AI tools) is
+visible, the main window is foreground-visible and not minimized (`main_visible`
+and `is_window_active`), high contrast is off, `DesktopMotion::System` is
+selected, and `client_area_animation` is `true`. Any single false condition
+immediately mounts the static element variant under a distinct `ElementId` with
+zero animation frame requests and without blocking live preview updates.
+`observe_window_activation` calls `cx.notify()` only while Clean is actively
+scanning on its visible page, leaving idle and other pages untouched.
+Downloads incremental preview remains tracked separately (`#59`).
 
 On transparent interactive surfaces draw keyboard focus with an inset ring.
 A zero-blur outer shadow paints through an unfilled tab and can obscure its

@@ -972,7 +972,11 @@ impl ShellView {
                         .child(self.setting_row(
                             t,
                             copy::pick(locale, "Motion", "动效"),
-                            copy::pick(locale,"A preference for animated controls. Static screens do not change.","仅影响有动画的控件，静态页面保持不变。"),
+                            copy::pick(
+                                locale,
+                                "Controls active progress motion such as scanning. Switches to static feedback when Reduced or when system animations are off. Static pages do not change.",
+                                "控制扫描进度等活跃动效；选择减少动画或系统关闭动画时切换为静态反馈，静态页面保持不变。",
+                            ),
                             motion,
                         )))
                 .child(ui::card(t)

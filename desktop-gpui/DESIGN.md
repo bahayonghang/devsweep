@@ -593,8 +593,11 @@ native caption targets are optical or system geometry, not text spacing.
 - Clean lays its papers directly on the field. The other pages still sit in one
   paper that fills the window below the top bar; they have not been reworked.
 - Press feedback is one fill step. GPUI elements do not scale, so the press
-  scale does not apply. The application has no animation, so reduced motion
-  changes nothing.
+  scale does not apply. Decorative animations remain permanently disabled;
+  active Clean scan progress motion respects Reduced Motion, Windows
+  `SPI_GETCLIENTAREAANIMATION` (conservative static fallback on failure) and
+  Windows high contrast, switching to static feedback while static pages remain
+  unchanged.
 
 ### Product extensions
 
@@ -783,11 +786,18 @@ product keeps one named weight per role.
   finishes. Never reuse truncating two-line rows, review checkboxes, selection
   totals, preview digests, action footers or “recommended / reclaimable” copy.
 - Keep decorative animations permanently disabled (`decorative_deadline`).
-  Active scan progress motion (indeterminate sweep bar + phase pulse dot) and
-  Windows animation-setting synchronization are specified for follow-up work
-  (`#58`) and are not yet active; Downloads incremental preview is tracked
-  separately (`#59`). Preserve all four material regimes (light, dark, solid
-  paper, high contrast).
+  Active Clean scan progress motion uses shared primitives
+  (`ui::scan_phase_dot` and `ui::scan_progress_bar`) synchronized with Windows
+  `SPI_GETCLIENTAREAANIMATION` on `WM_SETTINGCHANGE` (conservative static
+  fallback when the query fails or on non-Windows hosts). Motion frames are
+  requested only when Clean is actively scanning, the Clean page (outside AI
+  tools) is visible, the main window is foreground-visible and not minimized,
+  high contrast is off, and effective motion is enabled (`DesktopMotion::System`
+  with system animation enabled). Any single false condition immediately mounts
+  the static variant with a distinct element ID and zero animation frame
+  requests while live preview keeps updating. Downloads incremental preview
+  remains tracked separately (`#59`). Preserve all four material regimes (light,
+  dark, solid paper, high contrast).
 
 ### Clean report and receipts
 
