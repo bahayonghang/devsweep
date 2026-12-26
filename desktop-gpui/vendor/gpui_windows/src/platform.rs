@@ -55,6 +55,8 @@ pub struct WindowsPlatform {
     raw_window_handles: Arc<RwLock<SmallVec<[TrackedWindow; 4]>>>,
     /// The windowing mode to start in, applied when `run` starts. Windowed when unset.
     initial_windowing: RefCell<Option<WindowingRequest>>,
+    /// Single-use only. A later connection or device recovery needs a fresh snapshot.
+    initial_factory: Cell<Option<DeviceFactory>>,
     /// Shared with each window. The vsync thread waits on this while no HWND wants a frame.
     frame_pump: RefCell<Option<Arc<FramePump>>>,
     // The below members will never change throughout the entire lifecycle of the app.
@@ -178,6 +180,30 @@ impl Drop for PowerRequest {
 }
 
 impl WindowsPlatform {
+    /// For apps that launch directly into a window. Overlap DXGI discovery
+    /// with OLE, DirectWrite and platform setup, not HWND-bound rendering.
+    /// Generic and headless users keep the lazy `new` path.
+    pub fn new_windowed() -> Result<Self> {
+        if !is_window_station_visible() {
+            return Self::new(false);
+        }
+
+        std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new()
+                .name("DXGI".into())
+                .spawn_scoped(scope, DeviceFactory::new)
+                .log_err();
+            let platform = Self::new(false)?;
+            if let Some(worker) = worker {
+                // Spawn or factory errors leave the original synchronous path
+                // in charge. Never leave a worker alive after construction.
+                let factory = worker.join().expect("DXGI preparation panicked").log_err();
+                platform.initial_factory.set(factory);
+            }
+            Ok(platform)
+        })
+    }
+
     pub fn new(headless: bool) -> Result<Self> {
         unsafe {
             OleInitialize(None).context("unable to initialize Windows OLE")?;
@@ -270,6 +296,7 @@ impl WindowsPlatform {
             handle,
             raw_window_handles,
             initial_windowing: RefCell::new(None),
+            initial_factory: Cell::new(None),
             frame_pump: RefCell::new(None),
             headless,
             icon,
@@ -391,6 +418,7 @@ impl WindowsPlatform {
     /// Panics if DirectX can't be initialized, since the app can't start. Starts headless if this
     /// process can't show windows, for example when started over SSH.
     fn connect_initially(&self) {
+        let initial_factory = self.initial_factory.take();
         let request = self
             .initial_windowing
             .borrow_mut()
@@ -403,13 +431,14 @@ impl WindowsPlatform {
             log::info!("starting headless: {error:#}");
             return;
         }
-        self.attach_gpu()
+        self.attach_gpu(initial_factory)
             .unwrap_or_else(|error| panic!("failed to initialize DirectX: {error:#}"));
     }
 
     /// Creates the DirectX devices that windows draw with, and starts vsync.
-    fn attach_gpu(&self) -> Result<()> {
-        let devices = DirectXDevices::new().context("Creating DirectX devices")?;
+    fn attach_gpu(&self, initial_factory: Option<DeviceFactory>) -> Result<()> {
+        let devices =
+            DirectXDevices::with_factory(initial_factory).context("Creating DirectX devices")?;
         if let Some(text_system) = &self.direct_write_text_system {
             text_system.handle_gpu_lost(&devices)?;
         }
@@ -635,7 +664,7 @@ impl Platform for WindowsPlatform {
             }
             WindowingRequest::Windowed(_) if windowed => Err(anyhow!("already windowed")),
             WindowingRequest::Windowed(environment) => {
-                check_can_show_windows(&environment).and_then(|()| self.attach_gpu())
+                check_can_show_windows(&environment).and_then(|()| self.attach_gpu(None))
             }
         })
     }
@@ -1891,6 +1920,95 @@ mod tests {
     use windows::core::{PCWSTR, PWSTR};
 
     use super::{encode_restart_arguments, username_and_password};
+
+    #[test]
+    fn startup_factory_is_discarded_for_headless_and_incompatible_sessions() -> anyhow::Result<()> {
+        use super::{
+            DeviceFactory, GraphicalEnvironment, Platform, WindowingRequest, WindowsPlatform,
+        };
+
+        let platform = WindowsPlatform::new(false)?;
+        platform.initial_factory.set(Some(DeviceFactory::new()?));
+        platform.set_initial_windowing(WindowingRequest::Headless);
+        platform.connect_initially();
+        assert!(!platform.is_windowed());
+        assert!(platform.initial_factory.take().is_none());
+        assert!(platform.frame_pump.borrow().is_none());
+
+        let mut other = GraphicalEnvironment::detect();
+        if let Some(session) = other.session_id {
+            other.session_id = Some(session.wrapping_add(1));
+            platform.initial_factory.set(Some(DeviceFactory::new()?));
+            platform.set_initial_windowing(WindowingRequest::Windowed(other));
+            platform.connect_initially();
+            assert!(!platform.is_windowed());
+            assert!(platform.initial_factory.take().is_none());
+            assert!(platform.frame_pump.borrow().is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn windowed_device_matches_synchronous_recovery_and_reconnects() -> anyhow::Result<()> {
+        use super::{DirectXDevices, WindowsPlatform, is_window_station_visible};
+        use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+        use windows::core::Interface as _;
+
+        if !is_window_station_visible() {
+            return Ok(());
+        }
+        let platform = WindowsPlatform::new_windowed()?;
+        platform.connect_initially();
+        let initial = platform
+            .inner
+            .state
+            .directx_devices
+            .borrow()
+            .clone()
+            .unwrap();
+        assert!(platform.initial_factory.take().is_none());
+        assert!(platform.frame_pump.borrow().is_some());
+        platform.detach_gpu();
+        assert!(!platform.is_windowed());
+        assert!(platform.frame_pump.borrow().is_none());
+
+        // Reconnect without a prepared factory, as after an explicit windowing
+        // change. The lost-device path also creates its own devices from scratch.
+        platform.attach_gpu(None)?;
+        let next = platform
+            .inner
+            .state
+            .directx_devices
+            .borrow()
+            .clone()
+            .unwrap();
+        let recovery = DirectXDevices::new()?;
+        let identity = |devices: &DirectXDevices| -> anyhow::Result<_> {
+            let adapter = unsafe {
+                devices
+                    .device
+                    .cast::<IDXGIDevice>()?
+                    .GetAdapter()?
+                    .GetDesc()?
+            };
+            let expected = unsafe { devices.adapter.GetDesc1()? };
+            assert_eq!(adapter.AdapterLuid.LowPart, expected.AdapterLuid.LowPart);
+            assert_eq!(adapter.AdapterLuid.HighPart, expected.AdapterLuid.HighPart);
+            let context_device = unsafe { devices.device_context.GetDevice()? };
+            assert_eq!(context_device.as_raw(), devices.device.as_raw());
+            Ok((
+                adapter.AdapterLuid.HighPart,
+                adapter.AdapterLuid.LowPart,
+                unsafe { devices.device.GetFeatureLevel() },
+                unsafe { devices.device.GetCreationFlags() },
+            ))
+        };
+        assert_ne!(initial.device.as_raw(), next.device.as_raw());
+        assert_eq!(identity(&initial)?, identity(&next)?);
+        assert_eq!(identity(&next)?, identity(&recovery)?);
+        platform.detach_gpu();
+        Ok(())
+    }
 
     #[test]
     fn test_read_credential_with_username() {

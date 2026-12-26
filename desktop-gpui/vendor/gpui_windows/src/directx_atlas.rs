@@ -161,9 +161,23 @@ impl DirectXAtlasTextures {
         min_size: Size<DevicePixels>,
         kind: AtlasTextureKind,
     ) -> Option<&mut DirectXAtlasTexture> {
-        const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
-            width: DevicePixels(1024),
-            height: DevicePixels(1024),
+        let (texture_list, pixel_format, bytes_per_pixel) = match kind {
+            AtlasTextureKind::Monochrome => {
+                (&mut self.monochrome_textures, DXGI_FORMAT_R8_UNORM, 1)
+            }
+            AtlasTextureKind::Polychrome => {
+                (&mut self.polychrome_textures, DXGI_FORMAT_B8G8R8A8_UNORM, 4)
+            }
+            AtlasTextureKind::Subpixel => {
+                (&mut self.subpixel_textures, DXGI_FORMAT_R8G8B8A8_UNORM, 4)
+            }
+        };
+        // A small first page covers the shell's glyphs. Keep full pages for
+        // images and overflow, and never shrink the requested tile itself.
+        let side = if kind != AtlasTextureKind::Polychrome && texture_list.textures.is_empty() {
+            DevicePixels(512)
+        } else {
+            DevicePixels(1024)
         };
         // Max texture size for DirectX. See:
         // https://learn.microsoft.com/en-us/windows/win32/direct3d11/overviews-direct3d-11-resources-limits
@@ -171,27 +185,10 @@ impl DirectXAtlasTextures {
             width: DevicePixels(16384),
             height: DevicePixels(16384),
         };
-        let size = min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE);
-        let pixel_format;
-        let bind_flag;
-        let bytes_per_pixel;
-        match kind {
-            AtlasTextureKind::Monochrome => {
-                pixel_format = DXGI_FORMAT_R8_UNORM;
-                bind_flag = D3D11_BIND_SHADER_RESOURCE;
-                bytes_per_pixel = 1;
-            }
-            AtlasTextureKind::Polychrome => {
-                pixel_format = DXGI_FORMAT_B8G8R8A8_UNORM;
-                bind_flag = D3D11_BIND_SHADER_RESOURCE;
-                bytes_per_pixel = 4;
-            }
-            AtlasTextureKind::Subpixel => {
-                pixel_format = DXGI_FORMAT_R8G8B8A8_UNORM;
-                bind_flag = D3D11_BIND_SHADER_RESOURCE;
-                bytes_per_pixel = 4;
-            }
-        }
+        let size = min_size.min(&MAX_ATLAS_SIZE).max(&Size {
+            width: side,
+            height: side,
+        });
         let texture_desc = D3D11_TEXTURE2D_DESC {
             Width: size.width.0 as u32,
             Height: size.height.0 as u32,
@@ -203,7 +200,7 @@ impl DirectXAtlasTextures {
                 Quality: 0,
             },
             Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: bind_flag.0 as u32,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
             CPUAccessFlags: 0,
             MiscFlags: 0,
         };
@@ -217,11 +214,6 @@ impl DirectXAtlasTextures {
         }
         let texture = texture.unwrap();
 
-        let texture_list = match kind {
-            AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
-            AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
-            AtlasTextureKind::Subpixel => &mut self.subpixel_textures,
-        };
         let index = texture_list.free_list.pop();
         let view = unsafe {
             let mut view = None;
@@ -387,6 +379,40 @@ mod tests {
             })
             .expect("allocation should succeed")
             .expect("callback returns Some")
+    }
+
+    #[test]
+    fn compact_glyph_page_preserves_live_tiles_on_overflow_and_device_reset() {
+        let atlas = create_atlas().expect("WARP device");
+        let square = |n| Size {
+            width: DevicePixels(n),
+            height: DevicePixels(n),
+        };
+        let (device, context) = {
+            let mut guard = atlas.0.lock();
+            let pages = &mut guard.backend;
+            for kind in [AtlasTextureKind::Monochrome, AtlasTextureKind::Subpixel] {
+                let first = pages.allocate(square(24), kind).unwrap();
+                let large = pages.allocate(square(700), kind).unwrap();
+                assert_ne!(first.texture_id, large.texture_id);
+                assert_eq!(large.bounds.size, square(700));
+                for (tile, side) in [(first, 512), (large, 1024)] {
+                    let page = pages.texture(tile.texture_id).unwrap();
+                    let mut desc = D3D11_TEXTURE2D_DESC::default();
+                    unsafe { page.texture.GetDesc(&mut desc) };
+                    assert_eq!((desc.Width, desc.Height), (side, side));
+                }
+            }
+            (pages.device.clone(), pages.device_context.clone())
+        };
+        atlas.handle_device_lost(&device, &context);
+        let mut guard = atlas.0.lock();
+        let tile = guard
+            .backend
+            .allocate(square(768), AtlasTextureKind::Subpixel)
+            .unwrap();
+        assert_eq!(tile.texture_id.index, 0);
+        assert_eq!(tile.bounds.size, square(768));
     }
 
     #[test]

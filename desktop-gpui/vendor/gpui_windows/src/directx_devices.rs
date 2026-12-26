@@ -19,7 +19,6 @@ use windows::Win32::{
         },
     },
 };
-use windows::core::Interface;
 
 pub(crate) fn try_to_recover_from_device_lost<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
     (0..5)
@@ -43,11 +42,39 @@ pub(crate) struct DirectXDevices {
     pub(crate) device_context: ID3D11DeviceContext,
 }
 
-impl DirectXDevices {
+/// Only the adapter snapshot crosses the startup thread boundary. Keep the
+/// debug setting with the factory so D3D and DXGI use the same layers.
+pub(crate) struct DeviceFactory {
+    dxgi_factory: IDXGIFactory6,
+    debug_layer_available: bool,
+}
+
+impl DeviceFactory {
     pub(crate) fn new() -> Result<Self> {
         let debug_layer_available = check_debug_layer_available();
         let dxgi_factory =
             get_dxgi_factory(debug_layer_available).context("Creating DXGI factory")?;
+        Ok(Self {
+            dxgi_factory,
+            debug_layer_available,
+        })
+    }
+}
+
+impl DirectXDevices {
+    pub(crate) fn new() -> Result<Self> {
+        Self::with_factory(None)
+    }
+
+    pub(crate) fn with_factory(initial: Option<DeviceFactory>) -> Result<Self> {
+        // A dock, display or adapter may have changed during platform setup.
+        let DeviceFactory {
+            dxgi_factory,
+            debug_layer_available,
+        } = match initial {
+            Some(factory) if unsafe { factory.dxgi_factory.IsCurrent().as_bool() } => factory,
+            _ => DeviceFactory::new()?,
+        };
         let (adapter, device, device_context, feature_level) =
             get_adapter(&dxgi_factory, debug_layer_available).context("Getting DXGI adapter")?;
         match feature_level {
@@ -113,12 +140,14 @@ fn get_adapter(
     D3D_FEATURE_LEVEL,
 )> {
     for adapter_index in 0.. {
-        let adapter: IDXGIAdapter1 = unsafe { dxgi_factory.EnumAdapters(adapter_index)?.cast()? };
-        if let Ok(desc) = unsafe { adapter.GetDesc1() } {
-            let gpu_name = String::from_utf16_lossy(&desc.Description)
-                .trim_matches(char::from(0))
-                .to_string();
-            log::info!("Using GPU: {}", gpu_name);
+        // Our factory already exposes the typed enumerator. Keep the default
+        // DXGI order without querying each adapter for a second interface.
+        let adapter = unsafe { dxgi_factory.EnumAdapters1(adapter_index)? };
+        if log::log_enabled!(log::Level::Info)
+            && let Ok(desc) = unsafe { adapter.GetDesc1() }
+        {
+            let gpu_name = String::from_utf16_lossy(&desc.Description);
+            log::info!("Using GPU: {}", gpu_name.trim_matches('\0'));
         }
         // Check to see whether the adapter supports Direct3D 11 and create
         // the device if it does.

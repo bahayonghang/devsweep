@@ -75,6 +75,7 @@ pub struct WindowsWindowState {
     pub last_reported_modifiers: Cell<Option<Modifiers>>,
     pub last_reported_capslock: Cell<Option<Capslock>>,
     pub hovered: Cell<bool>,
+    pub(crate) pointer_motion: PointerMotion,
     /// Set only from mouse-move, mouse-wheel, and key-down handlers.
     pub last_interaction: Cell<Option<Instant>>,
     pub last_visibility: Cell<Option<WindowVisibility>>,
@@ -195,6 +196,7 @@ impl WindowsWindowState {
             last_reported_modifiers: Cell::new(last_reported_modifiers),
             last_reported_capslock: Cell::new(last_reported_capslock),
             hovered: Cell::new(hovered),
+            pointer_motion: PointerMotion::default(),
             last_interaction: Cell::new(None),
             last_visibility: Cell::new(None),
             renderer: RefCell::new(renderer),
@@ -727,7 +729,9 @@ impl PlatformWindow for WindowsWindow {
             ScreenToClient(self.0.hwnd, &mut point).ok().log_err();
             point
         };
-        logical_point(point.x as f32, point.y as f32, scale_factor)
+        let position = logical_point(point.x as f32, point.y as f32, scale_factor);
+        self.state.pointer_motion.seed(position);
+        position
     }
 
     fn modifiers(&self) -> Modifiers {
@@ -2429,7 +2433,9 @@ mod tests {
             (
                 host.gets,
                 host.handler.activation_focus_id().map(str::to_string),
-                host.handler.activated_accessibility_id().map(str::to_string),
+                host.handler
+                    .activated_accessibility_id()
+                    .map(str::to_string),
             )
         });
         assert!(gets >= 1, "WM_GETOBJECT was not delivered");

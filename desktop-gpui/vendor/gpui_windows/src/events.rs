@@ -36,6 +36,42 @@ pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
+/// Win32 can post a move when the window is invalidated under a stationary
+/// pointer. GPUI treats every forwarded move as a switch away from keyboard
+/// navigation, so only ignore stationary, button-free repeats after a key.
+#[derive(Default)]
+pub(crate) struct PointerMotion {
+    last: Cell<Option<Point<Pixels>>>,
+    keyboard: Cell<bool>,
+}
+
+impl PointerMotion {
+    // GPUI samples the pointer before the first move notification.
+    pub(crate) fn seed(&self, position: Point<Pixels>) {
+        if self.last.get().is_none() {
+            self.last.set(Some(position));
+        }
+    }
+
+    fn key_down(&self) {
+        self.keyboard.set(true);
+    }
+
+    fn reset(&self) {
+        self.last.set(None);
+        self.keyboard.set(false);
+    }
+
+    fn should_dispatch(&self, position: Point<Pixels>, dragging: bool) -> bool {
+        if self.keyboard.get() && !dragging && self.last.get() == Some(position) {
+            return false;
+        }
+        self.keyboard.set(false);
+        self.last.set(Some(position));
+        true
+    }
+}
+
 /// Coordinates window draws on the UI thread. Owned by the platform and
 /// shared with every window (like `WindowsPlatformState::cursor_visible`),
 /// because the coordination is inherently cross-window: while window A is
@@ -142,6 +178,7 @@ impl WindowsWindowInner {
                 None
             }
             WM_KILLFOCUS => {
+                self.state.pointer_motion.reset();
                 self.sync_a11y_host_focus(false);
                 None
             }
@@ -376,6 +413,22 @@ impl WindowsWindowInner {
     }
 
     fn handle_destroy_msg(&self, handle: HWND) -> Option<isize> {
+        // Release the tree while ClientToScreen still has a valid HWND. UIA
+        // can re-enter WM_GETOBJECT during disconnect, so leave the slot empty
+        // and hold no RefCell borrow across the call.
+        let had_adapter = self.state.a11y.take().is_some();
+        if had_adapter {
+            // SAFETY: WM_DESTROY runs on the owner thread before WM_NCDESTROY.
+            // A null provider disconnects only this window's cached provider.
+            unsafe {
+                windows::Win32::UI::Accessibility::UiaReturnRawElementProvider(
+                    handle,
+                    WPARAM(0),
+                    LPARAM(0),
+                    None,
+                );
+            }
+        }
         let callback = { self.state.callbacks.close.take() };
         // Re-enable parent window if this was a modal dialog
         if let Some(parent_hwnd) = self.parent_hwnd {
@@ -401,13 +454,6 @@ impl WindowsWindowInner {
     }
 
     fn handle_mouse_move_msg(&self, handle: HWND, lparam: LPARAM, wparam: WPARAM) -> Option<isize> {
-        self.record_interaction();
-        self.start_tracking_mouse(handle, TME_LEAVE);
-        self.restore_cursor_after_hide();
-
-        let Some(mut func) = self.state.callbacks.input.take() else {
-            return Some(1);
-        };
         let scale_factor = self.state.scale_factor.get();
 
         let pressed_button = match MODIFIERKEYS_FLAGS(wparam.loword() as u32) {
@@ -424,8 +470,23 @@ impl WindowsWindowInner {
         };
         let x = lparam.signed_loword() as f32;
         let y = lparam.signed_hiword() as f32;
+        let position = logical_point(x, y, scale_factor);
+        self.start_tracking_mouse(handle, TME_LEAVE);
+        if !self
+            .state
+            .pointer_motion
+            .should_dispatch(position, pressed_button.is_some())
+        {
+            return Some(1);
+        }
+        self.record_interaction();
+        self.restore_cursor_after_hide();
+
+        let Some(mut func) = self.state.callbacks.input.take() else {
+            return Some(1);
+        };
         let input = PlatformInput::MouseMove(MouseMoveEvent {
-            position: logical_point(x, y, scale_factor),
+            position,
             pressed_button,
             modifiers: current_modifiers(),
         });
@@ -436,6 +497,8 @@ impl WindowsWindowInner {
     }
 
     fn handle_mouse_leave_msg(&self) -> Option<isize> {
+        // Tracking can end without movement (e.g. a client/non-client
+        // transition). A leave has no coordinates; keep the last known point.
         self.state.hovered.set(false);
         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
         // the flag for tight `is_cursor_visible()` semantics.
@@ -487,6 +550,7 @@ impl WindowsWindowInner {
             return Some(1);
         };
 
+        self.state.pointer_motion.key_down();
         let handled = !func(input).propagate;
 
         self.state.callbacks.input.set(Some(func));
@@ -526,6 +590,7 @@ impl WindowsWindowInner {
         button: MouseButton,
         lparam: LPARAM,
     ) -> Option<isize> {
+        self.state.pointer_motion.reset();
         unsafe { SetCapture(handle) };
 
         let Some(mut func) = self.state.callbacks.input.take() else {
@@ -1093,11 +1158,6 @@ impl WindowsWindowInner {
     }
 
     fn handle_nc_mouse_move_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
-        self.record_interaction();
-        self.start_tracking_mouse(handle, TME_LEAVE | TME_NONCLIENT);
-        self.restore_cursor_after_hide();
-
-        let mut func = self.state.callbacks.input.take()?;
         let scale_factor = self.state.scale_factor.get();
 
         let mut cursor_point = POINT {
@@ -1105,8 +1165,17 @@ impl WindowsWindowInner {
             y: lparam.signed_hiword().into(),
         };
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+        let position = logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor);
+        self.start_tracking_mouse(handle, TME_LEAVE | TME_NONCLIENT);
+        if !self.state.pointer_motion.should_dispatch(position, false) {
+            return None;
+        }
+        self.record_interaction();
+        self.restore_cursor_after_hide();
+
+        let mut func = self.state.callbacks.input.take()?;
         let input = PlatformInput::MouseMove(MouseMoveEvent {
-            position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
+            position,
             pressed_button: None,
             modifiers: current_modifiers(),
         });
@@ -1123,6 +1192,7 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
+        self.state.pointer_motion.reset();
         if let Some(mut func) = self.state.callbacks.input.take() {
             let scale_factor = self.state.scale_factor.get();
             let mut cursor_point = POINT {
@@ -1899,6 +1969,30 @@ mod tests {
 
     use super::{DrawCoordinator, enqueue_if_interaction_fresh, follow_up_after_draw};
     use crate::FramePump;
+
+    #[test]
+    fn keyboard_focus_survives_stationary_moves_but_yields_to_mouse_input() {
+        use gpui::{point, px};
+        let motion = super::PointerMotion::default();
+        let p = point(px(8.), px(12.));
+        let next = point(px(8.), px(12.8));
+        motion.seed(p);
+        motion.key_down();
+        assert!(!motion.should_dispatch(p, false));
+        assert!(motion.should_dispatch(next, false));
+        assert!(motion.should_dispatch(p, false));
+        motion.key_down();
+        motion.seed(next);
+        assert!(!motion.should_dispatch(p, false));
+        assert!(!motion.should_dispatch(p, false));
+        assert!(motion.should_dispatch(next, false));
+        assert!(motion.should_dispatch(next, false));
+        motion.key_down();
+        assert!(motion.should_dispatch(next, true));
+        motion.key_down();
+        motion.reset();
+        assert!(motion.should_dispatch(next, false));
+    }
 
     use windows::{
         Win32::{

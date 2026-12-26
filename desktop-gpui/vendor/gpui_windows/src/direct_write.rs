@@ -50,6 +50,17 @@ struct DirectWriteComponents {
     system_subpixel_rendering: bool,
 }
 
+impl DirectWriteComponents {
+    fn system_fonts(&self, check_for_updates: bool) -> Result<IDWriteFontCollection1> {
+        let mut collection = None;
+        unsafe {
+            self.factory
+                .GetSystemFontCollection(false, &mut collection, check_for_updates)?;
+        }
+        collection.context("Failed to get system font collection")
+    }
+}
+
 impl Drop for DirectWriteComponents {
     fn drop(&mut self) {
         unsafe {
@@ -193,13 +204,10 @@ impl DirectWriteTextSystem {
             system_subpixel_rendering,
         };
 
-        let system_font_collection = unsafe {
-            let mut result = None;
-            components
-                .factory
-                .GetSystemFontCollection(false, &mut result, true)?;
-            result.context("Failed to get system font collection")?
-        };
+        // Use DirectWrite's current snapshot for the first frame. Forcing a
+        // filesystem update here stalls even a launch using only bundled fonts.
+        // A missing family still triggers a synchronous refresh and retry.
+        let system_font_collection = components.system_fonts(false)?;
         let custom_font_set = unsafe { components.builder.CreateFontSet()? };
         let custom_font_collection = unsafe {
             components
@@ -338,16 +346,7 @@ impl DirectWriteState {
 
         let mut font_id = select_font(self, font);
         if font_id.is_none() {
-            // try updating system fonts and reselect
-            let mut collection = None;
-            let font_collection_updated = unsafe {
-                components
-                    .factory
-                    .GetSystemFontCollection(false, &mut collection, true)
-            }
-            .log_err()
-            .is_some();
-            if font_collection_updated && let Some(collection) = collection {
+            if let Some(collection) = components.system_fonts(true).log_err() {
                 self.system_font_collection = collection;
             }
             font_id = select_font(self, font);
@@ -1283,8 +1282,13 @@ impl DirectWriteState {
     }
 
     fn all_font_names(&self, components: &DirectWriteComponents) -> Vec<String> {
-        let mut result =
-            get_font_names_from_collection(&self.system_font_collection, &components.locale);
+        // The picker can be opened long after launch. Use the latest snapshot
+        // rather than pinning the list to the one used for the first frame.
+        let current = components.system_fonts(false).log_err();
+        let mut result = get_font_names_from_collection(
+            current.as_ref().unwrap_or(&self.system_font_collection),
+            &components.locale,
+        );
         result.extend(get_font_names_from_collection(
             &self.custom_font_collection,
             &components.locale,
@@ -1976,6 +1980,32 @@ mod tests {
         D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
     };
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+
+    #[test]
+    fn stale_font_snapshot_recovers_without_invalidating_cached_faces() -> Result<()> {
+        let text = DirectWriteTextSystem::new(None)?;
+        let ui = Font {
+            family: ".SystemUIFont".into(),
+            ..Default::default()
+        };
+        let id = text.font_id(&ui)?;
+        // Simulate a launch snapshot missing a subsequently installed family
+        // without modifying the machine's font collection.
+        {
+            let mut state = text.state.write();
+            state.system_font_collection = state.custom_font_collection.clone();
+        }
+        assert!(!text.all_font_names().is_empty());
+        let mono = Font {
+            family: "Consolas".into(),
+            ..Default::default()
+        };
+        let mono_id = text.font_id(&mono)?;
+        assert!(text.glyph_for_char(mono_id, 'A').is_some());
+        assert_eq!(text.font_id(&ui)?, id);
+        assert!(text.glyph_for_char(id, 'A').is_some());
+        Ok(())
+    }
 
     #[test]
     fn test_cluster_map() {
