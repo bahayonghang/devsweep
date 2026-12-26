@@ -22,7 +22,7 @@ use super::super::{
         PlanExecutionCommand, PlanPresentationCommand,
     },
     output::{
-        ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_files, write_json,
+        ApplicationError, ExitClass, OutputSink, ResultFormat, preflight_action_files, write_report,
     },
     presentation,
 };
@@ -471,7 +471,7 @@ fn emit_scan(
             } else {
                 "partial"
             },
-            serde_json::to_value(report).unwrap(),
+            report,
         ),
     }
 }
@@ -612,12 +612,7 @@ fn emit_execution(
             ));
             write_human(cli, &text)
         }
-        _ => write_envelope(
-            cli,
-            "clean.execute",
-            outcome,
-            serde_json::to_value(report).unwrap(),
-        ),
+        _ => write_envelope(cli, "clean.execute", outcome, report),
     }
 }
 
@@ -700,19 +695,20 @@ fn write_envelope(
     cli: &Cli,
     command: &str,
     outcome: &str,
-    data: serde_json::Value,
+    data: impl serde::Serialize,
 ) -> Result<(), ApplicationError> {
-    let mut sink = OutputSink::open(cli.output_path())?;
-    write_json(
-        &mut sink,
-        &serde_json::json!({
-            "schema_version": 1,
-            "command": command,
-            "outcome": outcome,
-            "data": data,
-            "warnings": if outcome == "partial" || outcome == "skipped" { vec![outcome] } else { Vec::<&str>::new() },
-            "error": null
-        }),
+    let warnings = if matches!(outcome, "partial" | "skipped") {
+        std::slice::from_ref(&outcome)
+    } else {
+        &[]
+    };
+    write_report(
+        cli,
+        command,
+        outcome,
+        data,
+        warnings,
+        "output_serialize_failed",
     )
 }
 

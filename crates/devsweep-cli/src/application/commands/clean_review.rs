@@ -5,8 +5,8 @@ use std::fmt::Write;
 use devsweep_core::{
     filesystem::project_root_key,
     model::{
-        CleanupIntent, Evidence, ScanCoverageStatus, ScanReport, ScanTotals, Scope,
-        SizingWarningKind, UntrustedTarget,
+        CleanupIntent, Evidence, ScanCompleteness, ScanCoverage, ScanCoverageStatus,
+        ScanDiagnostic, ScanReport, ScanTotals, Scope, SizingWarningKind, UntrustedTarget,
     },
 };
 use serde_json::{Value, json};
@@ -118,20 +118,41 @@ impl<'a> Page<'a> {
         })
     }
 
-    fn json(&self, report: &ScanReport, command: &CleanReviewCommand) -> Value {
+    fn json<'r>(&self, report: &'r ScanReport, command: &CleanReviewCommand) -> ReviewPage<'r> {
         let health = &report.health;
-        let mut summary = json!(self.report);
-        summary["completeness"] = json!(health.completeness);
-        summary["coverage"] = json!((!health.coverage.is_empty()).then_some(&health.coverage));
-        summary["diagnostics"] = json!(health.diagnostics);
-        let mut page = json!({
-            "matched":self.matched, "offset":command.offset,
-            "limit":command.limit, "returned":self.rows.len(),
-        });
-        page["report"] = summary;
-        page["rows"] = self.rows.iter().map(|target| row_json(target)).collect();
-        page
+        ReviewPage {
+            matched: self.matched,
+            offset: command.offset,
+            limit: command.limit,
+            returned: self.rows.len(),
+            report: ReportSummary {
+                totals: self.report,
+                completeness: &health.completeness,
+                coverage: (!health.coverage.is_empty()).then_some(&health.coverage),
+                diagnostics: &health.diagnostics,
+            },
+            rows: self.rows.iter().map(|target| row_json(target)).collect(),
+        }
     }
+}
+
+#[derive(serde::Serialize)]
+struct ReviewPage<'a> {
+    matched: Summary,
+    offset: u64,
+    limit: u32,
+    returned: usize,
+    report: ReportSummary<'a>,
+    rows: Vec<Value>,
+}
+
+#[derive(serde::Serialize)]
+struct ReportSummary<'a> {
+    #[serde(flatten)]
+    totals: Summary,
+    completeness: &'a ScanCompleteness,
+    coverage: Option<&'a [ScanCoverage]>,
+    diagnostics: &'a [ScanDiagnostic],
 }
 
 fn row_json(target: &UntrustedTarget) -> Value {

@@ -600,16 +600,51 @@ pub(super) fn error_envelope(command: &str, error: &ApplicationError) -> serde_j
     })
 }
 
+/// Serialize borrowed data before reserving a create-new destination. A bad
+/// payload must not leave an empty file that blocks a corrected retry.
+pub(super) fn write_report(
+    cli: &Cli,
+    command: &str,
+    outcome: &str,
+    data: impl serde::Serialize,
+    warnings: &[&str],
+    serialize_error: &'static str,
+) -> Result<(), ApplicationError> {
+    #[derive(serde::Serialize)]
+    struct Report<'a, T> {
+        command: &'a str,
+        data: T,
+        error: (),
+        outcome: &'a str,
+        schema_version: u32,
+        warnings: &'a [&'a str],
+    }
+    let bytes = serde_json::to_vec(&Report {
+        command,
+        data,
+        error: (),
+        outcome,
+        schema_version: 1,
+        warnings,
+    })
+    .map_err(|error| ApplicationError::failed(serialize_error, error.to_string()))?;
+    write_json_line(&mut OutputSink::open(cli.output_path())?, bytes)
+}
+
 pub(super) fn write_json(
     sink: &mut OutputSink,
     document: &serde_json::Value,
 ) -> Result<(), ApplicationError> {
-    let mut bytes = serde_json::to_vec(document).map_err(|error| {
+    let bytes = serde_json::to_vec(document).map_err(|error| {
         ApplicationError::failed(
             "output_serialize_failed",
             format!("failed to serialize machine output: {error}"),
         )
     })?;
+    write_json_line(sink, bytes)
+}
+
+fn write_json_line(sink: &mut OutputSink, mut bytes: Vec<u8>) -> Result<(), ApplicationError> {
     bytes.push(b'\n');
     sink.write_all(&bytes).map_err(|error| {
         ApplicationError::sink(

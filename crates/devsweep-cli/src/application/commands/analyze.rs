@@ -19,7 +19,7 @@ use super::super::{
     },
     output::{
         ApplicationError, ExitClass, OutputSink, ResultFormat, from_domain_code,
-        preflight_action_files, preflight_action_output, write_json,
+        preflight_action_files, preflight_action_output, write_report,
     },
     presentation,
 };
@@ -38,9 +38,6 @@ pub(super) fn run(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
             }
             AnalyzeCommand::Overview(_) => {
                 let report = devsweep_core::analysis::analyze_overview();
-                let value = serde_json::to_value(&report).map_err(|error| {
-                    ApplicationError::failed("analyze_serialize_failed", error.to_string())
-                })?;
                 let outcome = if report
                     .rows
                     .iter()
@@ -50,9 +47,14 @@ pub(super) fn run(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
                 } else {
                     "succeeded"
                 };
-                emit_data(cli, locale, "analyze.overview", outcome, value, |locale| {
-                    Ok(presentation::analyze::overview(locale, &report))
-                })?;
+                emit_data(
+                    cli,
+                    locale,
+                    "analyze.overview",
+                    outcome,
+                    &report,
+                    |locale| Ok(presentation::analyze::overview(locale, &report)),
+                )?;
                 finish_observed(outcome, "partial_overview", "analyze_overview_failed")
             }
             AnalyzeCommand::Roots(command) => run_roots(command, locale, cli),
@@ -69,15 +71,12 @@ pub(super) fn run(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
                                 .unwrap_or_else(|_| code.to_owned());
                             ApplicationError::usage(code, message)
                         })?;
-                let value = serde_json::to_value(&report).map_err(|error| {
-                    ApplicationError::failed("analyze_serialize_failed", error.to_string())
-                })?;
                 emit_data(
                     cli,
                     locale,
                     "analyze.compare",
                     "succeeded",
-                    value,
+                    &report,
                     |locale| presentation::analyze::comparison(locale, &report),
                 )
             }
@@ -90,10 +89,7 @@ pub(super) fn run(cli: &Cli, locale: Locale) -> Result<(), ApplicationError> {
                 } else {
                     "partial"
                 };
-                let value = serde_json::to_value(&result).map_err(|error| {
-                    ApplicationError::failed("analyze_serialize_failed", error.to_string())
-                })?;
-                emit_data(cli, locale, "analyze.largest", outcome, value, |locale| {
+                emit_data(cli, locale, "analyze.largest", outcome, &result, |locale| {
                     presentation::analyze::largest(locale, &result)
                 })
             }
@@ -125,22 +121,14 @@ fn emit_scan(
         AnalyzeCompleteness::Complete => "succeeded",
         AnalyzeCompleteness::PartialBudget | AnalyzeCompleteness::Canceled => "partial",
     };
-    match cli.result_format() {
-        ResultFormat::Human => {
-            let text = presentation::analyze::scan_snapshot(locale, snapshot).map_err(|error| {
-                ApplicationError::failed("catalogue_render_failed", error.to_string())
-            })?;
-            write_human(cli, &text)
-        }
-        _ => write_envelope(
-            cli,
-            "analyze.scan",
-            result_outcome,
-            serde_json::to_value(snapshot).map_err(|error| {
-                ApplicationError::failed("analyze_serialize_failed", error.to_string())
-            })?,
-        ),
-    }
+    emit_data(
+        cli,
+        locale,
+        "analyze.scan",
+        result_outcome,
+        snapshot,
+        |locale| presentation::analyze::scan_snapshot(locale, snapshot),
+    )
 }
 
 fn write_human(cli: &Cli, text: &str) -> Result<(), ApplicationError> {
@@ -155,20 +143,9 @@ fn write_envelope(
     cli: &Cli,
     command: &str,
     outcome: &str,
-    data: serde_json::Value,
+    data: impl serde::Serialize,
 ) -> Result<(), ApplicationError> {
-    let mut sink = OutputSink::open(cli.output_path())?;
-    write_json(
-        &mut sink,
-        &serde_json::json!({
-            "schema_version": 1,
-            "command": command,
-            "outcome": outcome,
-            "data": data,
-            "warnings": [],
-            "error": null
-        }),
-    )
+    write_report(cli, command, outcome, data, &[], "output_serialize_failed")
 }
 
 fn map_anyhow(code: &'static str, error: anyhow::Error) -> ApplicationError {
@@ -182,9 +159,7 @@ fn run_roots(
 ) -> Result<(), ApplicationError> {
     let report = list_analyze_roots(&command.root).map_err(map_observe)?;
     let outcome = roots_outcome(&report);
-    let value = serde_json::to_value(&report)
-        .map_err(|error| ApplicationError::failed("analyze_serialize_failed", error.to_string()))?;
-    emit_data(cli, locale, "analyze.roots", outcome, value, |locale| {
+    emit_data(cli, locale, "analyze.roots", outcome, &report, |locale| {
         presentation::analyze::roots(locale, &report)
     })?;
     finish_observed(outcome, "partial_roots", "analyze_roots_failed")
@@ -198,9 +173,7 @@ fn run_list(
     let snapshot = load_snapshot(&command.snapshot)?;
     let page = list_analyze_children(&snapshot, command.node, command.offset, command.limit)
         .map_err(map_observe)?;
-    let value = serde_json::to_value(&page)
-        .map_err(|error| ApplicationError::failed("analyze_serialize_failed", error.to_string()))?;
-    emit_data(cli, locale, "analyze.list", "succeeded", value, |locale| {
+    emit_data(cli, locale, "analyze.list", "succeeded", &page, |locale| {
         presentation::analyze::list_children(locale, &page)
     })
 }
@@ -212,14 +185,12 @@ fn run_explain(
 ) -> Result<(), ApplicationError> {
     let snapshot = load_snapshot(&command.snapshot)?;
     let explanation = explain_analyze_node(&snapshot, command.node).map_err(map_observe)?;
-    let value = serde_json::to_value(&explanation)
-        .map_err(|error| ApplicationError::failed("analyze_serialize_failed", error.to_string()))?;
     emit_data(
         cli,
         locale,
         "analyze.explain",
         "succeeded",
-        value,
+        &explanation,
         |locale| presentation::analyze::explain(locale, &explanation),
     )
 }
@@ -229,7 +200,7 @@ fn emit_data<F>(
     locale: Locale,
     command: &str,
     outcome: &str,
-    value: serde_json::Value,
+    value: impl serde::Serialize,
     human: F,
 ) -> Result<(), ApplicationError>
 where
@@ -242,7 +213,14 @@ where
             })?;
             write_human(cli, &text)
         }
-        _ => write_envelope(cli, command, outcome, value),
+        _ => write_report(
+            cli,
+            command,
+            outcome,
+            value,
+            &[],
+            "analyze_serialize_failed",
+        ),
     }
 }
 
@@ -419,14 +397,7 @@ fn emit_preview(
             })?;
             write_human(cli, &text)
         }
-        _ => write_envelope(
-            cli,
-            "analyze.trash-preview",
-            "succeeded",
-            serde_json::to_value(preview).map_err(|error| {
-                ApplicationError::failed("output_serialize_failed", error.to_string())
-            })?,
-        ),
+        _ => write_envelope(cli, "analyze.trash-preview", "succeeded", preview),
     }
 }
 
@@ -447,14 +418,7 @@ fn emit_execute(
             })?;
             write_human(cli, &text)
         }
-        _ => write_envelope(
-            cli,
-            "analyze.trash-execute",
-            outcome,
-            serde_json::to_value(report).map_err(|error| {
-                ApplicationError::failed("output_serialize_failed", error.to_string())
-            })?,
-        ),
+        _ => write_envelope(cli, "analyze.trash-execute", outcome, report),
     }
 }
 
