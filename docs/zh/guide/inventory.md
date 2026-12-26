@@ -14,6 +14,11 @@ devsweep analyze scan --root PATH
 devsweep analyze scan --root C:\code --format json --output analyze.json
 ```
 
+`analyze largest` 和 `analyze compare` 都能读取保存的 JSON 报告，也能直接读取
+报告中 `data` 对应的快照。如果快照字段或报告的 `command`、`schema_version`、
+`data` 重复出现，程序会返回 `invalid_snapshot`，不会自行选择其中一个值。
+请重新导出报告，不要手动修改。
+
 已安装软件清单是另一个模式：[`software inventory`](/zh/guide/software)。
 
 ## 报告含义

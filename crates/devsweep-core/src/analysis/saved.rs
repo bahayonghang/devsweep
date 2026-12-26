@@ -648,10 +648,9 @@ pub(crate) fn validate_saved_snapshot(
     if root.name.is_empty() || root.name.contains('\0') {
         return Err(AnalyzeSavedError::InvalidSnapshot);
     }
-    let mut seen = HashSet::new();
-    let mut by_id = HashMap::new();
+    let mut by_id = HashMap::with_capacity(snapshot.nodes.len());
     for node in &snapshot.nodes {
-        if !seen.insert(node.id) {
+        if by_id.insert(node.id, node).is_some() {
             return Err(AnalyzeSavedError::DuplicateNodeId(node.id));
         }
         if node.warnings.len() as u32 > MAX_WARNINGS {
@@ -660,22 +659,9 @@ pub(crate) fn validate_saved_snapshot(
         if node.id != 0 && !child_name_ok(&node.name) {
             return Err(AnalyzeSavedError::InvalidSnapshot);
         }
-        by_id.insert(node.id, node);
     }
-    if snapshot
-        .nodes
-        .iter()
-        .filter(|node| node.parent_id.is_none())
-        .count()
-        != 1
-    {
-        return Err(AnalyzeSavedError::InvalidSnapshot);
-    }
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    for node in &snapshot.nodes {
-        if node.id == 0 {
-            continue;
-        }
+    let mut children: HashMap<u32, Vec<&AnalyzeNodeV1>> = HashMap::new();
+    for node in &snapshot.nodes[1..] {
         let Some(parent_id) = node.parent_id else {
             return Err(AnalyzeSavedError::InvalidSnapshot);
         };
@@ -685,51 +671,39 @@ pub(crate) fn validate_saved_snapshot(
         if parent.kind != AnalyzeNodeKind::Directory {
             return Err(AnalyzeSavedError::InvalidSnapshot);
         }
-        children.entry(parent_id).or_default().push(node.id);
+        children.entry(parent_id).or_default().push(node);
     }
-    let mut visiting = HashSet::new();
-    let mut counts = HashMap::new();
-    fn walk(
-        id: u32,
-        children: &HashMap<u32, Vec<u32>>,
-        by_id: &HashMap<u32, &AnalyzeNodeV1>,
-        visiting: &mut HashSet<u32>,
-        counts: &mut HashMap<u32, (u32, u32)>,
-        depth: u16,
-    ) -> Result<(), AnalyzeSavedError> {
+    drop(by_id);
+
+    // Every non-root has exactly one parent and the root has none. A cycle
+    // cannot be reachable from the root; it leaves the visited count short.
+    let mut pending = vec![(root, 0u16)];
+    let mut visited = 0;
+    while let Some((node, depth)) = pending.pop() {
         if depth > MAX_LOGICAL_DEPTH {
             return Err(AnalyzeSavedError::InvalidSnapshot);
         }
-        if !visiting.insert(id) {
+        visited += 1;
+        let kids = children
+            .get(&node.id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if node.immediate_count as usize != kids.len() {
             return Err(AnalyzeSavedError::InvalidSnapshot);
         }
-        let kids = children.get(&id).map(Vec::as_slice).unwrap_or(&[]);
-        let mut recursive = kids.len() as u32;
+        // Check each local equation down to the leaves. Widen before adding
+        // untrusted counts so a forged subtree cannot wrap or saturate.
+        let mut descendants = kids.len() as u64;
         for &child in kids {
-            walk(
-                child,
-                children,
-                by_id,
-                visiting,
-                counts,
-                depth.saturating_add(1),
-            )?;
-            recursive =
-                recursive.saturating_add(counts.get(&child).map(|(_, rec)| *rec).unwrap_or(0));
+            descendants += u64::from(child.recursive_count);
+            pending.push((child, depth + 1));
         }
-        visiting.remove(&id);
-        counts.insert(id, (kids.len() as u32, recursive));
-        let _ = by_id;
-        Ok(())
+        if descendants != u64::from(node.recursive_count) {
+            return Err(AnalyzeSavedError::InvalidSnapshot);
+        }
     }
-    walk(0, &children, &by_id, &mut visiting, &mut counts, 0)?;
-    for node in &snapshot.nodes {
-        let Some((immediate, recursive)) = counts.get(&node.id) else {
-            return Err(AnalyzeSavedError::InvalidSnapshot);
-        };
-        if node.immediate_count != *immediate || node.recursive_count != *recursive {
-            return Err(AnalyzeSavedError::InvalidSnapshot);
-        }
+    if visited != snapshot.nodes.len() {
+        return Err(AnalyzeSavedError::InvalidSnapshot);
     }
     Ok(())
 }

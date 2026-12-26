@@ -15,6 +15,11 @@ Use `--format json` when another tool needs the report, and optional create-new
 devsweep analyze scan --root C:\code --format json --output analyze.json
 ```
 
+`analyze largest` and `analyze compare` accept either the saved JSON report
+or its `data` snapshot. If a snapshot field or the report's `command`,
+`schema_version` or `data` appears twice, the reader returns `invalid_snapshot`
+instead of choosing one value. Export a fresh report rather than editing it.
+
 Installed-software listing is a different mode: [`software inventory`](/guide/software).
 
 ## What the report means

@@ -132,6 +132,65 @@ fn a_truncated_directory_has_no_access_aggregate() {
 }
 
 #[test]
+fn saved_snapshot_rejects_ambiguous_fields_without_losing_raw_or_wrapped_input() {
+    let (root, fs) = map_tree();
+    let (outcome, _) = analyze_with_fs_and_stats(&root, &fs, None, None, false).unwrap();
+    let snapshot = outcome.snapshot();
+    let raw = serde_json::to_string(snapshot).unwrap();
+    let wrapped = format!(r#"{{"data":{raw},"command":"analyze.scan","schema_version":1}}"#);
+    for doc in [&raw, &wrapped] {
+        assert_eq!(
+            &super::decode_analyze_snapshot(doc.as_bytes()).unwrap(),
+            snapshot
+        );
+        let duplicate = doc.replacen(r#""bytes":"#, r#""bytes":4,"bytes":"#, 1);
+        assert!(super::decode_analyze_snapshot(duplicate.as_bytes()).is_err());
+    }
+    for prefix in [
+        r#""command":"other","#,
+        r#""schema_version":2,"#,
+        r#""data":null,"#,
+    ] {
+        let conflict = format!("{{{prefix}{}", &wrapped[1..]);
+        assert!(super::decode_analyze_snapshot(conflict.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn saved_tree_requires_all_nodes_to_be_reachable_with_exact_counts() {
+    use super::saved::validate_saved_snapshot;
+    let (root, fs) = map_tree();
+    let (outcome, _) = analyze_with_fs_and_stats(&root, &fs, None, None, false).unwrap();
+    let mut doc = outcome.snapshot().clone();
+    let chain = |depth: u32| {
+        (0..=depth)
+            .map(|id| {
+                let mut node = outcome.snapshot().nodes[0].clone();
+                node.id = id;
+                node.name = format!("n{id}");
+                node.parent_id = id.checked_sub(1);
+                node.immediate_count = u32::from(id != depth);
+                node.recursive_count = depth - id;
+                node
+            })
+            .collect()
+    };
+    doc.nodes = chain(u32::from(MAX_LOGICAL_DEPTH));
+    doc.nodes[1..].reverse();
+    validate_saved_snapshot(&doc).unwrap();
+    doc.nodes = chain(u32::from(MAX_LOGICAL_DEPTH) + 1);
+    assert!(validate_saved_snapshot(&doc).is_err());
+    doc.nodes = chain(2);
+    doc.nodes[1].recursive_count = u32::MAX;
+    assert!(validate_saved_snapshot(&doc).is_err());
+    doc.nodes = chain(2);
+    doc.nodes[0].immediate_count = 0;
+    doc.nodes[0].recursive_count = 0;
+    doc.nodes[1].parent_id = Some(2);
+    assert!(validate_saved_snapshot(&doc).is_err());
+}
+
+#[test]
 fn complete_snapshot_reconciles_parent_child_totals() {
     let (root, fs) = map_tree();
     let (outcome, stats) =

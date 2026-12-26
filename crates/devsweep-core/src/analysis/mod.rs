@@ -24,17 +24,27 @@ pub fn decode_analyze_snapshot(bytes: &[u8]) -> Result<AnalyzeSnapshotV1, Analyz
     if bytes.len() as u64 > ANALYZE_TRASH_PLAN_MAX_BYTES {
         return Err(AnalyzeCompareError::InvalidSnapshot);
     }
-    let mut value: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| AnalyzeCompareError::InvalidSnapshot)?;
-    if value.get("schema_version") == Some(&serde_json::json!(1))
-        && value.get("command") == Some(&serde_json::json!("analyze.scan"))
-    {
-        value = value
-            .get_mut("data")
-            .ok_or(AnalyzeCompareError::InvalidSnapshot)?
-            .take();
+    // A raw snapshot denies unknown fields, so a scan envelope fails at
+    // its first key. Decode into the DTO directly: a Value tree would both
+    // duplicate the nodes and silently discard conflicting object keys.
+    if let Ok(snapshot) = serde_json::from_slice(bytes) {
+        return Ok(snapshot);
     }
-    serde_json::from_value(value).map_err(|_| AnalyzeCompareError::InvalidSnapshot)
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        schema_version: u32,
+        command: String,
+        data: AnalyzeSnapshotV1,
+    }
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(AnalyzeCompareError::InvalidSnapshot);
+    }
+    let envelope: Envelope =
+        serde_json::from_slice(bytes).map_err(|_| AnalyzeCompareError::InvalidSnapshot)?;
+    if envelope.schema_version != 1 || envelope.command != "analyze.scan" {
+        return Err(AnalyzeCompareError::InvalidSnapshot);
+    }
+    Ok(envelope.data)
 }
 pub use compare::{
     AnalyzeCompareError, AnalyzeComparisonV1, AnalyzeDifference, AnalyzeDifferenceRow,
