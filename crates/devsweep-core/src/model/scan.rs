@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -71,12 +71,9 @@ struct ScanHealthWire {
 impl TryFrom<ScanHealthWire> for ScanHealth {
     type Error = String;
     fn try_from(wire: ScanHealthWire) -> Result<Self, Self::Error> {
-        for (index, entry) in wire.coverage.iter().enumerate() {
-            if entry.id.trim().is_empty()
-                || wire.coverage[..index]
-                    .iter()
-                    .any(|prior| prior.scope == entry.scope && prior.id == entry.id)
-            {
+        let mut identities = HashSet::with_capacity(wire.coverage.len());
+        for entry in &wire.coverage {
+            if entry.id.trim().is_empty() || !identities.insert((entry.scope, entry.id.as_str())) {
                 return Err("coverage requires unique nonempty (scope,id) identities".to_string());
             }
             if entry.status.is_incomplete() && wire.completeness.is_complete() {
@@ -169,7 +166,7 @@ pub struct ScanCoverage {
 }
 
 /// Kind of coverage unit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanCoverageScope {
     Project,
@@ -596,6 +593,32 @@ mod tests {
                 .coverage
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn external_coverage_preserves_order_and_exact_scoped_identities() {
+        let mut health = ScanHealth::complete();
+        for (scope, id) in [
+            (ScanCoverageScope::Project, "npm"),
+            (ScanCoverageScope::Provider, "npm"),
+            (ScanCoverageScope::Project, "npm "),
+        ] {
+            health.coverage.push(ScanCoverage {
+                scope,
+                id: id.into(),
+                status: ScanCoverageStatus::Empty,
+                path: None,
+                target_count: 0,
+                detail: String::new(),
+            });
+        }
+        let decode =
+            |h: &ScanHealth| serde_json::from_slice::<ScanHealth>(&serde_json::to_vec(h).unwrap());
+        assert_eq!(decode(&health).unwrap().coverage, health.coverage);
+        health.coverage.push(health.coverage[0].clone());
+        assert!(decode(&health).is_err());
+        health.coverage.last_mut().unwrap().id = "  ".into();
+        assert!(decode(&health).is_err());
     }
 
     #[test]
