@@ -562,6 +562,10 @@ native caption targets are optical or system geometry, not text spacing.
   primary; editing or dismissing the picker never starts a scan. All defaults
   to projects only. Global access needs fresh consent per scan. Downloads is
   independent. Show the effective scope beside the control, not in a tooltip.
+  A short underline marks the chosen scope independently of the focus ring.
+  Within that group Left and Right wrap focus without changing the selection
+  or invalidating a review. Enter or Space selects the focused scope. Alt+Left
+  and Alt+Right still switch modes.
 - At 720 by 560 logical px and 125% text, keep a drag target, the window menu,
   theme, settings and caption controls on the first row. Move modes below
   when needed; omit decorative icons before ever omitting a word. Wrap long
@@ -742,9 +746,11 @@ product keeps one named weight per role.
 - Radii: paper 20px, well 16px, inner item (row, input, tile, treemap canvas)
   12px, buttons, tags and segments pill. A checkbox glyph, a treemap cell and
   a legend swatch keep a 4px corner.
-- Outside setup, the first row is status, then the figure, then the action. On
-  the field the status is set in `{colors.ink}` at title size, because
-  secondary text does not sit on the field.
+- Outside setup, the first row is status, then the figure, then the action.
+  Use title-size ink for a standalone status and always on the field. On
+  paper above a figure, use muted body text. Use tabular figures for counts.
+  Clean setup pairs the folder count with its not-yet-scanned state. Software
+  shows a single total until filtered; empty lists have no pager.
 - The smallest window is 720 by 560 logical px. Mode tabs keep their text
   labels at 720 and wider, at every text scale.
 
@@ -767,8 +773,9 @@ product keeps one named weight per role.
   apart, never nested, no blur): a top status paper and a bottom read-only
   discovery paper. Use wells inside each paper with inner gaps strictly smaller
   than container padding on the 4px (`0.25rem`) rem grid.
-- Single focal budget: the top paper carries the active phase, cancel /
-  canceling-waiting control and a three-column `tabular-nums` metric strip
+- The fixed status announces the active phase or cancellation. The top paper
+  groups capacity estimates with the cancel / canceling-waiting control
+  and a three-column `tabular-nums` metric strip
   (discovered target count, verified capacity, partial lower-bound and unknown
   count). The bottom paper stays low-chroma and neutral.
 - Metric context: label every figure with its scope and confidence. With zero

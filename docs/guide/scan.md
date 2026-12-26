@@ -61,11 +61,17 @@ implied to be covered.
 
 ## Select desktop folders
 
-In Clean, add existing absolute paths under **Project folders**, or choose one of
-the suggested existing folders. You can select folders on different drives.
-The desktop remembers validated selections and displays them before scanning;
-it does not silently use the application's launch directory. When Projects is
-enabled, select at least one folder. Turn Projects off to scan only global caches.
+In **Clean**, Tab to **Scan scope**. The underline marks the selected scope.
+Left and Right move the focus ring, wrapping at either end. Press Enter or
+Space to select the focused scope. Neither moving focus nor choosing a scope
+starts a scan. Alt+Left and Alt+Right still switch modes.
+
+**Project artifacts** and **All** need at least one folder. Select existing
+folders, including folders on different drives, or choose a suggested folder.
+The desktop remembers validated selections and shows them before scanning.
+It never silently uses the launch directory. **All** starts with projects only.
+Including global caches, whether in **All** or **Global caches**, requires
+confirmation for each scan.
 
 Duplicate selections are removed. Removing a nested selection does not exclude
 it while a selected parent still covers it. Use [Protection](/guide/protection)

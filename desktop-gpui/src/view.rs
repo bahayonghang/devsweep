@@ -16,6 +16,7 @@ use gpui::{
     FontWeight, KeyBinding, PathPromptOptions, SharedString, TitlebarOptions, Window, WindowBounds,
     WindowControlArea, WindowOptions, actions, div, img, prelude::*, px, rems, rgb, size,
 };
+#[cfg(not(windows))]
 use gpui_platform::application;
 #[cfg(windows)]
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -52,10 +53,11 @@ mod paging;
 #[cfg(windows)]
 mod tray_panel;
 
-const ICON_NAME: &str = "devsweep-icon-master.png";
+const ICON_NAME: &str = "devsweep-titlebar.png";
 const COPY_NAME: &str = "copy.txt";
 const EARTH_NAME: &str = "earth-still.png";
-const ICON_BYTES: &[u8] = include_bytes!("../assets/devsweep-icon-master.png");
+// Offline 128px Lanczos reduction of the 1254px master, including alpha.
+const ICON_BYTES: &[u8] = include_bytes!("../assets/devsweep-titlebar.png");
 const COPY_BYTES: &[u8] = include_bytes!("../assets/copy.txt");
 // Natural Earth still (SHA-256
 // 1826f0bd821a838717f4cd8756d3fa50c85ada38395f8a8bfaa638e0620cfe18, public
@@ -210,7 +212,9 @@ actions!(
         AnalyzeMenuClose,
         AnalyzeMenuChoose,
         FocusNextControl,
-        FocusPrevControl
+        FocusPrevControl,
+        FocusNextScope,
+        FocusPrevScope
     ]
 );
 
@@ -243,6 +247,7 @@ impl AssetSource for PackagedAssets {
 
 pub struct ShellView {
     focus_handle: FocusHandle,
+    scope_focus: [FocusHandle; page_clean::SCOPES.len()],
     material: WindowMaterial,
     /// The bundled default face registered at startup.
     bundled_font: bool,
@@ -504,8 +509,12 @@ impl ShellView {
     }
 
     fn clean_scope(&mut self, scope: CleanScope, cx: &mut Context<Self>) {
+        let previous = self.session.clean_workbench().selected_scope();
         self.session.clean_choose_scope(scope);
-        cx.notify();
+        if self.session.clean_workbench().selected_scope() != previous {
+            self.paging.page.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        }
     }
 
     fn clean_confirm_global(&mut self, cx: &mut Context<Self>) {
@@ -1700,6 +1709,7 @@ fn page_bar_styled(
     let status = status.and_then(text);
     let figure = figure.and_then(text);
     let lead = status.is_some() || figure.is_some();
+    let status_is_title = on_field || figure.is_none();
     let has_actions = !actions.is_empty();
     div()
         .flex()
@@ -1715,17 +1725,13 @@ fn page_bar_styled(
                     .flex_1()
                     .min_w(rems(12.0))
                     .when_some(status, |column, status| {
-                        column.child(if on_field {
-                            div()
-                                .text_size(ui::TYPE_TITLE)
+                        let line = div().font_features(ui::tabular_numerals()).child(status);
+                        column.child(if status_is_title {
+                            line.text_size(ui::TYPE_TITLE)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(t.ink))
-                                .child(status)
                         } else {
-                            div()
-                                .text_size(ui::TYPE_BODY)
-                                .text_color(rgb(t.muted))
-                                .child(status)
+                            line.text_size(ui::TYPE_BODY).text_color(rgb(t.muted))
                         })
                     })
                     .when_some(figure, |column, figure| {
@@ -2802,6 +2808,13 @@ fn should_close_main(
     }
 }
 
+#[cfg(windows)]
+fn application() -> gpui::Application {
+    let platform = gpui_windows::WindowsPlatform::new_windowed()
+        .expect("failed to initialize Windows platform");
+    gpui::Application::with_platform(std::rc::Rc::new(platform))
+}
+
 pub fn run(session: Session) {
     // Window HICONs also live for the whole run; `WM_SETICON` does not copy.
     #[cfg(windows)]
@@ -2830,6 +2843,8 @@ pub fn run(session: Session) {
                 // Space click the focused one.
                 KeyBinding::new("tab", FocusNextControl, None),
                 KeyBinding::new("shift-tab", FocusPrevControl, None),
+                KeyBinding::new("left", FocusPrevScope, Some("CleanScopes")),
+                KeyBinding::new("right", FocusNextScope, Some("CleanScopes")),
                 // F7 cycles Found-phase sort and does not change mode.
                 KeyBinding::new("f7", CycleCleanSort, None),
                 KeyBinding::new("pageup", CleanPageUp, None),
@@ -2966,6 +2981,7 @@ pub fn run(session: Session) {
                             material,
                             bundled_font,
                             focus_handle: cx.focus_handle(),
+                            scope_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
                             session,
                             save_error: None,
                             search: search.clone(),
@@ -3797,9 +3813,9 @@ mod tests {
             (
                 Locale::En,
                 "The task could not start. No action was dispatched.",
-                "1 of 1",
+                "1 item",
             ),
-            (Locale::ZhCn, "任务未能启动，未派发操作。", "1 / 1 项"),
+            (Locale::ZhCn, "任务未能启动，未派发操作。", "共 1 项"),
         ] {
             let mut session = Session::unbacked();
             session.set_locale(locale);

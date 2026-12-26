@@ -11,6 +11,13 @@ use review::action;
 const MAP_WIDTH: f32 = 640.0;
 const MAP_HEIGHT: f32 = 260.0;
 
+pub(super) const SCOPES: [CleanScope; 4] = [
+    CleanScope::Project,
+    CleanScope::Global,
+    CleanScope::All,
+    CleanScope::Downloads,
+];
+
 fn preview_status(
     t: &Theme,
     locale: copy::Locale,
@@ -291,6 +298,8 @@ impl ShellView {
         let roots = self.session.shell().scan_roots();
         let confirming = workbench.prompt() == CleanLandingPrompt::ConfirmGlobal;
         let detail = copy::clean_scope_detail(locale, scope.id());
+        let selection =
+            SharedString::from(copy::clean_landing_status(locale, project, roots.len()));
         let mut setup = ui::paper(t)
             .w_full()
             .max_w(rems(44.0))
@@ -300,8 +309,12 @@ impl ShellView {
                 ui::card_header(t, copy::clean_scope_prompt(locale))
                     .flex_wrap()
                     .child(
-                        ui::muted(t, copy::clean_landing_status(locale, project, roots.len()))
-                            .text_size(ui::TYPE_META),
+                        ui::muted(t, selection.clone())
+                            .id("clean-setup-status")
+                            .accessibility_id("clean-setup-status")
+                            .role(gpui::Role::Status)
+                            .aria_label(selection)
+                            .font_features(ui::tabular_numerals()),
                     ),
             )
             .child(self.clean_scope_tabs(t, cx))
@@ -546,38 +559,65 @@ impl ShellView {
         row.into_any_element()
     }
 
+    /// Moving focus is not a scope edit: only activation can retire a preview.
+    fn step_scope_focus(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.scope_focus.iter().position(|f| f.is_focused(window)) else {
+            cx.propagate();
+            return;
+        };
+        let n = SCOPES.len();
+        let next = if forward { index + 1 } else { index + n - 1 } % n;
+        window.focus(&self.scope_focus[next], cx);
+        window.dispatch_action(Box::new(RevealCleanFocus), cx);
+    }
+
     fn clean_scope_tabs(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let locale = self.session.locale();
-        div()
-            .flex()
-            .child(
-                self.reveal_section(ui::segmented(t).id("clean-scopes"), cx)
-                    .role(gpui::Role::TabList)
-                    .aria_label(copy::clean_scope_prompt(locale))
-                    .children(
-                        [
-                            CleanScope::Project,
-                            CleanScope::Global,
-                            CleanScope::All,
-                            CleanScope::Downloads,
-                        ]
-                        .map(|scope| {
-                            ui::segment(
-                                t,
-                                ElementId::Name(SharedString::from(format!(
-                                    "clean-scope-{}",
-                                    scope.id()
-                                ))),
-                                match scope {
-                                    CleanScope::Project => copy::clean_scope_project(locale),
-                                    CleanScope::Global => copy::clean_scope_global(locale),
-                                    CleanScope::Downloads => {
-                                        copy::pick(locale, "Downloads", "下载目录")
-                                    }
-                                    CleanScope::All => copy::clean_scope_all(locale),
-                                },
-                                self.session.clean_workbench().selected_scope() == scope,
-                            )
+        let selected = self.session.clean_workbench().selected_scope();
+        let tabs = self
+            .reveal_section(ui::segmented(t).id("clean-scopes"), cx)
+            .role(gpui::Role::TabList)
+            .aria_label(copy::clean_scope_prompt(locale))
+            .key_context("CleanScopes")
+            .on_action(cx.listener(|this, _: &FocusPrevScope, window, cx| {
+                this.step_scope_focus(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusNextScope, window, cx| {
+                this.step_scope_focus(true, window, cx);
+            }))
+            .children(
+                SCOPES
+                    .into_iter()
+                    .zip(&self.scope_focus)
+                    .map(|(scope, focus)| {
+                        let (id, label) = match scope {
+                            CleanScope::Project => {
+                                ("clean-scope-project", copy::clean_scope_project(locale))
+                            }
+                            CleanScope::Global => {
+                                ("clean-scope-global", copy::clean_scope_global(locale))
+                            }
+                            CleanScope::All => ("clean-scope-all", copy::clean_scope_all(locale)),
+                            CleanScope::Downloads => (
+                                "clean-scope-downloads",
+                                copy::pick(locale, "Downloads", "下载目录"),
+                            ),
+                        };
+                        ui::segment(t, id, label, selected == scope)
+                            .track_focus(focus)
+                            .relative()
+                            .when(selected == scope, |tab| {
+                                tab.child(
+                                    div()
+                                        .absolute()
+                                        .bottom(px(3.))
+                                        .left(gpui::relative(0.34))
+                                        .right(gpui::relative(0.34))
+                                        .h(px(2.))
+                                        .rounded_full()
+                                        .bg(gpui::rgb(t.input)),
+                                )
+                            })
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.clean_scope(scope, cx)),
                             )
@@ -585,10 +625,9 @@ impl ShellView {
                                 gpui::AccessibleAction::Click,
                                 on_view_a11y(cx, move |this, cx| this.clean_scope(scope, cx)),
                             )
-                        }),
-                    ),
-            )
-            .into_any_element()
+                    }),
+            );
+        div().flex().child(tabs).into_any_element()
     }
 
     fn clean_root_picker(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -708,7 +747,8 @@ impl ShellView {
         let locale = self.session.locale();
         let workbench = self.session.clean_workbench();
         let canceling = workbench.scan_cancel_requested();
-        let title = workbench.scan_progress_label(locale);
+        // The fixed page status already announces phase, count and cancellation.
+        let title = copy::pick(locale, "Capacity estimates", "容量估算");
         let live = workbench.live_preview();
         let found = workbench.found_so_far();
         let has_items = live.is_some_and(|preview| preview.total_count > 0);
@@ -809,8 +849,8 @@ impl ShellView {
         let accent = if canceling { t.warning } else { t.input };
         let status_card = ui::paper(t)
             .id("clean-progress")
-            .role(gpui::Role::Status)
-            .aria_label(SharedString::from(title.clone()))
+            .role(gpui::Role::Group)
+            .aria_label(title)
             .gap(ui::SPACE_3)
             .p(ui::SPACE_4)
             .child(

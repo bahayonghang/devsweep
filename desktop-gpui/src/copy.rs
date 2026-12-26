@@ -2064,8 +2064,9 @@ pub fn clean_landing_status(locale: Locale, project: bool, roots: usize) -> Stri
     match (locale, project, roots) {
         (Locale::En, true, 0) => "No folder chosen".to_string(),
         (Locale::ZhCn, true, 0) => "尚未选择文件夹".to_string(),
-        (Locale::En, true, _) => "Not scanned yet · folders chosen".to_string(),
-        (Locale::ZhCn, true, _) => "尚未扫描 · 已选择文件夹".to_string(),
+        (Locale::En, true, 1) => "1 folder · Not scanned yet".to_string(),
+        (Locale::En, true, _) => format!("{roots} folders · Not scanned yet"),
+        (Locale::ZhCn, true, _) => format!("已选 {roots} 个文件夹 · 尚未扫描"),
         (Locale::En, false, _) => "Not scanned yet".to_string(),
         (Locale::ZhCn, false, _) => "尚未扫描".to_string(),
     }
@@ -3029,11 +3030,11 @@ mod tests {
         );
         assert_eq!(
             clean_landing_status(Locale::En, true, 1),
-            "Not scanned yet · folders chosen"
+            "1 folder · Not scanned yet"
         );
         assert_eq!(
             clean_landing_status(Locale::En, true, 3),
-            "Not scanned yet · folders chosen"
+            "3 folders · Not scanned yet"
         );
         assert_eq!(
             clean_landing_status(Locale::En, false, 3),
@@ -3045,7 +3046,7 @@ mod tests {
         );
         assert_eq!(
             clean_landing_status(Locale::ZhCn, true, 2),
-            "尚未扫描 · 已选择文件夹"
+            "已选 2 个文件夹 · 尚未扫描"
         );
         assert_eq!(clean_landing_status(Locale::ZhCn, false, 0), "尚未扫描");
     }

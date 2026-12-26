@@ -940,14 +940,10 @@ impl ShellView {
                         .child(self.setting_row(
                             t,
                             copy::theme_label(locale),
-                            format!(
-                                "{} · {}",
-                                theme.as_str(),
-                                copy::pick(
-                                    locale,
-                                    "Windows high contrast always wins",
-                                    "Windows 高对比度始终优先"
-                                )
+                            copy::pick(
+                                locale,
+                                "Windows high contrast takes precedence.",
+                                "Windows 高对比度设置优先。",
                             ),
                             appearance,
                         )))
@@ -974,8 +970,8 @@ impl ShellView {
                             copy::pick(locale, "Motion", "动效"),
                             copy::pick(
                                 locale,
-                                "Controls active progress motion such as scanning. Switches to static feedback when Reduced or when system animations are off. Static pages do not change.",
-                                "控制扫描进度等活跃动效；选择减少动画或系统关闭动画时切换为静态反馈，静态页面保持不变。",
+                                "Progress stays visible without animation when reduced here or disabled in Windows.",
+                                "选择“减少”或在 Windows 中关闭动画后，仍显示静态进度。",
                             ),
                             motion,
                         )))

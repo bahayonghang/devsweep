@@ -14,7 +14,13 @@ pub(super) fn software_status(session: &Session, loading: bool) -> String {
             copy::Locale::ZhCn => format!("{} 个应用 · 正在读取其他来源…", review.item_count()),
         };
     }
-    if loading || (review.item_count() == 0 && !review.lines().is_empty()) {
+    if !loading
+        && review.item_count() == 0
+        && let Some(first) = review.lines().first()
+    {
+        return copy::software_review_line(locale, first);
+    }
+    if loading {
         review
             .lines()
             .iter()
@@ -24,9 +30,12 @@ pub(super) fn software_status(session: &Session, loading: bool) -> String {
     } else if review.item_count() > 0 {
         let visible = session.shell().window_row_count(Mode::Software);
         let total = review.item_count();
-        match locale {
-            copy::Locale::En => format!("{visible} of {total}"),
-            copy::Locale::ZhCn => format!("{visible} / {total} 项"),
+        match (locale, visible == total) {
+            (copy::Locale::En, true) if total == 1 => "1 item".to_string(),
+            (copy::Locale::En, true) => format!("{total} items"),
+            (copy::Locale::ZhCn, true) => format!("共 {total} 项"),
+            (copy::Locale::En, false) => format!("{visible} of {total} matched"),
+            (copy::Locale::ZhCn, false) => format!("匹配 {visible} 项 · 共 {total} 项"),
         }
     } else {
         copy::software_empty_status(locale).to_string()
@@ -682,18 +691,20 @@ impl ShellView {
                     "调整搜索或筛选条件以显示更多项目。",
                 ),
             ));
-        } else if !any_row && let Some((title, details)) = review.lines().split_first() {
+        } else if !any_row && let Some((_, details)) = review.lines().split_first() {
             let body = details
                 .iter()
                 .map(|line| copy::software_review_line(locale, line))
                 .collect::<Vec<_>>()
                 .join(" ");
-            rows = rows.child(software_empty_state(
-                t,
-                "software",
-                copy::software_review_line(locale, title),
-                body,
-            ));
+            if !body.is_empty() {
+                rows = rows.child(software_empty_state(
+                    t,
+                    "software",
+                    copy::pick(locale, "Source details", "来源详情"),
+                    body,
+                ));
+            }
         } else if !any_row {
             let (title, body) = match review.segment() {
                 Some(SoftwareSegment::Updates) => (
@@ -734,7 +745,7 @@ impl ShellView {
             .min_w_0()
             .when(wide, |list| list.flex_1())
             .child(rows.max_h(row_height).overflow_y_scroll())
-            .when(any_row || !review.loading(), |list| {
+            .when(any_row, |list| {
                 list.child(self.pager(t, "software-page-up", "software-page-down", cx))
             });
         div()

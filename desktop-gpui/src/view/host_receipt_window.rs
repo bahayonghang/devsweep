@@ -245,6 +245,7 @@ fn run_receipt(session: Session, surface: ReceiptSurface) {
                 let shell = cx.new(|cx| ShellView {
                     session,
                     focus_handle: cx.focus_handle(),
+                    scope_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
                     material: WindowMaterial::default(),
                     bundled_font: true,
                     save_error: None,
